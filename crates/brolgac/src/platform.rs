@@ -3,6 +3,7 @@
 
 mod linux;
 mod macos;
+mod windows;
 
 use std::{
     collections::BTreeMap,
@@ -15,11 +16,12 @@ use cranelift_module::DataDescription;
 use cranelift_object::object::{self, BinaryFormat};
 
 pub(crate) use macos::MacOs;
+pub(crate) use windows::Windows;
 
 use crate::{CompilerError, Symbols};
 
 /// Every system whose binaries brolgac can read.
-const ALL: [&dyn Platform; 2] = [&linux::Linux, &MacOs];
+const ALL: [&dyn Platform; 3] = [&linux::Linux, &MacOs, &Windows];
 
 /// The system the compiler runs on, which is the one it builds for.
 pub(crate) fn host() -> &'static dyn Platform {
@@ -27,6 +29,30 @@ pub(crate) fn host() -> &'static dyn Platform {
     return &linux::Linux;
     #[cfg(target_os = "macos")]
     return &MacOs;
+}
+
+/// The variable that names a system to build for other than the one the compiler runs on.
+pub const TARGET_VARIABLE: &str = "BROLGAC_TARGET";
+
+/// The one value [`TARGET_VARIABLE`] takes: Windows on x86-64, linked with MinGW-w64.
+pub const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnu";
+
+/// Whether the build is for Windows and not for the system the compiler runs on.
+///
+/// # Panics
+/// When [`TARGET_VARIABLE`] names anything else.
+pub(crate) fn targets_windows() -> bool {
+    match std::env::var(TARGET_VARIABLE) {
+        Err(_) => false,
+        Ok(name) if name == WINDOWS_TARGET => true,
+        Ok(name) => panic!("{TARGET_VARIABLE} is {name}, and only {WINDOWS_TARGET} is known"),
+    }
+}
+
+/// The system the build is for: the one the compiler runs on, unless [`TARGET_VARIABLE`] names
+/// another.
+pub(crate) fn target() -> &'static dyn Platform {
+    if targets_windows() { &Windows } else { host() }
 }
 
 /// The system whose binaries have the format `format`.
@@ -62,7 +88,12 @@ pub(crate) trait Platform: Sync {
     /// Adds to the finished object file what the system's linker reads there.
     fn finish_object(&self, object: &mut object::write::Object<'static>);
 
-    /// The arguments `cc` gets for `link`, in order.
+    /// The C compiler driver that links for this system.
+    fn linker(&self) -> &'static str {
+        "cc"
+    }
+
+    /// The arguments the linker gets for `link`, in order.
     fn link_arguments(&self, link: &Link<'_>) -> Vec<OsString>;
 
     /// The object file to hand to a link that says what it drops. It is `object` itself, or a

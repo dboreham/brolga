@@ -6,3 +6,9 @@ rustflags = ["-C", "force-frame-pointers=yes", "--cfg", "jrt_frame_pointers"]
 
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "force-frame-pointers=yes", "--cfg", "jrt_frame_pointers"]
+
+# Windows on x86-64, built from Linux with MinGW-w64. Rust frames do not form a frame-pointer
+# chain there whatever this flag says, and the collector steps over them by their unwind tables.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+rustflags = ["-C", "force-frame-pointers=yes", "--cfg", "jrt_frame_pointers"]

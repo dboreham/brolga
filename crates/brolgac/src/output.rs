@@ -57,7 +57,13 @@ impl Staging {
 
     /// Where the linker writes.
     pub(crate) fn executable(&self) -> PathBuf {
-        self.folder.join("executable")
+        // The linker for Windows adds `.exe` to a name that has no extension.
+        let name = if crate::platform::targets_windows() {
+            "executable.exe"
+        } else {
+            "executable"
+        };
+        self.folder.join(name)
     }
 
     /// Where a copy of the object file goes when the link needs it changed.

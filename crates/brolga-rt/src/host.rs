@@ -4,7 +4,12 @@
 //! the block's full length. A caller whose array was too short calls again with a larger one.
 //! Java decodes the bytes in the locale's charset, so the runtime allocates nothing.
 
-use std::{ffi::CStr, mem::MaybeUninit, os::unix::ffi::OsStrExt, ptr};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+use std::{ffi::CStr, mem::MaybeUninit, ptr};
+
+#[cfg(windows)]
+use crate::platform::OsStrExt;
 
 use crate::{
     gc::{ARRAY_PAYLOAD_OFFSET, JrtArrayHeader, JrtObjectHeader},
@@ -75,10 +80,10 @@ pub unsafe extern "C" fn jrt_system_host_properties(buf: *mut JrtObjectHeader) -
         put("sun.jnu.encoding", b"UTF-8");
     }
     // SAFETY: `uname` fills the whole struct when it succeeds.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     let mut uts = unsafe { MaybeUninit::<libc::utsname>::zeroed().assume_init() };
     // SAFETY: `uts` is a writable `utsname`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if unsafe { libc::uname(&mut uts) } == 0 {
         // SAFETY: On success both fields hold NUL-terminated strings.
         let (sysname, release) = unsafe {

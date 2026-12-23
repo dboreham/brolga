@@ -13,8 +13,15 @@ crate-type = ["staticlib", "rlib"]
 test-macos-waits = []
 
 [dependencies]
-libc = "0.2.191"
 libm = "0.2.16"
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2.191"
+
+# On Windows the runtime's `libc` is this crate, which gives it the POSIX calls it makes
+# (`lib.rs` names it so).
+[target.'cfg(windows)'.dependencies]
+brolga-winposix = { path = "../brolga-winposix", version = "0.2.0" }
 
 [lints]
 workspace = true

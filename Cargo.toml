@@ -4,6 +4,7 @@ members = [
     "crates/brolga-frontend",
     "crates/brolga-fuzz",
     "crates/brolga-rt",
+    "crates/brolga-winposix",
     "crates/brolgac",
 ]
 

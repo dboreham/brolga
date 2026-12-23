@@ -277,6 +277,35 @@ fn grow_stack(lowest: usize) {
 #[cfg(miri)]
 fn grow_stack(_lowest: usize) {}
 
+/// Commits the thread's stack down to `lowest`. Windows commits a stack one page at a time, as
+/// each access reaches the guard page below the last committed one, and an access that skips
+/// the guard page faults. Compiled code has no stack probes and checks the stack limit
+/// instead, so every page above the limit is touched here, in order, before any of it runs.
+#[cfg(all(not(miri), windows, target_arch = "x86_64"))]
+fn grow_stack(lowest: usize) {
+    const PAGE: usize = 4096;
+    // SAFETY: The loop reads one byte of each page from this frame's down to `lowest`, which
+    // lies above the thread's lowest stack address by the floor. Nothing lives below the stack
+    // pointer, and each read reaches at most the current guard page.
+    unsafe {
+        std::arch::asm!(
+            "mov {page}, rsp",
+            "and {page}, -4096",
+            "2:",
+            "sub {page}, {size}",
+            "cmp {page}, {lowest}",
+            "jb 3f",
+            "test byte ptr [{page}], 0",
+            "jmp 2b",
+            "3:",
+            page = out(reg) _,
+            size = const PAGE,
+            lowest = in(reg) lowest,
+            options(nostack),
+        );
+    }
+}
+
 /// Whether `bytes` of virtual address space fit under the current limit now, tested by a
 /// temporary mapping. This does not establish that the stack's particular address can grow.
 #[cfg(all(not(miri), target_os = "linux"))]
@@ -343,7 +372,7 @@ fn stack_limits(low: usize, reserve: usize, size: usize) -> (usize, usize) {
 /// read from the thread's mappings through `pthread_getattr_np`, which costs more than the
 /// rest of startup. The kernel copies the program's file name (`AT_EXECFN`) into the stack's
 /// top page, so the page after that string ends the stack.
-#[cfg(all(not(miri), target_os = "linux"))]
+#[cfg(all(not(miri), any(target_os = "linux", windows)))]
 fn thread_stack_low(main_thread: bool) -> usize {
     if main_thread {
         let mut limit = libc::rlimit {

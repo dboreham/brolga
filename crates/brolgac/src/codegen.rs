@@ -264,6 +264,34 @@ impl ObjectTarget {
         })
     }
 
+    /// The machine and system the build is for.
+    pub(crate) fn selected(
+        target_cpu: TargetCpu,
+        verify_codegen: VerifyCodegen,
+    ) -> Result<Self, CompilerError> {
+        if platform::targets_windows() {
+            Self::windows_x64(verify_codegen)
+        } else {
+            Self::host(target_cpu, verify_codegen)
+        }
+    }
+
+    /// Windows on x86-64, at the baseline level whatever the machine the compiler runs on has.
+    fn windows_x64(verify_codegen: VerifyCodegen) -> Result<Self, CompilerError> {
+        let codegen_error = |e| CompilerError::Codegen(format!("{e}"));
+        let mut builder = cranelift_codegen::isa::lookup_by_name(platform::WINDOWS_TARGET)
+            .map_err(codegen_error)?;
+        builder
+            .enable(TargetCpu::Baseline.name())
+            .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+        Ok(Self {
+            isa: builder
+                .finish(object_flags(verify_codegen)?)
+                .map_err(|e| CompilerError::Codegen(e.to_string()))?,
+            platform: &platform::Windows,
+        })
+    }
+
     /// macOS on Apple silicon, at the architecture's baseline features whatever `_target_cpu`
     /// says. Off an arm64 machine only the tests' build has the code generator for it.
     pub(crate) fn apple_silicon(

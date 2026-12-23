@@ -379,7 +379,7 @@ fn chmod_entry(dirfd: libc::c_int, name: &CStr, mode: i32) -> i32 {
 }
 
 /// Changes the permissions of the entry `name` in `dirfd` through a descriptor. A link is refused.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[inline(always)]
 fn chmod_entry(dirfd: libc::c_int, name: &CStr, mode: i32) -> i32 {
     let flags =
@@ -915,7 +915,7 @@ pub unsafe extern "C" fn jrt_fs_attributes(
     let out = unsafe { attribute_slots(out) };
     read_attributes(libc::AT_FDCWD, path, flags, out)
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 /// Fills `out` with what `statx` reports about `path`, relative to `dirfd` as `flags` say. A kernel
 /// or a sandbox without `statx` answers the older call, which has no creation time.
 fn read_attributes(
@@ -1024,7 +1024,7 @@ pub unsafe extern "C" fn jrt_fs_rename(
         0
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 /// Renames `from` to `to` inside the folder `dirfd`, failing with `EEXIST` when `to` exists. A
 /// file system that cannot refuse to replace gets a plain rename.
 fn rename_noreplace(dirfd: libc::c_int, from: &CStr, to: &CStr) -> i32 {
@@ -1091,7 +1091,7 @@ pub unsafe extern "C" fn jrt_fs_symlink(
         0
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 /// Copies the extended attributes of `from`, POSIX ACLs among them, as far as the target file
 /// system and the caller's privileges allow.
 fn copy_extended_attributes(from: i32, to: i32) {
@@ -1272,7 +1272,7 @@ pub unsafe extern "C" fn jrt_fs_copy_metadata(
     if unsafe { libc::fchmod(to, mode) } < 0 {
         return -errno();
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     copy_extended_attributes(from, to);
     #[cfg(target_os = "macos")]
     if !clone {
@@ -2485,7 +2485,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[cfg_attr(miri, ignore = "Miri has no O_NOFOLLOW")]
     fn a_hook_programs_failed_open_reports_javas_error_number() {
         let _guard = crate::gc::TEST_LOCK

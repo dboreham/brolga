@@ -33,6 +33,9 @@ pub(crate) enum Piece {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryIsa {
     X86_64,
+    /// x86-64 with the Windows calling convention, whose first two arguments are in `rcx` and
+    /// `rdx`.
+    X86_64Windows,
     Aarch64,
 }
 
@@ -54,9 +57,11 @@ pub(crate) struct Fixup {
 }
 
 impl EntryIsa {
-    /// The encoding for `arch`, or an error for a target with none.
-    fn of(arch: Architecture) -> Result<Self, CompilerError> {
-        match arch {
+    /// The encoding for `triple`, or an error for a target with none.
+    fn of(triple: &target_lexicon::Triple) -> Result<Self, CompilerError> {
+        let windows = triple.operating_system == target_lexicon::OperatingSystem::Windows;
+        match triple.architecture {
+            Architecture::X86_64 if windows => Ok(Self::X86_64Windows),
             Architecture::X86_64 => Ok(Self::X86_64),
             Architecture::Aarch64(Aarch64Architecture::Aarch64) => Ok(Self::Aarch64),
             other => Err(CompilerError::Codegen(format!(
@@ -69,7 +74,7 @@ impl EntryIsa {
     /// The alignment of each piece in bytes.
     fn alignment(self) -> u64 {
         match self {
-            Self::X86_64 => 1,
+            Self::X86_64 | Self::X86_64Windows => 1,
             Self::Aarch64 => 4,
         }
     }
@@ -77,17 +82,20 @@ impl EntryIsa {
     /// Encodes one piece. The relocated fields are zero.
     pub(crate) fn encode(self, piece: Piece) -> (Vec<u8>, Vec<Fixup>) {
         match self {
-            Self::X86_64 => encode_x86_64(piece),
+            Self::X86_64 => encode_x86_64(piece, 0xbf, 0x35),
+            Self::X86_64Windows => encode_x86_64(piece, 0xb9, 0x15),
             Self::Aarch64 => encode_aarch64(piece),
         }
     }
 }
 
-/// x86-64 pieces. Every relocated field ends its instruction, so each addend is -4.
-fn encode_x86_64(piece: Piece) -> (Vec<u8>, Vec<Fixup>) {
+/// x86-64 pieces. Every relocated field ends its instruction, so each addend is -4. `first` is
+/// the opcode that loads a 32-bit constant into the first argument register, and `second` the
+/// ModRM byte that names the second one in a load from a RIP-relative address.
+fn encode_x86_64(piece: Piece, first: u8, second: u8) -> (Vec<u8>, Vec<Fixup>) {
     match piece {
         Piece::Entry { name_offset } => {
-            let mut bytes = vec![0xbf]; // mov edi, imm32
+            let mut bytes = vec![first]; // mov edi, imm32, or mov ecx, imm32
             bytes.extend(name_offset.to_le_bytes());
             bytes.extend([0xe9, 0, 0, 0, 0]); // jmp rel32
             let fixups = vec![Fixup {
@@ -99,7 +107,8 @@ fn encode_x86_64(piece: Piece) -> (Vec<u8>, Vec<Fixup>) {
             (bytes, fixups)
         }
         Piece::Tail => {
-            let mut bytes = vec![0x48, 0x8b, 0x35, 0, 0, 0, 0]; // mov rsi, [rip + disp32]
+            // mov rsi, [rip + disp32], or mov rdx, [rip + disp32]
+            let mut bytes = vec![0x48, 0x8b, second, 0, 0, 0, 0];
             bytes.extend([0xe9, 0, 0, 0, 0]); // jmp rel32
             let fixups = vec![
                 Fixup {
@@ -204,7 +213,7 @@ pub(super) fn define<M: Module>(
     if entries.is_empty() {
         return Ok(());
     }
-    let isa = EntryIsa::of(module.isa().triple().architecture)?;
+    let isa = EntryIsa::of(module.isa().triple())?;
     let names: Vec<String> = entries.iter().map(|(_, name)| name.clone()).collect();
     let (table, offsets) = name_table(&names);
     let table_id = define_readonly_bytes(module, "jremoved_names", &table, 1)?;
@@ -414,16 +423,32 @@ mod tests {
         );
     }
 
+    /// A triple of `arch` on `system`.
+    fn triple(
+        arch: Architecture,
+        system: target_lexicon::OperatingSystem,
+    ) -> target_lexicon::Triple {
+        target_lexicon::Triple {
+            architecture: arch,
+            operating_system: system,
+            ..target_lexicon::Triple::unknown()
+        }
+    }
+
     #[test]
     fn only_x86_64_and_little_endian_aarch64_get_entries() {
-        use target_lexicon::Riscv64Architecture;
+        use target_lexicon::{OperatingSystem::Linux, Riscv64Architecture};
 
         assert_eq!(
-            EntryIsa::of(Architecture::X86_64).ok(),
+            EntryIsa::of(&triple(Architecture::X86_64, Linux)).ok(),
             Some(EntryIsa::X86_64)
         );
         assert_eq!(
-            EntryIsa::of(Architecture::Aarch64(Aarch64Architecture::Aarch64)).ok(),
+            EntryIsa::of(&triple(
+                Architecture::Aarch64(Aarch64Architecture::Aarch64),
+                Linux
+            ))
+            .ok(),
             Some(EntryIsa::Aarch64)
         );
         for arch in [
@@ -431,11 +456,45 @@ mod tests {
             Architecture::Riscv64(Riscv64Architecture::Riscv64),
             Architecture::S390x,
         ] {
-            let Err(CompilerError::Codegen(message)) = EntryIsa::of(arch) else {
+            let Err(CompilerError::Codegen(message)) = EntryIsa::of(&triple(arch, Linux)) else {
                 panic!("{arch} must be refused");
             };
             assert!(message.ends_with(&format!("not {arch}")), "{message}");
         }
+    }
+
+    #[test]
+    fn windows_entries_use_its_argument_registers() {
+        let isa = EntryIsa::of(&triple(
+            Architecture::X86_64,
+            target_lexicon::OperatingSystem::Windows,
+        ))
+        .unwrap();
+        assert_eq!(isa, EntryIsa::X86_64Windows);
+        let (entry, entry_fixups) = isa.encode(Piece::Entry {
+            name_offset: 0x1234_5678,
+        });
+        assert_eq!(
+            decode(&entry).0,
+            [
+                ("mov ecx,12345678h".to_owned(), 5),
+                ("jmp 000000000000000Ah".to_owned(), 5),
+            ]
+        );
+        let (tail, tail_fixups) = isa.encode(Piece::Tail);
+        assert_eq!(
+            decode(&tail).0,
+            [
+                ("mov rdx,[7]".to_owned(), 7),
+                ("jmp 000000000000000Ch".to_owned(), 5),
+            ]
+        );
+        // The relocated fields are where the other x86-64 encoding has them.
+        assert_eq!(
+            entry_fixups,
+            EntryIsa::X86_64.encode(Piece::Entry { name_offset: 0 }).1
+        );
+        assert_eq!(tail_fixups, EntryIsa::X86_64.encode(Piece::Tail).1);
     }
 
     #[test]

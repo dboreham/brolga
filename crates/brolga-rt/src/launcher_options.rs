@@ -17,7 +17,12 @@
 //! capabilities) ignores the variable, so it cannot be used to change what such a program does.
 //! See [`crate::privilege`].
 
-use std::{io::Write, os::unix::ffi::OsStrExt, sync::OnceLock};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+use std::{io::Write, sync::OnceLock};
+
+#[cfg(windows)]
+use crate::platform::OsStrExt;
 
 use crate::{limits, privilege};
 

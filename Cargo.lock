@@ -194,9 +194,18 @@ dependencies = [
 name = "brolga-rt"
 version = "0.2.0"
 dependencies = [
+ "brolga-winposix",
  "flate2",
  "libc",
  "libm",
+]
+
+[[package]]
+name = "brolga-winposix"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

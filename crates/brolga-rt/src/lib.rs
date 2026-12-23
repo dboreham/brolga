@@ -4,6 +4,10 @@
 // code prints through `report`.
 #![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
 
+// On Windows `libc` names the crate that gives the runtime the POSIX calls it makes.
+#[cfg(windows)]
+extern crate brolga_winposix as libc;
+
 pub mod case_locale;
 pub mod class_init;
 pub mod class_names;

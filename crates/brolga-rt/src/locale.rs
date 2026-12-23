@@ -10,7 +10,12 @@
 #[cfg(target_os = "macos")]
 mod macos;
 
-use std::{ffi::CStr, os::unix::ffi::OsStringExt, sync::OnceLock};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
+use std::{ffi::CStr, sync::OnceLock};
+
+#[cfg(windows)]
+use crate::platform::OsStringExt;
 
 use crate::{gc::JrtObjectHeader, host, launcher_options};
 

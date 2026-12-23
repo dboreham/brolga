@@ -9,9 +9,9 @@ pub(crate) type Source = libc::pollfd;
 #[cfg(any(macos_waits, test))]
 mod alarm;
 
-#[cfg(all(target_os = "linux", not(macos_waits)))]
+#[cfg(all(any(target_os = "linux", windows), not(macos_waits)))]
 mod linux;
-#[cfg(all(target_os = "linux", not(macos_waits)))]
+#[cfg(all(any(target_os = "linux", windows), not(macos_waits)))]
 pub(crate) use linux::*;
 
 #[cfg(macos_waits)]

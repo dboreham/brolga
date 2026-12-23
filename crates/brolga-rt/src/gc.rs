@@ -1707,6 +1707,7 @@ fn throw_out_of_memory_with(message: &str) {
 /// preserves them, and `brolga-rt` refuses to build without `-C force-frame-pointers=yes`. Stops
 /// early when `visit` returns false. Returns the frame pointer the walk stopped at, which is
 /// `stack_top_fp` when the chain reached the top.
+#[cfg(not(windows))]
 pub(crate) fn walk_frames(
     stack_top_fp: usize,
     entry_fp: usize,
@@ -1733,6 +1734,86 @@ pub(crate) fn walk_frames(
         fp = caller_fp;
     }
     fp
+}
+
+/// The registers a walk starts from, read where this is expanded.
+#[cfg(windows)]
+macro_rules! frame_here {
+    () => {{
+        let (pc, sp, fp): (usize, usize, usize);
+        // SAFETY: Reads three registers and touches no memory.
+        unsafe {
+            std::arch::asm!(
+                "lea {pc}, [rip]",
+                "mov {sp}, rsp",
+                "mov {fp}, rbp",
+                pc = out(reg) pc,
+                sp = out(reg) sp,
+                fp = out(reg) fp,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        libc::frames::Frame { pc, sp, fp }
+    }};
+}
+
+/// [`walk_frames`] for Windows, where a frame of the runtime has no frame-pointer link to its
+/// caller. Generated frames keep the link, so the walk follows it through them and steps over
+/// each runtime frame by its unwind entry (`libc::frames`). Only generated frames are visited.
+///
+/// The walk of the running stack starts from this function's own frame, whatever frame
+/// `entry_fp` names: the frames in between are the runtime's and hold no roots. For a suspended
+/// stack `entry_fp` is its context's `sp` (`tasks::suspended_frame`). The walk ends as on other
+/// systems, at the frame whose frame pointer is `stack_top_fp`.
+#[cfg(windows)]
+#[inline(never)]
+pub(crate) fn walk_frames(
+    stack_top_fp: usize,
+    entry_fp: usize,
+    mut visit: impl FnMut(usize, usize) -> bool,
+) -> usize {
+    if stack_top_fp == 0 || entry_fp == 0 {
+        return 0;
+    }
+    // An entry that is not on the running stack names a suspended context.
+    let mut frame = if libc::frames::on_running_stack(entry_fp) {
+        frame_here!()
+    } else {
+        crate::tasks::suspended_frame(entry_fp)
+    };
+    let mut last_fp = frame.fp;
+    while frame.sp <= stack_top_fp && frame.pc != 0 {
+        last_fp = frame.fp;
+        if frame.fp == stack_top_fp {
+            // A runtime frame can be the top, and then nothing above it is visited.
+            if libc::frames::caller(frame).is_none() {
+                visit(frame.fp, frame.pc);
+            }
+            return stack_top_fp;
+        }
+        match libc::frames::caller(frame) {
+            Some(caller) => frame = caller,
+            None => {
+                if !visit(frame.fp, frame.pc) {
+                    break;
+                }
+                // SAFETY: A generated frame keeps its caller's frame pointer at `[rbp]` and
+                // its return address at `[rbp + 8]`.
+                let (caller_fp, ret_pc) = unsafe {
+                    (
+                        *(frame.fp as *const usize),
+                        *((frame.fp + 8) as *const usize),
+                    )
+                };
+                frame = libc::frames::Frame {
+                    pc: ret_pc,
+                    sp: frame.fp + 16,
+                    fp: caller_fp,
+                };
+            }
+        }
+    }
+    last_fp
 }
 
 /// Visits the return address of every frame a stack trace shows, innermost first: from the
@@ -2254,13 +2335,20 @@ pub unsafe extern "C" fn jrt_gc_init_stack_maps(
     offsets: *const u32,
     offsets_len: usize,
 ) {
+    #[cfg(not(windows))]
     let init_fp = current_frame_pointer();
+    #[cfg(not(windows))]
     let main_fp = if init_fp != 0 {
         // SAFETY: `init_fp` is this function's active frame pointer; `[init_fp]` is `c_main`'s FP.
         unsafe { *(init_fp as *const usize) }
     } else {
         0
     };
+    // This function's unwind entry leads to `c_main`'s frame.
+    #[cfg(windows)]
+    let main_fp = libc::frames::caller(frame_here!())
+        .expect("a runtime function has an unwind entry")
+        .fp;
 
     let mut resolved = Vec::with_capacity(entries_len);
     if entries_len > 0 && !entries.is_null() {

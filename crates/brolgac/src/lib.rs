@@ -1156,7 +1156,7 @@ fn compile_lifted_to_executable<'c>(
         lifted,
         ObjectOutput {
             path: object.path(),
-            target: ObjectTarget::host,
+            target: ObjectTarget::selected,
         },
         opt_config,
         settings,
@@ -1202,7 +1202,7 @@ fn text_bytes(path: &Path) -> Result<u64, CompilerError> {
     let bytes = std::fs::read(path)?;
     let binary = object::File::parse(bytes.as_slice())
         .map_err(|e| CompilerError::Codegen(format!("reading {}: {e}", path.display())))?;
-    let section = platform::host().code_section();
+    let section = platform::target().code_section();
     Ok(binary
         .section_by_name(section)
         .unwrap_or_else(|| panic!("{} has no {section} section", path.display()))
@@ -2004,7 +2004,7 @@ fn link(
     symbols: Symbols,
     functions: Option<&BTreeMap<String, u64>>,
 ) -> Result<Vec<String>, CompilerError> {
-    let platform = platform::host();
+    let platform = platform::target();
     let staging = Staging::new()?;
     let linked = staging.executable();
     let object_path = match functions {
@@ -2012,7 +2012,7 @@ fn link(
         None => object_path.to_owned(),
     };
     let listing = staging.listing();
-    let output = Command::new("cc")
+    let output = Command::new(platform.linker())
         .args(platform.link_arguments(&platform::Link {
             object: &object_path,
             runtime: runtime_lib,
@@ -2024,7 +2024,8 @@ fn link(
         .output()
         .map_err(|e| {
             CompilerError::Linker(format!(
-                "cannot run the C compiler `cc`: {e}. brolgac links with it; {}",
+                "cannot run the C compiler `{}`: {e}. brolgac links with it; {}",
+                platform.linker(),
                 platform.missing_linker()
             ))
         })?;

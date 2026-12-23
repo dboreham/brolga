@@ -1667,6 +1667,7 @@ pub(crate) fn reset() {
 
 /// The frame pointer a suspended context saved, which `switch_stacks` pushed above `sp`; it must
 /// lie between `sp` and the stack's top.
+#[cfg(not(windows))]
 fn suspended_frame_pointer(sp: usize, top: usize) -> usize {
     let fp = saved_frame_pointer(sp);
     // The messages name no address, so a privileged program's caller cannot learn where its
@@ -1679,7 +1680,151 @@ fn suspended_frame_pointer(sp: usize, top: usize) -> usize {
     fp
 }
 
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+/// What names a suspended context to a walk of its frames on Windows: its `sp` itself. The frame
+/// that called `switch_stacks` is the runtime's, and its frame pointer leads nowhere, so the
+/// walk needs the return address and the stack pointer that the context holds as well
+/// ([`suspended_frame`]).
+#[cfg(windows)]
+fn suspended_frame_pointer(sp: usize, top: usize) -> usize {
+    let fp = saved_frame_pointer(sp);
+    assert!(sp < fp, "a suspended frame pointer lies above its sp");
+    assert!(
+        fp < top,
+        "a suspended frame pointer lies below its stack's top"
+    );
+    sp
+}
+
+/// The frame that suspended the context at `sp`, at the point `switch_stacks` returns to.
+#[cfg(windows)]
+pub(crate) fn suspended_frame(sp: usize) -> libc::frames::Frame {
+    arch::suspended_frame(sp)
+}
+
+/// Windows on x86-64. The calling convention preserves `rdi`, `rsi` and `xmm6` to `xmm15` as
+/// well, and passes arguments in `rcx` and `rdx`. The thread's record of its stack (the base,
+/// the limit and the lowest address reserved, in the thread information block) moves with the
+/// stack, since Windows and the unwinder read it.
+#[cfg(all(target_arch = "x86_64", windows, not(miri)))]
+mod arch {
+    use super::{Stack, task_main};
+
+    /// The bytes `switch_stacks` holds below the general registers: ten 16-byte registers.
+    const VECTORS: usize = 160;
+    /// Popped in this order by `switch_stacks` after the vector registers: the stack's lowest
+    /// reserved address, its limit and its base, then r15, r14, r13, r12, rsi, rdi, rbx, rbp,
+    /// then the return.
+    const WORDS: usize = 12;
+    const FRAME: usize = VECTORS + WORDS * 8;
+    const SAVED_RBP: usize = FRAME - 16;
+    const RETURN: usize = FRAME - 8;
+
+    /// Lays out a new task's stack so that the first switch to it returns into `task_entry`
+    /// with the task's id in `r12`, a zero frame pointer and the stack's own bounds. Returns
+    /// its `sp`.
+    pub(super) fn preset(stack: &Stack, id: u32) -> usize {
+        let top = stack.top() & !15;
+        let entry = task_entry as extern "C" fn() as usize;
+        let low = stack.low();
+        let words: [usize; WORDS] = [low, low, top, 0, 0, 0, id as usize, 0, 0, 0, 0, entry];
+        let sp = top - FRAME;
+        // SAFETY: The frame lies at the top of a mapping no task runs on.
+        unsafe {
+            std::ptr::with_exposed_provenance_mut::<[u8; VECTORS]>(sp).write([0; VECTORS]);
+            std::ptr::with_exposed_provenance_mut::<[usize; WORDS]>(sp + VECTORS).write(words);
+        }
+        sp
+    }
+
+    /// The `rbp` a suspended context pushed.
+    pub(super) fn saved_frame_pointer(sp: usize) -> usize {
+        // SAFETY: A suspended stack holds the frame `switch_stacks` pushed above `sp`.
+        unsafe { std::ptr::with_exposed_provenance::<usize>(sp + SAVED_RBP).read() }
+    }
+
+    pub(super) fn suspended_frame(sp: usize) -> libc::frames::Frame {
+        libc::frames::Frame {
+            // SAFETY: As for `saved_frame_pointer`.
+            pc: unsafe { std::ptr::with_exposed_provenance::<usize>(sp + RETURN).read() },
+            sp: sp + FRAME,
+            fp: saved_frame_pointer(sp),
+        }
+    }
+
+    /// Saves the callee-saved registers and the thread's stack bounds on the running stack,
+    /// stores its stack pointer through `save_sp`, and resumes the stack suspended at `load_sp`.
+    ///
+    /// # Safety
+    /// `load_sp` must be a suspended context's `sp` or a preset one, and `save_sp` writable.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn switch_stacks(save_sp: *mut usize, load_sp: usize) {
+        core::arch::naked_asm!(
+            "push rbp",
+            "push rbx",
+            "push rdi",
+            "push rsi",
+            "push r12",
+            "push r13",
+            "push r14",
+            "push r15",
+            "push qword ptr gs:[0x08]",
+            "push qword ptr gs:[0x10]",
+            "push qword ptr gs:[0x1478]",
+            "sub rsp, 160",
+            "movaps [rsp], xmm6",
+            "movaps [rsp + 16], xmm7",
+            "movaps [rsp + 32], xmm8",
+            "movaps [rsp + 48], xmm9",
+            "movaps [rsp + 64], xmm10",
+            "movaps [rsp + 80], xmm11",
+            "movaps [rsp + 96], xmm12",
+            "movaps [rsp + 112], xmm13",
+            "movaps [rsp + 128], xmm14",
+            "movaps [rsp + 144], xmm15",
+            "mov [rcx], rsp",
+            "mov rsp, rdx",
+            "movaps xmm6, [rsp]",
+            "movaps xmm7, [rsp + 16]",
+            "movaps xmm8, [rsp + 32]",
+            "movaps xmm9, [rsp + 48]",
+            "movaps xmm10, [rsp + 64]",
+            "movaps xmm11, [rsp + 80]",
+            "movaps xmm12, [rsp + 96]",
+            "movaps xmm13, [rsp + 112]",
+            "movaps xmm14, [rsp + 128]",
+            "movaps xmm15, [rsp + 144]",
+            "add rsp, 160",
+            "pop qword ptr gs:[0x1478]",
+            "pop qword ptr gs:[0x10]",
+            "pop qword ptr gs:[0x08]",
+            "pop r15",
+            "pop r14",
+            "pop r13",
+            "pop r12",
+            "pop rsi",
+            "pop rdi",
+            "pop rbx",
+            "pop rbp",
+            "ret",
+        )
+    }
+
+    /// Where a new task's first switch returns: calls `task_main` with the id `preset` left in
+    /// `r12`, on an aligned stack with the room a callee may use for its arguments.
+    #[unsafe(naked)]
+    extern "C" fn task_entry() {
+        core::arch::naked_asm!(
+            "mov rcx, r12",
+            "and rsp, -16",
+            "sub rsp, 32",
+            "call {main}",
+            "ud2",
+            main = sym task_main,
+        )
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows), not(miri)))]
 mod arch {
     use super::{Stack, task_main};
 
