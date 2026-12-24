@@ -13,9 +13,10 @@ use windows_sys::Win32::{
         CreateDirectoryW, CreateFileW, CreateHardLinkW, DeleteFileW, FILE_ATTRIBUTE_DIRECTORY,
         FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindClose, FindFirstFileW,
-        FindNextFileW, GetFileAttributesW, GetFinalPathNameByHandleW, INVALID_FILE_ATTRIBUTES,
-        MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_EXISTING, RemoveDirectoryW, WIN32_FIND_DATAW,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FindClose,
+        FindFirstFileW, FindNextFileW, GetFileAttributesW, GetFinalPathNameByHandleW,
+        INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_EXISTING, ReOpenFile,
+        RemoveDirectoryW, SetFileTime, WIN32_FIND_DATAW,
     },
 };
 
@@ -105,6 +106,57 @@ fn path_of_handle(handle: HANDLE) -> Result<Vec<u16>, c_int> {
     Ok(buffer)
 }
 
+/// The Windows path that a program's path names.
+///
+/// A program sees one tree, as on Linux, in which a drive is a folder at the root named by its
+/// letter and a network share lies under `/unc`: `/c/Users/me` is `C:\Users\me`, and
+/// `/unc/host/share/file` is `\\host\share\file`. A path in Windows's own form is taken as it
+/// is, so one a user types works too. Any other path that begins with `/` starts at the root of
+/// the current drive, as Windows reads it.
+fn windows_path(path: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = path.as_bytes();
+    if let Some(share) = path.strip_prefix("/unc/")
+        && !share.is_empty()
+    {
+        return format!(r"\\{}", share.replace('/', r"\")).into();
+    }
+    if bytes.len() >= 2
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes.get(2).is_none_or(|&after| after == b'/')
+    {
+        let drive = char::from(bytes[1].to_ascii_uppercase());
+        let rest = path.get(3..).unwrap_or("").replace('/', r"\");
+        return format!(r"{drive}:\{rest}").into();
+    }
+    path.into()
+}
+
+/// The path a program sees for a Windows path, the reverse of what [`windows_path`] reads: a
+/// path with a drive or a share becomes one under `/`, and every separator becomes `/`. A path
+/// with neither stays relative.
+pub fn posix_path(path: &str) -> String {
+    let path = path.strip_prefix(r"\\?\UNC\").map_or_else(
+        || path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
+        |share| format!(r"\\{share}"),
+    );
+    let slashed = path.replace('\\', "/");
+    let bytes = slashed.as_bytes();
+    if let Some(share) = slashed.strip_prefix("//") {
+        format!("/unc/{share}")
+    } else if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = char::from(bytes[0].to_ascii_lowercase());
+        let rest = slashed[2..].trim_start_matches('/');
+        if rest.is_empty() {
+            format!("/{drive}")
+        } else {
+            format!("/{drive}/{rest}")
+        }
+    } else {
+        slashed
+    }
+}
+
 /// `path` relative to the folder `folder`, in UTF-16 with a trailing zero.
 pub(crate) unsafe fn wide_path_at(folder: c_int, path: *const c_char) -> Result<Vec<u16>, c_int> {
     if path.is_null() {
@@ -114,7 +166,7 @@ pub(crate) unsafe fn wide_path_at(folder: c_int, path: *const c_char) -> Result<
     let text = unsafe { CStr::from_ptr(path) }
         .to_str()
         .map_err(|_| crate::EILSEQ)?;
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut wide: Vec<u16> = windows_path(text).encode_utf16().collect();
     if wide.is_empty() {
         if folder == AT_FDCWD {
             return Err(crate::ENOENT);
@@ -453,4 +505,174 @@ pub unsafe fn fchmodat(folder: c_int, path: *const c_char, mode: mode_t, _flags:
 pub unsafe fn chmod(path: *const c_char, mode: mode_t) -> c_int {
     // SAFETY: The caller's path.
     unsafe { fchmodat(AT_FDCWD, path, mode, 0) }
+}
+
+/// A time for `SetFileTime`: `None` leaves the file's time as it is.
+fn file_time(time: &crate::timespec, now: i64) -> Result<Option<i64>, c_int> {
+    /// 100 ns units in a second, and seconds from 1601 to 1970.
+    const TICKS: i64 = 10_000_000;
+    const TO_1970: i64 = 11_644_473_600;
+    match time.tv_nsec {
+        crate::UTIME_OMIT => Ok(None),
+        crate::UTIME_NOW => Ok(Some(now)),
+        nanos if (0..1_000_000_000).contains(&nanos) => time
+            .tv_sec
+            .checked_add(TO_1970)
+            .and_then(|seconds| seconds.checked_mul(TICKS))
+            .map(|ticks| ticks + nanos / 100)
+            // Windows reads a time of zero as "leave it", and has no time before 1601.
+            .filter(|&ticks| ticks > 0)
+            .map(Some)
+            .ok_or(crate::EINVAL),
+        _ => Err(crate::EINVAL),
+    }
+}
+
+/// Sets the access and write times of the file behind `handle`, which is closed here.
+///
+/// # Safety
+/// `times` is null or points to two values.
+unsafe fn set_times(handle: HANDLE, times: *const crate::timespec) -> c_int {
+    use windows_sys::Win32::{Foundation::FILETIME, System::SystemInformation};
+    let as_filetime = |ticks: i64| FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut current = as_filetime(0);
+    // SAFETY: Writes this call's own value.
+    unsafe { SystemInformation::GetSystemTimeAsFileTime(&mut current) };
+    let now = (i64::from(current.dwHighDateTime) << 32) | i64::from(current.dwLowDateTime);
+    let wanted = if times.is_null() {
+        Ok((Some(now), Some(now)))
+    } else {
+        // SAFETY: The caller's two values.
+        let (access, write) = unsafe { (&*times, &*times.add(1)) };
+        file_time(access, now).and_then(|a| Ok((a, file_time(write, now)?)))
+    };
+    let result = match wanted {
+        Err(error) => fail(error),
+        Ok((access, write)) => {
+            let (access, write) = (access.map(as_filetime), write.map(as_filetime));
+            let pointer =
+                |time: &Option<FILETIME>| time.as_ref().map_or(ptr::null(), ptr::from_ref);
+            // SAFETY: Each pointer is null or to a value that lives through the call.
+            if unsafe { SetFileTime(handle, ptr::null(), pointer(&access), pointer(&write)) } == 0 {
+                fail_win32()
+            } else {
+                0
+            }
+        }
+    };
+    // SAFETY: The handle is this call's own.
+    unsafe { CloseHandle(handle) };
+    result
+}
+
+/// Sets a file's times through its descriptor, however the descriptor was opened: the file is
+/// opened again for this one change.
+pub unsafe fn futimens(fd: c_int, times: *const crate::timespec) -> c_int {
+    let Some(handle) = handle_of(fd) else {
+        return -1;
+    };
+    // SAFETY: The handle is open, and the new one is closed by `set_times`.
+    let again = unsafe {
+        ReOpenFile(
+            handle,
+            FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )
+    };
+    if again == INVALID_HANDLE_VALUE {
+        return fail_win32();
+    }
+    // SAFETY: The caller's `times`.
+    unsafe { set_times(again, times) }
+}
+
+pub unsafe fn utimensat(
+    folder: c_int,
+    path: *const c_char,
+    times: *const crate::timespec,
+    flags: c_int,
+) -> c_int {
+    // SAFETY: The caller's C string.
+    let path = match unsafe { wide_path_at(folder, path) } {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    let mut open_flags = FILE_FLAG_BACKUP_SEMANTICS;
+    if flags & AT_SYMLINK_NOFOLLOW != 0 {
+        open_flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+    }
+    // SAFETY: `path` ends in a zero. The handle asks to write attributes alone.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ptr::null(),
+            OPEN_EXISTING,
+            open_flags,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return fail_win32();
+    }
+    // SAFETY: The caller's `times`.
+    unsafe { set_times(handle, times) }
+}
+
+/// The path of the file `path` names with every link and `..` followed, as a program sees it
+/// ([`posix_path`]). `resolved` holds `PATH_MAX` bytes; a null one is not taken.
+pub unsafe fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char {
+    if resolved.is_null() {
+        fail::<c_int>(crate::EINVAL);
+        return ptr::null_mut();
+    }
+    // SAFETY: The caller's C string.
+    let wide = match unsafe { wide_path_at(AT_FDCWD, path) } {
+        Ok(wide) => wide,
+        Err(error) => {
+            fail::<c_int>(error);
+            return ptr::null_mut();
+        }
+    };
+    // SAFETY: `wide` ends in a zero. The handle asks for attributes alone.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        fail_win32::<c_int>();
+        return ptr::null_mut();
+    }
+    let found = path_of_handle(handle);
+    // SAFETY: The handle is this call's own.
+    unsafe { CloseHandle(handle) };
+    let seen = match found {
+        Ok(found) => posix_path(&String::from_utf16_lossy(&found)),
+        Err(error) => {
+            fail::<c_int>(error);
+            return ptr::null_mut();
+        }
+    };
+    if seen.len() >= PATH_MAX as usize {
+        fail::<c_int>(crate::ENAMETOOLONG);
+        return ptr::null_mut();
+    }
+    // SAFETY: The caller's buffer has room for the path and its end, as just checked.
+    unsafe {
+        ptr::copy_nonoverlapping(seen.as_ptr(), resolved.cast::<u8>(), seen.len());
+        *resolved.add(seen.len()) = 0;
+    }
+    resolved
 }

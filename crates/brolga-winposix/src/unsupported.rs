@@ -218,15 +218,49 @@ pub unsafe fn getegid() -> gid_t {
 }
 
 /// No user database is read: the result is null with no error, as for an unknown id.
+/// The one user there is: the name from `USERNAME` and the home folder from `USERPROFILE`, as
+/// a program sees that folder ([`crate::posix_path`]). Windows sets both for every process of
+/// a signed-in user. No entry when either is missing or
+/// does not fit.
 pub unsafe fn getpwuid_r(
     _uid: uid_t,
-    _entry: *mut passwd,
-    _buffer: *mut c_char,
-    _length: size_t,
+    entry: *mut passwd,
+    buffer: *mut c_char,
+    length: size_t,
     result: *mut *mut passwd,
 ) -> c_int {
     // SAFETY: The caller's out-pointer.
     unsafe { *result = ptr::null_mut() };
+    let text = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let (Some(user), Some(home)) = (text("USERNAME"), text("USERPROFILE")) else {
+        return 0;
+    };
+    let home = crate::posix_path(&home);
+    if user.len() + home.len() + 3 > length {
+        return crate::ERANGE;
+    }
+    // SAFETY: The buffer has room for both strings, their ends and one empty string, as just
+    // checked, and the entry is the caller's to fill.
+    unsafe {
+        let name = buffer;
+        ptr::copy_nonoverlapping(user.as_ptr(), name.cast(), user.len());
+        *name.add(user.len()) = 0;
+        let folder = name.add(user.len() + 1);
+        ptr::copy_nonoverlapping(home.as_ptr(), folder.cast(), home.len());
+        *folder.add(home.len()) = 0;
+        let empty = folder.add(home.len() + 1);
+        *empty = 0;
+        *entry = passwd {
+            pw_name: name,
+            pw_passwd: empty,
+            pw_uid: 0,
+            pw_gid: 0,
+            pw_gecos: empty,
+            pw_dir: folder,
+            pw_shell: empty,
+        };
+        *result = entry;
+    }
     0
 }
 
@@ -264,19 +298,6 @@ pub unsafe fn fchmod(_fd: c_int, _mode: mode_t) -> c_int {
     fail(crate::ENOSYS)
 }
 
-pub unsafe fn futimens(_fd: c_int, _times: *const timespec) -> c_int {
-    fail(crate::ENOSYS)
-}
-
-pub unsafe fn utimensat(
-    _folder: c_int,
-    _path: *const c_char,
-    _times: *const timespec,
-    _flags: c_int,
-) -> c_int {
-    fail(crate::ENOSYS)
-}
-
 pub unsafe fn symlink(_target: *const c_char, _path: *const c_char) -> c_int {
     fail(crate::ENOSYS)
 }
@@ -305,11 +326,6 @@ pub unsafe fn readlinkat(
     _length: size_t,
 ) -> ssize_t {
     fail::<i8>(crate::ENOSYS) as ssize_t
-}
-
-pub unsafe fn realpath(_path: *const c_char, _resolved: *mut c_char) -> *mut c_char {
-    fail::<i8>(crate::ENOSYS);
-    ptr::null_mut()
 }
 
 pub unsafe fn tcgetattr(_fd: c_int, _settings: *mut termios) -> c_int {

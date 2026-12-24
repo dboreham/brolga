@@ -125,7 +125,7 @@ pub unsafe extern "C" fn jrt_fd_write(
         // SAFETY: `data` points to `left` readable bytes.
         let n = unsafe { shutdown::write(fd, data, left) };
         if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            if crate::platform::last_errno() == libc::EINTR {
                 // The signal ended a blocked write. The shutdown begins before the retry, which
                 // then waits as the shutdown's waits do.
                 shutdown::begin_if_signalled();
@@ -162,7 +162,7 @@ pub unsafe extern "C" fn jrt_fd_read(
         // SAFETY: `data` points to `len` writable bytes.
         let n = unsafe { libc::read(fd, data.cast(), len as usize) };
         if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            if crate::platform::last_errno() == libc::EINTR {
                 continue;
             }
             return -2;
@@ -338,7 +338,7 @@ pub unsafe extern "C" fn jrt_fd_write_hooked(
         // SAFETY: `data` points to `left` readable bytes.
         let n = unsafe { crate::waits::write_hooked(fd, data, left) };
         if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            if crate::platform::last_errno() == libc::EINTR {
                 shutdown::begin_if_signalled();
                 continue;
             }
