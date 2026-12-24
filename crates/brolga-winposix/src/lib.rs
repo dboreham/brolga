@@ -49,6 +49,7 @@ pub const STDERR_FILENO: c_int = 2;
 mod errno;
 mod file;
 pub mod frames;
+mod links;
 mod linux;
 mod memory;
 mod paths;
@@ -60,6 +61,7 @@ mod zone;
 
 pub use errno::*;
 pub use file::*;
+pub use links::*;
 pub use linux::*;
 pub use memory::*;
 pub use paths::*;

@@ -432,13 +432,14 @@ pub(crate) fn stat_of_handle(handle: HANDLE, out: &mut stat) -> c_int {
     } else {
         0o200
     };
-    out.st_mode = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        S_IFLNK | 0o777
-    } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        S_IFDIR | 0o555 | writable
-    } else {
-        S_IFREG | 0o444 | writable
-    };
+    out.st_mode =
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && crate::links::is_symlink(handle) {
+            S_IFLNK | 0o777
+        } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            S_IFDIR | 0o555 | writable
+        } else {
+            S_IFREG | 0o444 | writable
+        };
     out.st_dev = u64::from(info.dwVolumeSerialNumber);
     out.st_ino = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
     out.st_nlink = u64::from(info.nNumberOfLinks);

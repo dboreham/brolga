@@ -113,7 +113,7 @@ fn path_of_handle(handle: HANDLE) -> Result<Vec<u16>, c_int> {
 /// `/unc/host/share/file` is `\\host\share\file`. A path in Windows's own form is taken as it
 /// is, so one a user types works too. Any other path that begins with `/` starts at the root of
 /// the current drive, as Windows reads it.
-fn windows_path(path: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn windows_path(path: &str) -> std::borrow::Cow<'_, str> {
     let bytes = path.as_bytes();
     if let Some(share) = path.strip_prefix("/unc/")
         && !share.is_empty()
@@ -157,6 +157,26 @@ pub fn posix_path(path: &str) -> String {
     }
 }
 
+/// The path of `/proc/self/fd/N` and of names below it, which is how Linux names the file a
+/// descriptor holds open; `None` for any other path.
+fn open_file_path(path: &str) -> Option<Result<Vec<u16>, c_int>> {
+    let rest = path.strip_prefix("/proc/self/fd/")?;
+    let (number, below) = rest.split_once('/').unwrap_or((rest, ""));
+    let fd: c_int = number.parse().ok()?;
+    Some(
+        handle_of(fd)
+            .ok_or(crate::EBADF)
+            .and_then(path_of_handle)
+            .map(|mut found| {
+                if !below.is_empty() {
+                    found.push(u16::from(b'\\'));
+                    found.extend(below.encode_utf16());
+                }
+                found
+            }),
+    )
+}
+
 /// `path` relative to the folder `folder`, in UTF-16 with a trailing zero.
 pub(crate) unsafe fn wide_path_at(folder: c_int, path: *const c_char) -> Result<Vec<u16>, c_int> {
     if path.is_null() {
@@ -166,7 +186,10 @@ pub(crate) unsafe fn wide_path_at(folder: c_int, path: *const c_char) -> Result<
     let text = unsafe { CStr::from_ptr(path) }
         .to_str()
         .map_err(|_| crate::EILSEQ)?;
-    let mut wide: Vec<u16> = windows_path(text).encode_utf16().collect();
+    let mut wide: Vec<u16> = match open_file_path(text) {
+        Some(path) => path?,
+        None => windows_path(text).encode_utf16().collect(),
+    };
     if wide.is_empty() {
         if folder == AT_FDCWD {
             return Err(crate::ENOENT);
