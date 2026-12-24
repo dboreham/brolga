@@ -56,6 +56,7 @@ mod signals;
 mod threads;
 mod time;
 mod unsupported;
+mod zone;
 
 pub use errno::*;
 pub use file::*;
