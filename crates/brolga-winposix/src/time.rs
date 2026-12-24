@@ -4,11 +4,14 @@ use std::mem;
 
 use libc::c_int;
 use windows_sys::Win32::{
-    Foundation::WAIT_OBJECT_0,
+    Foundation::{HANDLE, WAIT_OBJECT_0},
     System::{
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         SystemInformation::GetSystemTimePreciseAsFileTime,
-        Threading::WaitForSingleObject,
+        Threading::{
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE,
+            SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
+        },
     },
 };
 
@@ -59,17 +62,76 @@ pub unsafe fn clock_gettime(clock: clockid_t, now: *mut timespec) -> c_int {
     0
 }
 
-/// The milliseconds a wait for `limit` takes, rounded up so that it never ends early.
-pub(crate) fn millis_of(limit: &timespec) -> u32 {
-    let millis = (limit.tv_sec as u128) * 1000 + (limit.tv_nsec as u128).div_ceil(1_000_000);
-    // The largest value means no limit, so a longer wait is cut to the one below it.
-    u32::try_from(millis)
-        .unwrap_or(u32::MAX - 1)
-        .min(u32::MAX - 1)
+/// How a wait ended.
+#[derive(PartialEq)]
+pub(crate) enum Woke {
+    /// A signal was delivered.
+    Signal,
+    /// The limit passed.
+    Elapsed,
+    /// One of the other handles was set.
+    Source,
 }
 
-/// Sleeps for `request`, or until a signal is delivered, which gives `EINTR`. A wait counts
-/// in milliseconds.
+/// The calling thread's timer for the limits of its waits, or null on a system without
+/// high-resolution timers (before Windows 10 version 1803). A wait's own limit counts in
+/// clock interrupts, about 15.6 ms apart, which would make a sleep of one millisecond take
+/// sixteen.
+fn timer() -> HANDLE {
+    thread_local! {
+        // SAFETY: Creates an unnamed timer, which lives as long as the thread's process.
+        static TIMER: HANDLE = unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+        };
+    }
+    TIMER.with(|timer| *timer)
+}
+
+/// Waits until a signal is delivered, one of `sources` is set, or `nanos` pass; forever when
+/// `nanos` is `None`. At most 62 sources.
+pub(crate) fn wait(sources: &[HANDLE], nanos: Option<i128>) -> Woke {
+    let mut handles = vec![wake_event()];
+    handles.extend_from_slice(sources);
+    let mut millis = INFINITE;
+    if let Some(nanos) = nanos {
+        if nanos <= 0 {
+            return Woke::Elapsed;
+        }
+        let timer = timer();
+        // A negative time is an interval, in units of 100 ns.
+        let due = -i64::try_from(nanos.div_euclid(100) + i128::from(nanos % 100 != 0))
+            .unwrap_or(i64::MAX);
+        // SAFETY: The timer is this thread's own, and `due` lives through the call.
+        let set = !timer.is_null()
+            && unsafe { SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0) } != 0;
+        if set {
+            handles.push(timer);
+        } else {
+            // The largest value means no limit, so a longer wait is cut to the one below it.
+            millis = u32::try_from((nanos + 999_999) / 1_000_000)
+                .unwrap_or(INFINITE - 1)
+                .min(INFINITE - 1);
+        }
+    }
+    // SAFETY: Every handle is open: the event and the timer live as long as the process, and
+    // the sources are the caller's.
+    let woke = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, millis) };
+    let index = woke.wrapping_sub(WAIT_OBJECT_0) as usize;
+    if index == 0 {
+        Woke::Signal
+    } else if index <= sources.len() {
+        Woke::Source
+    } else {
+        Woke::Elapsed
+    }
+}
+
+/// Sleeps for `request`, or until a signal is delivered, which gives `EINTR`.
 pub unsafe fn nanosleep(request: *const timespec, remaining: *mut timespec) -> c_int {
     // SAFETY: The caller's `timespec`.
     let request = unsafe { *request };
@@ -82,8 +144,8 @@ pub unsafe fn nanosleep(request: *const timespec, remaining: *mut timespec) -> c
         clock_gettime(CLOCK_MONOTONIC, &mut start);
         start
     };
-    // SAFETY: The event lives as long as the process.
-    if unsafe { WaitForSingleObject(wake_event(), millis_of(&request)) } != WAIT_OBJECT_0 {
+    let nanos = request.tv_sec as i128 * 1_000_000_000 + request.tv_nsec as i128;
+    if wait(&[], Some(nanos)) != Woke::Signal {
         return 0;
     }
     if !remaining.is_null() {
