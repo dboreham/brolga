@@ -2,7 +2,7 @@
 # `sweep.py run` fails when the fixtures that differ are not exactly these. A name marked `?`
 # may differ or not, depending on the machine.
 
-AttributeTypes                   prints a fact of the host
+?AttributeTypes                  walks a folder: Windows gives its entries sorted, and the Linux machine that ran the JVM in an order of its own, which can agree
 ContentType412                   prints fewer lines on a host with no /etc/mime.types
 DefaultLocale                    the default locale is en_US here and en on the Linux JVM
 DirectoryStream412               the fixture reads /proc itself
@@ -10,7 +10,7 @@ ExplanationReplacements          the fixture reads /dev/urandom itself
 ?FileAttributes548               makes a symbolic link, which Windows allows only when elevated or in developer mode
 FileStore412                     the fixture reads /proc itself
 ForeignPaths                     prints a fact of the host
-?FilesWalkTree                   walks links and devices; the same from WSL 2, not yet seen on a Windows runner
+?FilesWalkTree                   walks links and devices; the same on a Windows runner and from WSL 2 so far
 HostFacts547                     prints a fact of the host
 JavaToolOptions                  prints a fact of the host
 LocaleSetCategoryFirst           the default locale is en_US here and en on the Linux JVM
