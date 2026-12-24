@@ -1725,8 +1725,24 @@ mod arch {
     pub(super) fn preset(stack: &Stack, id: u32) -> usize {
         let top = stack.top() & !15;
         let entry = task_entry as extern "C" fn() as usize;
-        let low = stack.low();
-        let words: [usize; WORDS] = [low, low, top, 0, 0, 0, id as usize, 0, 0, 0, 0, entry];
+        // The stack has memory for its top alone, and Windows gives it more as it is used
+        // (`libc::STACK_COMMITTED`), moving the limit down from here.
+        let reserved = stack.base.addr();
+        let limit = (stack.top() - libc::STACK_COMMITTED).max(stack.low());
+        let words: [usize; WORDS] = [
+            reserved,
+            limit,
+            top,
+            0,
+            0,
+            0,
+            id as usize,
+            0,
+            0,
+            0,
+            0,
+            entry,
+        ];
         let sp = top - FRAME;
         // SAFETY: The frame lies at the top of a mapping no task runs on.
         unsafe {

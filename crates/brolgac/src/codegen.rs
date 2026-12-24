@@ -286,7 +286,7 @@ impl ObjectTarget {
             .map_err(|e| CompilerError::Codegen(e.to_string()))?;
         Ok(Self {
             isa: builder
-                .finish(object_flags(verify_codegen)?)
+                .finish(windows_flags(verify_codegen)?)
                 .map_err(|e| CompilerError::Codegen(e.to_string()))?,
             platform: &platform::Windows,
         })
@@ -316,6 +316,23 @@ fn build_object_isa(
         .isa_builder()?
         .finish(object_flags(verify_codegen)?)
         .map_err(|e| CompilerError::Codegen(e.to_string()))
+}
+
+/// The flags of an object for Windows, where a stack gets its memory one page at a time, as
+/// each page is touched below the last. A frame larger than a page therefore touches each of
+/// its pages in order before it uses them.
+fn windows_flags(verify_codegen: VerifyCodegen) -> Result<settings::Flags, CompilerError> {
+    let mut flag_builder = build_base_flag_builder(verify_codegen)?;
+    for (name, value) in [
+        ("is_pic", "true"),
+        ("enable_probestack", "true"),
+        ("probestack_strategy", "inline"),
+    ] {
+        flag_builder
+            .set(name, value)
+            .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+    }
+    Ok(settings::Flags::new(flag_builder))
 }
 
 fn object_flags(verify_codegen: VerifyCodegen) -> Result<settings::Flags, CompilerError> {

@@ -54,5 +54,5 @@ built here prints `/c/Users/me`.
 the same for `brolga-rt` with `--target x86_64-pc-windows-gnu`.
 
 Every run gets 256 MB of heap and four fixtures run at a time. Do not raise either without
-thought: a fixture that allocates until refused otherwise takes the machine's memory three
-times over, and on the Windows side it takes it from the host.
+thought: a fixture that allocates until refused otherwise takes the machine's memory on the
+JVM and as a Linux program at once, which has run the WSL 2 machine out of memory.
