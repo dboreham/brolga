@@ -154,10 +154,11 @@ def run_pack(pack, known_file):
     differ = {r["name"] for r in results if r["result"] != "pass"}
     for result in results:
         if result["result"] != "pass":
+            # In ASCII, since a Windows console's encoding lacks some of what fixtures print.
             print(f"--- {result['name']}: status {result['status']}")
-            print(f"jvm:     {result['stdout'][0]!r}")
-            print(f"windows: {result['stdout'][1]!r}")
-            print(f"stderr:  {result['stderr']!r}")
+            print(f"jvm:     {result['stdout'][0]!a}")
+            print(f"windows: {result['stdout'][1]!a}")
+            print(f"stderr:  {result['stderr']!a}")
     if known_file is None:
         return 0
     known, varies = set(), set()
