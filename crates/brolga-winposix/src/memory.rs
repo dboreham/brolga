@@ -10,7 +10,7 @@ use libc::{c_int, c_void, size_t};
 use crate::c_long;
 use windows_sys::Win32::System::{
     Memory::{
-        MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION,
+        MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_GUARD,
         PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
         VirtualQuery,
     },
@@ -51,6 +51,45 @@ fn system_info() -> SYSTEM_INFO {
     }
 }
 
+/// The bytes at the top of a new stack that have memory from the start.
+pub const STACK_COMMITTED: usize = 32 * 1024;
+
+/// Maps a stack of `len` bytes the way Windows lays out a thread's own: addresses for all of
+/// it, memory for [`STACK_COMMITTED`] bytes at its top, and a guard page below them. When the
+/// thread whose record names this stack touches the guard page, Windows gives that page
+/// memory and guards the one below, so the stack costs what it has used. Code that runs on it
+/// must touch its pages in order, as a stack probe does.
+fn map_stack(len: usize) -> *mut c_void {
+    let page = system_info().dwPageSize as usize;
+    // SAFETY: Reserves new addresses, then gives memory to pages inside them.
+    unsafe {
+        let base = VirtualAlloc(ptr::null(), len, MEM_RESERVE, PAGE_NOACCESS);
+        if base.is_null() {
+            crate::errno::set_errno(crate::ENOMEM);
+            return MAP_FAILED;
+        }
+        if len < STACK_COMMITTED + 2 * page {
+            // Too small to grow: all of it has memory.
+            if VirtualAlloc(base, len, MEM_COMMIT, PAGE_READWRITE).is_null() {
+                VirtualFree(base, 0, MEM_RELEASE);
+                crate::errno::set_errno(crate::ENOMEM);
+                return MAP_FAILED;
+            }
+            return base;
+        }
+        let committed = base.add(len - STACK_COMMITTED);
+        let guard = committed.sub(page);
+        if VirtualAlloc(committed, STACK_COMMITTED, MEM_COMMIT, PAGE_READWRITE).is_null()
+            || VirtualAlloc(guard, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD).is_null()
+        {
+            VirtualFree(base, 0, MEM_RELEASE);
+            crate::errno::set_errno(crate::ENOMEM);
+            return MAP_FAILED;
+        }
+        base
+    }
+}
+
 /// Maps `len` bytes of zeroed memory. Only private anonymous mappings exist here. A mapping
 /// that asks for no access reserves addresses alone, and [`mprotect`] commits them.
 pub unsafe fn mmap(
@@ -64,6 +103,9 @@ pub unsafe fn mmap(
     if flags & MAP_ANONYMOUS == 0 || fd != -1 {
         crate::errno::set_errno(crate::ENOSYS);
         return MAP_FAILED;
+    }
+    if flags & MAP_STACK != 0 {
+        return map_stack(len);
     }
     let kind = if prot == PROT_NONE {
         MEM_RESERVE
