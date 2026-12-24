@@ -27,7 +27,7 @@ use crate::{
     errno::{fail, fail_win32, set_errno},
     mode_t, off_t,
     paths::{AT_FDCWD, wide_path_at},
-    signals::{MaskedWait, sigset_t, wake_event},
+    signals::{MaskedWait, sigset_t},
     time::{CLOCK_MONOTONIC, clock_gettime},
     timespec,
 };
@@ -509,10 +509,26 @@ fn ready_events(source: &pollfd) -> i16 {
     }
 }
 
+/// Whether a wait on the source's handle ends when the source becomes ready: true of a
+/// console's input. A pipe has no such wait, so its sources are looked at again after a pause.
+fn wakes_a_wait(source: &pollfd) -> Option<HANDLE> {
+    let handle = handle_of(source.fd)?;
+    // SAFETY: Reads the type of a valid handle.
+    (source.events & POLLIN != 0 && unsafe { GetFileType(handle) } == FILE_TYPE_CHAR)
+        .then_some(handle)
+}
+
+/// Whether the source can become ready with nothing to wake a wait: a pipe.
+fn needs_a_look(source: &pollfd) -> bool {
+    // SAFETY: Reads the type of a valid handle.
+    handle_of(source.fd).is_some_and(|handle| unsafe { GetFileType(handle) } == FILE_TYPE_PIPE)
+}
+
 /// Waits until a source is ready, `limit` passes or a signal is delivered.
 ///
-/// Windows has no one wait for pipes, files and the console together, so this looks at each
-/// source, then sleeps a little on the signal event, and looks again.
+/// The wait is one system wait on the signal event and on each console among the sources, for
+/// as long as the limit allows. Only when a pipe is among them does it end early, after at
+/// most 16 ms, to look at the pipe again, since Windows has no wait for a pipe's data.
 pub unsafe fn ppoll(
     sources: *mut pollfd,
     count: crate::nfds_t,
@@ -534,6 +550,17 @@ pub unsafe fn ppoll(
         .map(|limit| now() + limit.tv_sec as i128 * 1_000_000_000 + limit.tv_nsec as i128);
     let _masked = MaskedWait::new(mask);
     let mut pause = 1u32;
+    // The consoles a wait can watch. A wait takes 64 handles, the signal event and the timer
+    // among them, and a source past that is looked at as a pipe is.
+    let mut waited = Vec::new();
+    let mut polled = false;
+    for source in sources.iter().filter(|source| source.fd >= 0) {
+        match wakes_a_wait(source) {
+            Some(handle) if waited.len() < 62 => waited.push(handle),
+            Some(_) => polled = true,
+            None => polled |= needs_a_look(source),
+        }
+    }
     loop {
         let mut ready = 0;
         for source in sources.iter_mut() {
@@ -551,11 +578,13 @@ pub unsafe fn ppoll(
         if matches!(left, Some(left) if left <= 0) {
             return 0;
         }
-        let millis = left.map_or(pause, |left| {
-            pause.min(u32::try_from((left + 999_999) / 1_000_000).unwrap_or(u32::MAX - 1))
-        });
-        // SAFETY: The event lives as long as the process.
-        if unsafe { WaitForSingleObject(wake_event(), millis) } == WAIT_OBJECT_0 {
+        // With a pipe among the sources the wait ends early, to look at it again.
+        let limit = match (left, polled) {
+            (Some(left), true) => Some(left.min(i128::from(pause) * 1_000_000)),
+            (None, true) => Some(i128::from(pause) * 1_000_000),
+            (left, false) => left,
+        };
+        if crate::time::wait(&waited, limit) == crate::time::Woke::Signal {
             return fail(crate::EINTR);
         }
         pause = (pause * 2).min(16);
