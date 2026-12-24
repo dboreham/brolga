@@ -50,9 +50,25 @@ built here prints `/c/Users/me`.
 
 ## Running it
 
-`sweep.py OUT_DIR [NAME_FILTER]`, after `cargo build --release -p brolgac -p brolga-rt` and
-the same for `brolga-rt` with `--target x86_64-pc-windows-gnu`.
+`sweep.py OUT_DIR [NAME_FILTER]` builds and runs under WSL 2, after
+`cargo build --release -p brolgac -p brolga-rt` and the same for `brolga-rt` with
+`--target x86_64-pc-windows-gnu`.
 
 Every run gets 256 MB of heap and four fixtures run at a time. Do not raise either without
 thought: a fixture that allocates until refused otherwise takes the machine's memory on the
 JVM and as a Linux program at once, which has run the WSL 2 machine out of memory.
+
+## On a Windows machine
+
+`sweep.py build PACK` makes the programs on Linux and writes what the JVM printed, and
+`sweep.py run PACK known-differences.txt` runs them on Windows. The run fails when the fixtures
+that differ are not exactly the ones `known-differences.txt` lists, so a new difference and
+one that has gone both show. A name the list marks with `?` may differ or not. The workflow
+`.github/workflows/windows.yml` does the two steps on a Linux and a Windows runner.
+
+The result table above comes from a run under WSL 2 that started in a folder of the WSL file
+system. There a path such as `/dev/urandom` or `/etc/mime.types` reaches WSL's own file, which
+no Windows machine has. On a hosted Windows runner (2026-12-24, `windows-2025`) 493 of 519
+fixtures matched: three more differed, each a fixture written for a Linux host, and the runner,
+which is elevated, could make symbolic links. To see the same from WSL, put the pack on a
+Windows drive and set `TMPDIR` to a folder there before `sweep.py run`.

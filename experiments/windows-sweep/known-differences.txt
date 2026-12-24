@@ -1,0 +1,30 @@
+# Fixtures whose output on Windows differs from the Linux JVM's, each with the reason.
+# `sweep.py run` fails when the fixtures that differ are not exactly these. A name marked `?`
+# may differ or not, depending on the machine.
+
+AttributeTypes                   prints a fact of the host
+ContentType412                   prints fewer lines on a host with no /etc/mime.types
+DefaultLocale                    the default locale is en_US here and en on the Linux JVM
+DirectoryStream412               the fixture reads /proc itself
+ExplanationReplacements          the fixture reads /dev/urandom itself
+?FileAttributes548               makes a symbolic link, which Windows allows only when elevated or in developer mode
+FileStore412                     the fixture reads /proc itself
+ForeignPaths                     prints a fact of the host
+?FilesWalkTree                   walks links and devices; the same from WSL 2, not yet seen on a Windows runner
+HostFacts547                     prints a fact of the host
+JavaToolOptions                  prints a fact of the host
+LocaleSetCategoryFirst           the default locale is en_US here and en on the Linux JVM
+PrintFileConstructors            not examined
+?Rewrite464Callbacks             makes a symbolic link, which Windows allows only when elevated or in developer mode
+ScannerFind                      the default locale is en_US here and en on the Linux JVM
+ScannerMatch                     the default locale is en_US here and en on the Linux JVM
+ScannerRadix                     the default locale is en_US here and en on the Linux JVM
+ScannerSources                   the default locale is en_US here and en on the Linux JVM
+ScannerStreams                   the default locale is en_US here and en on the Linux JVM
+ScriptDateDefault                the default locale is en_US here and en on the Linux JVM
+SecureDirectoryCrossDevice466    the fixture needs a second file system at /dev/shm
+SecureDirectoryEdges466          makes a symbolic link, and then reads /proc itself
+SecureDirectoryStream466         the fixture reads /proc itself
+SecureDirectorySwap466           the fixture reads /proc itself
+SystemProperties                 prints a fact of the host
+TimeLocalizedBy                  the default locale is en_US here and en on the Linux JVM
