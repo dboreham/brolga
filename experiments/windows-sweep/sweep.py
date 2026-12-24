@@ -9,16 +9,25 @@ the system shows as a difference here even where a Windows JVM would agree.
 A fixture counts only when its Linux build matches the JVM with no arguments, input or
 environment beyond a heap limit, which leaves out the ones their tests run in some other way.
 
-Usage: sweep.py OUT_DIR [NAME_FILTER]. Needs JDK 25 and `x86_64-w64-mingw32-gcc` on PATH, the
-release build of `brolgac`, both runtime archives, and a way to run a Windows program.
+Usage:
+  sweep.py OUT_DIR [NAME_FILTER]    build and run, on Linux with a way to run a Windows program
+  sweep.py build PACK [NAME_FILTER] build only, on Linux: PACK gets one program a fixture and
+                                    `expected.json`, what the JVM printed
+  sweep.py run PACK [KNOWN]         run a pack on Windows; fails when the fixtures that differ
+                                    are not exactly the ones the file KNOWN lists
+
+Building needs JDK 25 and `x86_64-w64-mingw32-gcc` on PATH, the release build of `brolgac` and
+both runtime archives.
 """
 
+import base64
 import concurrent.futures
 import json
 import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -46,7 +55,7 @@ def run(command, cwd, env=None, limit=LIMIT):
         return "timeout", late.stdout or b"", late.stderr or b""
 
 
-def one(name, out):
+def one(name, out, out_pack=None):
     work = out / name
     classes = work / "classes"
     classes.mkdir(parents=True, exist_ok=True)
@@ -74,8 +83,15 @@ def one(name, out):
     )
     if built[0] != 0:
         return {"name": name, "result": "build", "detail": built[2].decode(errors="replace")[-600:]}
-    windows = run([str(work / "windows.exe")], work)
-    if windows[:2] == jvm[:2]:
+    if out_pack is not None:
+        (work / "windows.exe").replace(out_pack / f"{name}.exe")
+        return {"name": name, "result": "built", "jvm": [jvm[0], base64.b64encode(jvm[1]).decode()]}
+    return compare(name, jvm, run([str(work / "windows.exe")], work))
+
+
+def compare(name, jvm, windows):
+    """The result of a Windows run against the JVM's status and standard output."""
+    if windows[:2] == tuple(jvm[:2]):
         return {"name": name, "result": "pass"}
     kind = "timeout" if windows[0] == "timeout" else "status" if windows[1] == jvm[1] else "output"
     return {
@@ -87,27 +103,82 @@ def one(name, out):
     }
 
 
-def main():
-    out = pathlib.Path(sys.argv[1]).resolve()
-    wanted = sys.argv[2] if len(sys.argv) > 2 else ""
-    names = sorted(
+def fixture_names(wanted):
+    return sorted(
         path.stem
         for path in FIXTURES.glob("*.java")
         if wanted in path.stem
         and not any(word in path.stem for word in PROBES_A_LIMIT)
         and "void main(" in path.read_text(errors="replace")
     )
+
+
+def each(names, work):
+    """Runs `work` on every name, a few at a time, printing the ones that neither pass nor skip."""
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        for result in pool.map(lambda name: one(name, out), names):
+        for result in pool.map(work, names):
             results.append(result)
-            if result["result"] not in ("pass", "skip"):
+            if result["result"] not in ("pass", "skip", "built"):
                 print(f"{result['result']:8} {result['name']}", flush=True)
     counts = {}
     for result in results:
         counts[result["result"]] = counts.get(result["result"], 0) + 1
+    print(json.dumps(counts, sort_keys=True), flush=True)
+    return results
+
+
+def build_pack(pack, wanted):
+    pack.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        results = each(fixture_names(wanted), lambda name: one(name, pathlib.Path(scratch), pack))
+    expected = {r["name"]: r["jvm"] for r in results if r["result"] == "built"}
+    (pack / "expected.json").write_text(json.dumps(expected, indent=1))
+    # A fixture that builds for Linux and not for Windows is a failure, not a difference.
+    return 1 if any(r["result"] == "build" for r in results) else 0
+
+
+def run_pack(pack, known_file):
+    expected = json.loads((pack / "expected.json").read_text())
+
+    def one_run(name):
+        status, stdout = expected[name]
+        with tempfile.TemporaryDirectory() as work:
+            windows = run([str(pack / f"{name}.exe")], work)
+        return compare(name, (status, base64.b64decode(stdout)), windows)
+
+    results = each(sorted(expected), one_run)
+    (pack / "results.json").write_text(json.dumps(results, indent=1))
+    differ = {r["name"] for r in results if r["result"] != "pass"}
+    for result in results:
+        if result["result"] != "pass":
+            print(f"--- {result['name']}: status {result['status']}")
+            print(f"jvm:     {result['stdout'][0]!r}")
+            print(f"windows: {result['stdout'][1]!r}")
+            print(f"stderr:  {result['stderr']!r}")
+    if known_file is None:
+        return 0
+    known = {
+        line.split()[0]
+        for line in pathlib.Path(known_file).read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    for name in sorted(differ - known):
+        print(f"DIFFERS and is not listed: {name}")
+    for name in sorted(known & set(expected) - differ):
+        print(f"listed and now the same: {name}")
+    return 1 if differ - known or known & set(expected) - differ else 0
+
+
+def main():
+    if sys.argv[1] == "build":
+        sys.exit(build_pack(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3] if len(sys.argv) > 3 else ""))
+    if sys.argv[1] == "run":
+        sys.exit(run_pack(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3] if len(sys.argv) > 3 else None))
+    out = pathlib.Path(sys.argv[1]).resolve()
+    wanted = sys.argv[2] if len(sys.argv) > 2 else ""
+    results = each(fixture_names(wanted), lambda name: one(name, out))
     (out / "results.json").write_text(json.dumps(results, indent=1))
-    print(json.dumps(counts, sort_keys=True))
 
 
 if __name__ == "__main__":

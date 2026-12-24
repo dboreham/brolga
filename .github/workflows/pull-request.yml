@@ -30,6 +30,10 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --features brolgac/test-jit-cache -- -D warnings
+      - name: Clippy for Windows
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          cargo clippy --locked -p brolga-rt -p brolga-winposix --target x86_64-pc-windows-gnu -- -D warnings
       - name: Unit tests
         run: cargo test --locked --workspace --lib
       - name: Differential sample
