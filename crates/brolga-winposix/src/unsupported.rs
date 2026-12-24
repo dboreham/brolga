@@ -95,37 +95,75 @@ pub struct tm {
 }
 
 unsafe extern "C" {
-    fn _localtime64_s(out: *mut libc::tm, time: *const i64) -> c_int;
-    fn _mkgmtime64(time: *mut libc::tm) -> i64;
     fn _getmaxstdio() -> c_int;
     fn _setmaxstdio(count: c_int) -> c_int;
 }
 
-/// The local time of `time`, with its offset from UTC.
+/// The local time at `time`, with its offset from UTC, from the system's own zone rules
+/// (`SystemTimeToTzSpecificLocalTimeEx`), which take times before 1970 and apply the rules of
+/// the year asked about as far back as Windows records them. Whether daylight time holds is
+/// not reported.
 pub unsafe fn localtime_r(time: *const time_t, out: *mut tm) -> *mut tm {
-    // SAFETY: A zeroed `tm` is valid, and the C runtime fills and reads this call's own.
-    unsafe {
-        let mut local: libc::tm = std::mem::zeroed();
-        if _localtime64_s(&mut local, time) != 0 {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{
+            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+        },
+    };
+    /// 100 ns units in a second, and seconds from 1601 to 1970.
+    const TICKS: i64 = 10_000_000;
+    const TO_1970: i64 = 11_644_473_600;
+    const DAYS_BEFORE: [i32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+
+    // SAFETY: The caller's valid pointer.
+    let seconds = unsafe { *time };
+    let Some(ticks) = seconds
+        .checked_add(TO_1970)
+        .and_then(|s| s.checked_mul(TICKS))
+        .filter(|&t| t >= 0)
+    else {
+        return ptr::null_mut();
+    };
+    let utc_file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: Zeroed values of these plain structs are valid, and each call reads and writes
+    // this call's own.
+    let (local, local_file) = unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut local: SYSTEMTIME = std::mem::zeroed();
+        let mut local_file: FILETIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&utc_file, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTimeEx(ptr::null(), &utc, &mut local) == 0
+            || SystemTimeToFileTime(&local, &mut local_file) == 0
+        {
             return ptr::null_mut();
         }
-        let mut as_utc = local;
-        let offset = _mkgmtime64(&mut as_utc) - *time;
-        *out = tm {
-            tm_sec: local.tm_sec,
-            tm_min: local.tm_min,
-            tm_hour: local.tm_hour,
-            tm_mday: local.tm_mday,
-            tm_mon: local.tm_mon,
-            tm_year: local.tm_year,
-            tm_wday: local.tm_wday,
-            tm_yday: local.tm_yday,
-            tm_isdst: local.tm_isdst,
-            tm_gmtoff: offset,
-            tm_zone: ptr::null(),
-        };
-        out
-    }
+        (local, local_file)
+    };
+    let local_ticks =
+        (i64::from(local_file.dwHighDateTime) << 32) | i64::from(local_file.dwLowDateTime);
+    let year = i32::from(local.wYear);
+    let month = i32::from(local.wMonth) - 1;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let value = tm {
+        tm_sec: i32::from(local.wSecond),
+        tm_min: i32::from(local.wMinute),
+        tm_hour: i32::from(local.wHour),
+        tm_mday: i32::from(local.wDay),
+        tm_mon: month,
+        tm_year: year - 1900,
+        tm_wday: i32::from(local.wDayOfWeek),
+        tm_yday: DAYS_BEFORE[month as usize] + i32::from(local.wDay) - 1
+            + i32::from(leap && month > 1),
+        tm_isdst: -1,
+        tm_gmtoff: (local_ticks - ticks).div_euclid(TICKS),
+        tm_zone: ptr::null(),
+    };
+    // SAFETY: The caller's valid pointer.
+    unsafe { *out = value };
+    out
 }
 
 /// The limit on open descriptors is the C runtime's. No other limit exists.
@@ -243,8 +281,21 @@ pub unsafe fn symlink(_target: *const c_char, _path: *const c_char) -> c_int {
     fail(crate::ENOSYS)
 }
 
-pub unsafe fn readlink(_path: *const c_char, _buffer: *mut c_char, _length: size_t) -> ssize_t {
-    fail::<i8>(crate::ENOSYS) as ssize_t
+/// Reads the one link this crate shows, `/etc/localtime`, whose text names the system's time
+/// zone. No other link can be read yet.
+pub unsafe fn readlink(path: *const c_char, buffer: *mut c_char, length: size_t) -> ssize_t {
+    // SAFETY: The caller's C string.
+    let asked = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
+    if asked != crate::zone::LOCALTIME {
+        return fail::<i8>(crate::ENOSYS) as ssize_t;
+    }
+    let Some(text) = crate::zone::localtime_link() else {
+        return fail::<i8>(crate::ENOENT) as ssize_t;
+    };
+    let count = text.len().min(length);
+    // SAFETY: The caller's buffer has room for `length` bytes.
+    unsafe { ptr::copy_nonoverlapping(text.as_ptr(), buffer.cast::<u8>(), count) };
+    count as ssize_t
 }
 
 pub unsafe fn readlinkat(
