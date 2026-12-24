@@ -3,7 +3,7 @@
 
 use std::ptr;
 
-use libc::{c_char, c_int, c_void, size_t, ssize_t, time_t};
+use libc::{c_char, c_int, c_void, size_t, time_t};
 
 use crate::{c_long, timespec};
 
@@ -296,36 +296,6 @@ pub unsafe fn fchown(_fd: c_int, _owner: uid_t, _group: gid_t) -> c_int {
 
 pub unsafe fn fchmod(_fd: c_int, _mode: mode_t) -> c_int {
     fail(crate::ENOSYS)
-}
-
-pub unsafe fn symlink(_target: *const c_char, _path: *const c_char) -> c_int {
-    fail(crate::ENOSYS)
-}
-
-/// Reads the one link this crate shows, `/etc/localtime`, whose text names the system's time
-/// zone. No other link can be read yet.
-pub unsafe fn readlink(path: *const c_char, buffer: *mut c_char, length: size_t) -> ssize_t {
-    // SAFETY: The caller's C string.
-    let asked = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
-    if asked != crate::zone::LOCALTIME {
-        return fail::<i8>(crate::ENOSYS) as ssize_t;
-    }
-    let Some(text) = crate::zone::localtime_link() else {
-        return fail::<i8>(crate::ENOENT) as ssize_t;
-    };
-    let count = text.len().min(length);
-    // SAFETY: The caller's buffer has room for `length` bytes.
-    unsafe { ptr::copy_nonoverlapping(text.as_ptr(), buffer.cast::<u8>(), count) };
-    count as ssize_t
-}
-
-pub unsafe fn readlinkat(
-    _folder: c_int,
-    _path: *const c_char,
-    _buffer: *mut c_char,
-    _length: size_t,
-) -> ssize_t {
-    fail::<i8>(crate::ENOSYS) as ssize_t
 }
 
 pub unsafe fn tcgetattr(_fd: c_int, _settings: *mut termios) -> c_int {

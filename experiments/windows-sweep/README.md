@@ -11,21 +11,29 @@ JDK 25.0.5, GCC 13 and GNU ld 2.41.90 from Ubuntu 24.04's `mingw-w64`.
 
 | Outcome | Fixtures |
 | --- | --- |
-| Same output and status as the JVM | 497 |
+| Same output and status as the JVM | 496 |
 | Different | 23 |
-| Left out: the Linux build does not match the JVM when run this way | 48 |
+| Left out: the Linux build does not match the JVM when run this way | 49 |
 
 Fixtures whose names say they probe a limit of the system are not run (`PROBES_A_LIMIT`).
 
 | Cause of a difference | Fixtures | Note |
 | --- | --- | --- |
-| Symbolic links | 3 | `symlink` and `readlink` are not written |
-| `/proc/self/fd` | 3 | The library finds a descriptor's path there |
-| Default locale | about 8 | Windows gives `en_US` where this Linux gives `en`; the host differs, not the build. It comes from the library's fallback and not yet from the system's setting |
+| Default locale | about 9 | Windows gives `en_US` where this Linux gives `en`; the host differs, not the build. It comes from the library's fallback and not yet from the system's setting |
 | Host facts | 5 | `os.name`, `user.home`, the temporary folder's name and the order of a folder's entries, which differ rightly |
-| Other files, not all examined | 4 | A file store, a folder not emptied before its removal, a tree walk |
+| The fixture reads `/proc` itself | 4 | `/proc/self/fd` to count open files, which the tests switch off on macOS, and `/proc/self/mountinfo` |
+| Making a symbolic link is refused | 3 | Windows lets an ordinary process make one only in developer mode, which was off |
+| Not examined | 2 | `FilesWalkTree`, `PrintFileConstructors` |
 
 No fixture crashes, and none differs in what it computes.
+
+## Symbolic links
+
+Reading and following a link works for any process. `Files.createSymbolicLink` fails with
+"Operation not permitted" unless the process is elevated or developer mode is on. A junction
+or a cloud placeholder is not a symbolic link: it reads as the folder or file it stands for.
+Checked by hand on a link Windows ships (`C:\Users\All Users`, which reads as `/c/ProgramData`);
+no link was made in any run, so making one is untested.
 
 ## Paths
 
