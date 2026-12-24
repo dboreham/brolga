@@ -438,6 +438,22 @@ impl OsStringExt for std::ffi::OsString {
     }
 }
 
+/// The error number the last failed C library call left for this thread.
+#[cfg(not(windows))]
+pub(crate) fn last_errno() -> i32 {
+    std::io::Error::last_os_error()
+        .raw_os_error()
+        .expect("a failed system call sets errno")
+}
+
+/// The error number the last failed call left for this thread. The standard library's last
+/// error is the Win32 one, which is not an `errno`.
+#[cfg(windows)]
+pub(crate) fn last_errno() -> i32 {
+    // SAFETY: The location is the calling thread's own.
+    unsafe { *libc::__errno_location() }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;

@@ -26,7 +26,7 @@
 // What the C runtime already has under POSIX's name and with POSIX's types.
 pub use libc::{
     _exit, LC_ALL, LC_CTYPE, SEEK_CUR, SEEK_END, SEEK_SET, atexit, c_char, c_int, c_short, c_uint,
-    c_void, close, getpid, isatty, setlocale, size_t, ssize_t, strerror, strlen, time_t,
+    c_void, close, getpid, isatty, setlocale, size_t, ssize_t, strlen, time_t,
 };
 
 /// `long` as Linux has it. The C runtime's is 32 bits wide, and no value of this type goes to it.

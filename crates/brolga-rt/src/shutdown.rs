@@ -565,7 +565,7 @@ pub(crate) fn wait_unless_signalled(
         // loop looks at the flag again. A signal before the wait is pending until the mask
         // changes, and ends it at once.
         let ready = waits::wait_masked(fds, left.as_ref(), Some(&before));
-        if ready >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+        if ready >= 0 || crate::platform::last_errno() != libc::EINTR {
             break;
         }
     }
@@ -743,7 +743,7 @@ fn write_now(fd: i32, bytes: &[u8]) -> Attempt {
     if n >= 0 {
         return Attempt::Over(n);
     }
-    let error = std::io::Error::last_os_error().raw_os_error();
+    let error = Some(crate::platform::last_errno());
     let full = error == Some(libc::EAGAIN);
     // The flag can be refused with `EOPNOTSUPP` or `EINVAL`, and a sandbox can refuse the call
     // with `ENOSYS` or `EPERM`. A plain write repeats any error that is real.
@@ -805,7 +805,7 @@ fn write_copy(fd: i32, copy: Vec<u8>, mut attempt: Attempt) -> isize {
         };
         if n >= 0 {
             rest = &rest[n as usize..];
-        } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+        } else if crate::platform::last_errno() == libc::EINTR {
             // The shutdown begins before the retry, which then waits as the shutdown's waits do.
             begin_if_signalled();
         } else {

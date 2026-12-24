@@ -108,3 +108,57 @@ pub(crate) fn errno_of(code: u32) -> c_int {
         _ => EIO,
     }
 }
+
+/// The message for an error number, in the words the GNU C library uses for it, which a
+/// program's exception messages carry on Linux. The C runtime here numbers errors differently
+/// and words them differently.
+pub unsafe fn strerror(error: c_int) -> *mut libc::c_char {
+    let message: &'static std::ffi::CStr = match error {
+        0 => c"Success",
+        EPERM => c"Operation not permitted",
+        ENOENT => c"No such file or directory",
+        ESRCH => c"No such process",
+        EINTR => c"Interrupted system call",
+        EIO => c"Input/output error",
+        ENXIO => c"No such device or address",
+        E2BIG => c"Argument list too long",
+        ENOEXEC => c"Exec format error",
+        EBADF => c"Bad file descriptor",
+        ECHILD => c"No child processes",
+        EAGAIN => c"Resource temporarily unavailable",
+        ENOMEM => c"Cannot allocate memory",
+        EACCES => c"Permission denied",
+        EFAULT => c"Bad address",
+        EBUSY => c"Device or resource busy",
+        EEXIST => c"File exists",
+        EXDEV => c"Invalid cross-device link",
+        ENODEV => c"No such device",
+        ENOTDIR => c"Not a directory",
+        EISDIR => c"Is a directory",
+        EINVAL => c"Invalid argument",
+        ENFILE => c"Too many open files in system",
+        EMFILE => c"Too many open files",
+        ENOTTY => c"Inappropriate ioctl for device",
+        EFBIG => c"File too large",
+        ENOSPC => c"No space left on device",
+        ESPIPE => c"Illegal seek",
+        EROFS => c"Read-only file system",
+        EMLINK => c"Too many links",
+        EPIPE => c"Broken pipe",
+        EDOM => c"Numerical argument out of domain",
+        ERANGE => c"Numerical result out of range",
+        EDEADLK => c"Resource deadlock avoided",
+        ENAMETOOLONG => c"File name too long",
+        ENOLCK => c"No locks available",
+        ENOSYS => c"Function not implemented",
+        ENOTEMPTY => c"Directory not empty",
+        ELOOP => c"Too many levels of symbolic links",
+        ENODATA => c"No data available",
+        EOVERFLOW => c"Value too large for defined data type",
+        EILSEQ => c"Invalid or incomplete multibyte or wide character",
+        ENOTSUP => c"Operation not supported",
+        ETIMEDOUT => c"Connection timed out",
+        _ => c"Unknown error",
+    };
+    message.as_ptr().cast_mut()
+}

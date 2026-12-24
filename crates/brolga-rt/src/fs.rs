@@ -490,9 +490,7 @@ pub unsafe extern "C" fn jrt_fs_set_times_at(
 }
 
 fn host_errno() -> i32 {
-    std::io::Error::last_os_error()
-        .raw_os_error()
-        .expect("a failed system call sets errno")
+    crate::platform::last_errno()
 }
 
 /// Available bytes on the file store holding `path`, or negated errno.
@@ -1669,7 +1667,7 @@ pub unsafe extern "C" fn jrt_fs_principal_name(
 }
 
 fn errno_or_zero() -> i32 {
-    crate::platform::translate_errno(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+    crate::platform::translate_errno(crate::platform::last_errno())
 }
 
 /// The C library's message for `errno`, as the JVM prints it. Returns the message's length.

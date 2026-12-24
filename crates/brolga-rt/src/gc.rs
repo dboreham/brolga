@@ -3971,8 +3971,8 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(libc::EEXIST),
+                crate::platform::last_errno(),
+                libc::EEXIST,
                 "only a mapping already in the hole stops this one"
             );
         };
