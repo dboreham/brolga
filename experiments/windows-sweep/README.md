@@ -63,7 +63,12 @@ JVM and as a Linux program at once, which has run the WSL 2 machine out of memor
 `sweep.py build PACK` makes the programs on Linux and writes what the JVM printed, and
 `sweep.py run PACK known-differences.txt` runs them on Windows. The run fails when the fixtures
 that differ are not exactly the ones `known-differences.txt` lists, so a new difference and
-one that has gone both show. The workflow `.github/workflows/windows.yml` does the two steps on
-a Linux and a Windows runner. The list was made under WSL 2, and a Windows runner may differ
-from it: a different user, an elevated process that may make symbolic links, a working folder
-on a drive.
+one that has gone both show. A name the list marks with `?` may differ or not. The workflow
+`.github/workflows/windows.yml` does the two steps on a Linux and a Windows runner.
+
+The result table above comes from a run under WSL 2 that started in a folder of the WSL file
+system. There a path such as `/dev/urandom` or `/etc/mime.types` reaches WSL's own file, which
+no Windows machine has. On a hosted Windows runner (2026-12-24, `windows-2025`) 493 of 519
+fixtures matched: three more differed, each a fixture written for a Linux host, and the runner,
+which is elevated, could make symbolic links. To see the same from WSL, put the pack on a
+Windows drive and set `TMPDIR` to a folder there before `sweep.py run`.

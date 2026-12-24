@@ -111,10 +111,13 @@ fn path_of_handle(handle: HANDLE) -> Result<Vec<u16>, c_int> {
 /// A program sees one tree, as on Linux, in which a drive is a folder at the root named by its
 /// letter and a network share lies under `/unc`: `/c/Users/me` is `C:\Users\me`, and
 /// `/unc/host/share/file` is `\\host\share\file`. A path in Windows's own form is taken as it
-/// is, so one a user types works too. Any other path that begins with `/` starts at the root of
-/// the current drive, as Windows reads it.
+/// is, so one a user types works too. `/dev/null` is the null device. Any other path that begins
+/// with `/` starts at the root of the current drive, as Windows reads it.
 pub(crate) fn windows_path(path: &str) -> std::borrow::Cow<'_, str> {
     let bytes = path.as_bytes();
+    if path == "/dev/null" {
+        return "NUL".into();
+    }
     if let Some(share) = path.strip_prefix("/unc/")
         && !share.is_empty()
     {

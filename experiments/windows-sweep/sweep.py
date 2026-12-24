@@ -14,7 +14,8 @@ Usage:
   sweep.py build PACK [NAME_FILTER] build only, on Linux: PACK gets one program a fixture and
                                     `expected.json`, what the JVM printed
   sweep.py run PACK [KNOWN]         run a pack on Windows; fails when the fixtures that differ
-                                    are not exactly the ones the file KNOWN lists
+                                    are not exactly the ones the file KNOWN lists; a name
+                                    it marks with `?` may differ or not
 
 Building needs JDK 25 and `x86_64-w64-mingw32-gcc` on PATH, the release build of `brolgac` and
 both runtime archives.
@@ -25,6 +26,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -84,7 +86,7 @@ def one(name, out, out_pack=None):
     if built[0] != 0:
         return {"name": name, "result": "build", "detail": built[2].decode(errors="replace")[-600:]}
     if out_pack is not None:
-        (work / "windows.exe").replace(out_pack / f"{name}.exe")
+        shutil.move(work / "windows.exe", out_pack / f"{name}.exe")
         return {"name": name, "result": "built", "jvm": [jvm[0], base64.b64encode(jvm[1]).decode()]}
     return compare(name, jvm, run([str(work / "windows.exe")], work))
 
@@ -158,16 +160,16 @@ def run_pack(pack, known_file):
             print(f"stderr:  {result['stderr']!r}")
     if known_file is None:
         return 0
-    known = {
-        line.split()[0]
-        for line in pathlib.Path(known_file).read_text().splitlines()
-        if line.strip() and not line.startswith("#")
-    }
-    for name in sorted(differ - known):
+    known, varies = set(), set()
+    for line in pathlib.Path(known_file).read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            name = line.split()[0]
+            (varies if name.startswith("?") else known).add(name.lstrip("?"))
+    for name in sorted(differ - known - varies):
         print(f"DIFFERS and is not listed: {name}")
     for name in sorted(known & set(expected) - differ):
         print(f"listed and now the same: {name}")
-    return 1 if differ - known or known & set(expected) - differ else 0
+    return 1 if differ - known - varies or known & set(expected) - differ else 0
 
 
 def main():
