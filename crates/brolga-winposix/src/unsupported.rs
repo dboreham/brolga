@@ -231,8 +231,11 @@ pub unsafe fn getpwuid_r(
 ) -> c_int {
     // SAFETY: The caller's out-pointer.
     unsafe { *result = ptr::null_mut() };
-    let text = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let (Some(user), Some(home)) = (text("USERNAME"), text("USERPROFILE")) else {
+    let set = |value: Result<String, std::env::VarError>| value.ok().filter(|v| !v.is_empty());
+    let (Some(user), Some(home)) = (
+        set(std::env::var("USERNAME")),
+        set(std::env::var("USERPROFILE")),
+    ) else {
         return 0;
     };
     let home = crate::posix_path(&home);
