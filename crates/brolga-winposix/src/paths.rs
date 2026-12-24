@@ -16,7 +16,7 @@ use windows_sys::Win32::{
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FindClose,
         FindFirstFileW, FindNextFileW, GetFileAttributesW, GetFinalPathNameByHandleW,
         INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_EXISTING, ReOpenFile,
-        RemoveDirectoryW, SetFileTime, WIN32_FIND_DATAW,
+        RemoveDirectoryW, SetFileAttributesW, SetFileTime, WIN32_FIND_DATAW,
     },
 };
 
@@ -306,23 +306,41 @@ pub unsafe fn unlinkat(folder: c_int, path: *const c_char, flags: c_int) -> c_in
     }
     let is_folder = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     let is_link = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let as_folder = if flags & AT_REMOVEDIR != 0 {
+        if !is_folder {
+            return fail(crate::ENOTDIR);
+        }
+        true
+    } else if is_folder && !is_link {
+        return fail(crate::EISDIR);
+    } else {
+        // A link to a folder is itself a folder entry, and `unlink` removes a link.
+        is_folder
+    };
+    // Removing an entry needs leave from its folder, not from the entry, so a read-only one
+    // goes too. Windows refuses to remove it while the attribute is set.
+    let read_only = attributes & FILE_ATTRIBUTE_READONLY != 0;
+    if read_only {
+        // SAFETY: `path` ends in a zero.
+        unsafe { SetFileAttributesW(path.as_ptr(), attributes & !FILE_ATTRIBUTE_READONLY) };
+    }
     // SAFETY: `path` ends in a zero.
     let removed = unsafe {
-        if flags & AT_REMOVEDIR != 0 {
-            if !is_folder {
-                return fail(crate::ENOTDIR);
-            }
+        if as_folder {
             RemoveDirectoryW(path.as_ptr())
-        } else if is_folder && is_link {
-            // A link to a folder is itself a folder entry, and `unlink` removes a link.
-            RemoveDirectoryW(path.as_ptr())
-        } else if is_folder {
-            return fail(crate::EISDIR);
         } else {
             DeleteFileW(path.as_ptr())
         }
     };
-    if removed == 0 { fail_win32() } else { 0 }
+    if removed != 0 {
+        return 0;
+    }
+    let result = fail_win32();
+    if read_only {
+        // SAFETY: `path` ends in a zero. `GetLastError` is spent, and `errno` is not touched.
+        unsafe { SetFileAttributesW(path.as_ptr(), attributes) };
+    }
+    result
 }
 
 pub unsafe fn renameat(
@@ -518,10 +536,7 @@ pub unsafe fn fchmodat(folder: c_int, path: *const c_char, mode: mode_t, _flags:
         if wanted == 0 {
             wanted = FILE_ATTRIBUTE_NORMAL;
         }
-        if wanted != attributes
-            && windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(path.as_ptr(), wanted)
-                == 0
-        {
+        if wanted != attributes && SetFileAttributesW(path.as_ptr(), wanted) == 0 {
             return fail_win32();
         }
     }
