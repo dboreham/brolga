@@ -63,14 +63,16 @@ one address. The version is read as printed, so a distribution's 2.43 that carri
 correction still counts as older.
 
 To get a randomized address, install a newer linker: Debian 13 has GNU ld 2.44 in
-`binutils-mingw-w64-x86-64`, and Ubuntu 24.04 and 25.04 have older ones. Nothing is printed
+`binutils-mingw-w64-x86-64`, and Ubuntu 24.04 and 25.04 have older ones. Ubuntu 24.04's
+`x86_64-w64-mingw32-gcc` runs the linker at `/usr/bin/x86_64-w64-mingw32-ld` whatever `PATH`
+holds, so the newer linker has to be the file at that path. Nothing is printed
 about which case a build took. `sweep.py layout PACK fixed|random` reads it from a program's
 header.
 
 The workflow checks both cases. Its fixtures are linked by Ubuntu 24.04's GNU ld 2.41.90 and
 must load at one address. The fixtures with `Thread` in their names are then linked again by
-GNU ld 2.44, taken from Debian's package at a pinned checksum and used without installing it,
-must load at any address, and run on Windows like the rest.
+GNU ld 2.44, taken from Debian's package at a pinned checksum and put in the place of the
+runner's linker, must load at any address, and run on Windows like the rest.
 
 ## Symbolic links
 
