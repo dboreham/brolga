@@ -3,9 +3,11 @@
 //!
 //! A program that reports simple or canonical names has the bytes of [`encode`] after the
 //! binary name in each class's name data, and `CLASS_FLAG_DECLARED_NAMES` set in its record. A
-//! program that does not has neither.
+//! program that only names an object's class in an exception message has, in each nested class's
+//! record, the [`tail_flags`] that say how much of the binary name's end is the simple name. A
+//! program that does neither has neither.
 
-use crate::gc::{CLASS_FLAG_DECLARED_NAMES, ClassMeta};
+use crate::gc::{CLASS_FLAG_DECLARED_NAMES, CLASS_SIMPLE_TAIL_SHIFT, ClassMeta};
 
 /// The canonical-name length that stands for a class with no canonical name.
 const NO_CANONICAL: u32 = u32::MAX;
@@ -27,6 +29,45 @@ pub fn encode(simple: &str, canonical: Option<&str>) -> Vec<u8> {
     bytes.extend_from_slice(simple.as_bytes());
     bytes.extend_from_slice(canonical.unwrap_or_default().as_bytes());
     bytes
+}
+
+/// The flag bits that give the simple name `simple` of the class `binary` as the end of its
+/// binary name, which is where `javac` puts it. `None` when it is not there or is too long for
+/// the bits, so that the record needs [`encode`]'s bytes.
+pub fn tail_flags(binary: &str, simple: &str) -> Option<u32> {
+    if !binary.ends_with(simple) {
+        return None;
+    }
+    let length = u8::try_from(simple.len() + 1).ok()?;
+    Some(u32::from(length) << CLASS_SIMPLE_TAIL_SHIFT)
+}
+
+/// The simple name of the class the record `meta` describes, which is not an array. A record
+/// that says nothing belongs to a top-level class, whose simple name follows the last `/` of
+/// its binary name.
+///
+/// # Safety
+/// As for [`declared`].
+pub unsafe fn simple(meta: *const ClassMeta) -> &'static str {
+    // SAFETY: The caller's contract is `declared`'s.
+    if let Some(names) = unsafe { declared(meta) } {
+        return names.simple;
+    }
+    // SAFETY: Caller guarantees a valid record, whose name is static UTF-8.
+    let (flags, bytes) = unsafe {
+        let name = std::slice::from_raw_parts((*meta).name_ptr, (*meta).name_len);
+        ((*meta).flags, name)
+    };
+    let binary = std::str::from_utf8(bytes).expect("class names are UTF-8");
+    let start = match (flags >> CLASS_SIMPLE_TAIL_SHIFT) & 0xff {
+        // A search of the bytes: splitting the string links far more code.
+        0 => bytes
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(0, |slash| slash + 1),
+        length => bytes.len() - (length as usize - 1),
+    };
+    &binary[start..]
 }
 
 /// The names the record `meta` declares, or `None` for a record that carries none.
@@ -90,6 +131,35 @@ mod tests {
             declared_in("A$b$$", "$", Some("A.b.$")),
             ("$".to_owned(), Some("A.b.$".to_owned()))
         );
+    }
+
+    fn simple_of(name: &'static str, flags: u32) -> &'static str {
+        let meta = ClassMeta {
+            name_ptr: name.as_ptr(),
+            name_len: name.len(),
+            flags,
+            ..crate::gc::TEST_STRING_META
+        };
+        // SAFETY: The record is valid and its name is static.
+        unsafe { simple(&meta) }
+    }
+
+    #[test]
+    fn the_end_of_a_binary_name_is_the_simple_name_its_flags_say() {
+        for (binary, expected) in [("p/A$B$C", "C"), ("p/A$1Local", "Local"), ("p/A$1", "")] {
+            let flags = tail_flags(binary, expected).expect("the name is the end");
+            assert_eq!(simple_of(binary, flags), expected);
+        }
+        assert_eq!(simple_of("p/q/Top$Level", 0), "Top$Level");
+        assert_eq!(simple_of("Top", 0), "Top");
+    }
+
+    #[test]
+    fn a_name_that_is_not_the_end_or_is_too_long_has_no_tail_flags() {
+        assert_eq!(tail_flags("p/A$B", "C"), None);
+        let long = "n".repeat(255);
+        assert_eq!(tail_flags(&long, &long), None);
+        assert!(tail_flags(&long, &long[1..]).is_some());
     }
 
     #[test]

@@ -57,19 +57,27 @@ public final class UUID implements Serializable, Comparable<UUID> {
         if (name.length() > 36) {
             throw new IllegalArgumentException("UUID string too large");
         }
-        int d1 = name.indexOf('-');
-        int d2 = d1 < 0 ? -1 : name.indexOf('-', d1 + 1);
-        int d3 = d2 < 0 ? -1 : name.indexOf('-', d2 + 1);
-        int d4 = d3 < 0 ? -1 : name.indexOf('-', d3 + 1);
-        if (d4 < 0 || name.indexOf('-', d4 + 1) >= 0) {
+        int hyphens = 0;
+        for (int i = 0; i < name.length(); i++) {
+            if (name.charAt(i) == '-') {
+                hyphens++;
+            }
+        }
+        if (hyphens != 4) {
             throw new IllegalArgumentException("Invalid UUID string: " + name);
         }
-        long timeLow = Long.parseLong(name, 0, d1, 16) & 0xFFFFFFFFL;
-        long timeMid = Long.parseLong(name, d1 + 1, d2, 16) & 0xFFFFL;
-        long timeHigh = Long.parseLong(name, d2 + 1, d3, 16) & 0xFFFFL;
-        long clock = Long.parseLong(name, d3 + 1, d4, 16) & 0xFFFFL;
-        long node = Long.parseLong(name, d4 + 1, name.length(), 16) & 0xFFFFFFFFFFFFL;
-        return new UUID(timeLow << 32 | timeMid << 16 | timeHigh, clock << 48 | node);
+        long msb = 0;
+        long lsb = 0;
+        int start = 0;
+        for (int field = 0; field < 5; field++) {
+            int end = field < 4 ? name.indexOf('-', start) : name.length();
+            int width = field == 0 ? 32 : field < 4 ? 16 : 48;
+            // Each field shifts into the 128 bits from the right.
+            msb = msb << width | lsb >>> 64 - width;
+            lsb = lsb << width | Long.parseLong(name, start, end, 16) & -1L >>> 64 - width;
+            start = end + 1;
+        }
+        return new UUID(msb, lsb);
     }
 
     public long getLeastSignificantBits() {

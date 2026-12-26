@@ -198,6 +198,17 @@ public class SpliteratorsAndStreamSupport {
         show("array", () -> walk(Spliterators.spliterator(objects, 0)));
         show("array ordered", () -> walk(Spliterators.spliterator(objects, Spliterator.ORDERED | Spliterator.NONNULL)));
         show("array range", () -> walk(Spliterators.spliterator(objects, 1, 3, Spliterator.IMMUTABLE)));
+        // Long.MAX_VALUE is a size like any other until a split: then only the part stops claiming it.
+        show("split of the largest size", () -> {
+            Spliterator<Object> whole = Spliterators.spliterator(Arrays.asList(objects).iterator(), Long.MAX_VALUE, 0);
+            Spliterator<Object> part = whole.trySplit();
+            return walk(part) + " | " + walk(whole);
+        });
+        show("int split of the largest size", () -> {
+            Spliterator.OfInt whole = Spliterators.spliterator(IntStream.of(1, 2, 3).iterator(), Long.MAX_VALUE, Spliterator.ORDERED);
+            Spliterator.OfInt part = whole.trySplit();
+            return walk(part) + " | " + walk(whole);
+        });
         show("array empty range", () -> walk(Spliterators.spliterator(objects, 2, 2, 0)));
         show("array bad range", () -> Spliterators.spliterator(objects, 3, 1, 0));
         show("array reversed negative", () -> Spliterators.spliterator(objects, -1, -2, 0));

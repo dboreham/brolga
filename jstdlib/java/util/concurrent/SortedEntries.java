@@ -233,16 +233,17 @@ final class SortedEntries<K, V> {
 
     /** The node next to one that is in the tree. Calls nothing. */
     private static <K, V> Node<K, V> neighbour(Node<K, V> node, boolean up) {
-        Node<K, V> child = up ? node.right : node.left;
-        if (child != null) {
-            return end(child, up);
+        Node<K, V> below = up ? node.right : node.left;
+        if (below != null) {
+            return end(below, up);
         }
-        Node<K, V> above = node.parent;
-        while (above != null && node == (up ? above.right : above.left)) {
-            node = above;
-            above = above.parent;
+        // Otherwise it is the first node on the way up that is reached from its other side.
+        for (Node<K, V> above = node.parent; above != null; node = above, above = above.parent) {
+            if (node == (up ? above.left : above.right)) {
+                return above;
+            }
         }
-        return above;
+        return null;
     }
 
     /**
@@ -305,28 +306,27 @@ final class SortedEntries<K, V> {
 
     /** Turns the node and the one above it, so that the node is the upper of the two. */
     private void raise(Node<K, V> node) {
-        Node<K, V> above = node.parent;
-        Node<K, V> top = above.parent;
-        if (above.left == node) {
-            Node<K, V> inner = node.right;
-            above.left = inner;
-            if (inner != null) {
-                inner.parent = above;
+        Node<K, V> lowered = node.parent;
+        Node<K, V> top = lowered.parent;
+        // The subtree whose keys lie between the two changes hands.
+        if (lowered.left == node) {
+            lowered.left = node.right;
+            if (node.right != null) {
+                node.right.parent = lowered;
             }
-            node.right = above;
+            node.right = lowered;
         } else {
-            Node<K, V> inner = node.left;
-            above.right = inner;
-            if (inner != null) {
-                inner.parent = above;
+            lowered.right = node.left;
+            if (node.left != null) {
+                node.left.parent = lowered;
             }
-            node.left = above;
+            node.left = lowered;
         }
-        above.parent = node;
+        lowered.parent = node;
         node.parent = top;
         if (top == null) {
             root = node;
-        } else if (top.left == above) {
+        } else if (top.left == lowered) {
             top.left = node;
         } else {
             top.right = node;

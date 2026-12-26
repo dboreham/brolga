@@ -41,10 +41,10 @@ public abstract class AbstractSequentialList<E> extends AbstractList<E> {
     @Override
     public E set(int index, E element) {
         try {
-            ListIterator<E> iter = listIterator(index);
-            E old = iter.next();
-            iter.set(element);
-            return old;
+            ListIterator<E> position = listIterator(index);
+            E replaced = position.next();
+            position.set(element);
+            return replaced;
         } catch (NoSuchElementException e) {
             throw new IndexOutOfBoundsException("Index: " + index);
         }
@@ -52,20 +52,16 @@ public abstract class AbstractSequentialList<E> extends AbstractList<E> {
 
     @Override
     public void add(int index, E element) {
-        try {
-            listIterator(index).add(element);
-        } catch (NoSuchElementException e) {
-            throw new IndexOutOfBoundsException("Index: " + index);
-        }
+        listIterator(index).add(element);
     }
 
     @Override
     public E remove(int index) {
         try {
-            ListIterator<E> iter = listIterator(index);
-            E elem = iter.next();
-            iter.remove();
-            return elem;
+            ListIterator<E> position = listIterator(index);
+            E removed = position.next();
+            position.remove();
+            return removed;
         } catch (NoSuchElementException e) {
             throw new IndexOutOfBoundsException("Index: " + index);
         }
@@ -73,17 +69,13 @@ public abstract class AbstractSequentialList<E> extends AbstractList<E> {
 
     @Override
     public boolean addAll(int index, Collection<? extends E> c) {
-        try {
-            ListIterator<E> iter = listIterator(index);
-            boolean added = false;
-            for (E e : c) {
-                iter.add(e);
-                added = true;
-            }
-            return added;
-        } catch (NoSuchElementException e) {
-            throw new IndexOutOfBoundsException("Index: " + index);
+        ListIterator<E> iter = listIterator(index);
+        boolean added = false;
+        for (Iterator<? extends E> srcIter = c.iterator(); srcIter.hasNext();) {
+            iter.add(srcIter.next());
+            added = true;
         }
+        return added;
     }
 
     @Override

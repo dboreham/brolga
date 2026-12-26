@@ -14,6 +14,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Vector;
 import java.util.concurrent.Callable;
 import java.util.function.Function;
 import java.util.stream.Collector;
@@ -159,6 +160,39 @@ public class MembersCollections {
         System.out.println(empty.getValue() + " " + empty.hashCode() + " " + empty);
     }
 
+    static final class CountingVector extends Vector<String> {
+        int cut(int from, int to) {
+            int before = modCount;
+            removeRange(from, to);
+            return modCount - before;
+        }
+    }
+
+    static final class CountingList extends ArrayList<String> {
+        int cut(int from, int to) {
+            int before = modCount;
+            removeRange(from, to);
+            return modCount - before;
+        }
+    }
+
+    // An empty range counts as a change, so an iterator that is under way stops.
+    static void emptyRanges() {
+        CountingVector vector = new CountingVector();
+        CountingList list = new CountingList();
+        for (String s : new String[] {"a", "b", "c"}) {
+            vector.add(s);
+            list.add(s);
+        }
+        for (int at : new int[] {0, 1, 3}) {
+            System.out.println("empty range at " + at + ": " + vector.cut(at, at) + " " + list.cut(at, at) + " " + vector);
+        }
+        Iterator<String> old = vector.iterator();
+        old.next();
+        vector.cut(1, 1);
+        show("iterator after an empty range", old::next);
+    }
+
     static void lists() {
         ArrayList<String> list = new ArrayList<>(List.of("a", "b", "c", "d"));
         System.out.println(list.set(1, "B") + " " + list.set(3, null) + " " + list);
@@ -282,6 +316,7 @@ public class MembersCollections {
         hashMaps();
         entries();
         lists();
+        emptyRanges();
         deques();
         arrays();
         collectors();

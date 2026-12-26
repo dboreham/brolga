@@ -94,6 +94,12 @@ public final class Integer extends Number implements Comparable<Integer> {
             throw new NumberFormatException("Cannot parse null string");
         }
         checkRadix(radix);
+        if (radix == 10) {
+            long value = shortDecimal(s, 9);
+            if (value != Long.MIN_VALUE) {
+                return (int) value;
+            }
+        }
         return parse(s, 0, s.length(), radix, false);
     }
 
@@ -107,6 +113,31 @@ public final class Integer extends Number implements Comparable<Integer> {
 
     public static int parseInt(String s) throws NumberFormatException {
         return parseInt(s, 10);
+    }
+
+    /**
+     * The value of an optional sign and 1 to {@code maxDigits} (at most 18) ASCII digits, which no
+     * long overflows. {@code Long.MIN_VALUE} for any other string, which {@code parse} then judges.
+     */
+    static long shortDecimal(String s, int maxDigits) {
+        int length = s.length();
+        if (length == 0) {
+            return Long.MIN_VALUE;
+        }
+        char first = s.charAt(0);
+        int i = first == '-' || first == '+' ? 1 : 0;
+        if (i == length || length - i > maxDigits) {
+            return Long.MIN_VALUE;
+        }
+        long value = 0;
+        do {
+            int digit = s.charAt(i) - '0';
+            if ((digit | 9 - digit) < 0) {
+                return Long.MIN_VALUE;
+            }
+            value = value * 10 + digit;
+        } while (++i < length);
+        return first == '-' ? -value : value;
     }
 
     static void checkRadix(int radix) {
@@ -127,31 +158,31 @@ public final class Integer extends Number implements Comparable<Integer> {
             throw malformed("", radix);
         }
         int i = begin;
-        boolean negative = false;
-        char first = s.charAt(i);
+        char first = charAt(s, i);
         if (first == '-' || first == '+') {
-            negative = first == '-';
-            if (++i == end) {
-                throw failure(s, begin, end, i, radix, ranged);
-            }
+            i++;
         }
 
-        // Accumulates negatively, because MIN_VALUE has no positive counterpart.
-        int limit = negative ? MIN_VALUE : -MAX_VALUE;
-        int bound = limit / radix;
-        int result = 0;
-        for (; i < end; ++i) {
-            int digit = Character.digit(s.charAt(i), radix);
-            if (digit < 0 || result < bound) {
+        // Exact in a long: magnitude <= 2^31 and radix <= 36, so the next value is below 2^37.
+        // Every accepted step ends at or under the limit, so this holds again at the next one.
+        long limit = first == '-' ? -(long) MIN_VALUE : MAX_VALUE;
+        long magnitude = 0;
+        do {
+            int digit;
+            long next;
+            // One throw for a lone sign, a bad digit and overflow keeps one copy of the failure here.
+            if (i == end || (digit = Character.digit(charAt(s, i), radix)) < 0
+                    || (next = magnitude * radix + digit) > limit) {
                 throw failure(s, begin, end, i, radix, ranged);
             }
-            result *= radix;
-            if (result < limit + digit) {
-                throw failure(s, begin, end, i, radix, ranged);
-            }
-            result -= digit;
-        }
-        return negative ? result : -result;
+            magnitude = next;
+        } while (++i < end);
+        return (int) (first == '-' ? -magnitude : magnitude);
+    }
+
+    /** {@code s.charAt(index)}, which for a {@code String} is an inline load and not a call. */
+    static char charAt(CharSequence s, int index) {
+        return s instanceof String string ? string.charAt(index) : s.charAt(index);
     }
 
     static NumberFormatException failure(CharSequence s, int begin, int end, int index, int radix,
@@ -159,13 +190,13 @@ public final class Integer extends Number implements Comparable<Integer> {
         if (!ranged) {
             return malformed(s.toString(), radix);
         }
-        return new NumberFormatException("Error at index " + (index - begin) + " in: \""
-                + s.subSequence(begin, end) + "\"");
+        return new NumberFormatException(
+                "Error at index " + (index - begin) + " in: \"" + s.subSequence(begin, end) + "\"");
     }
 
     static NumberFormatException malformed(String s, int radix) {
-        return new NumberFormatException(
-                "For input string: \"" + s + "\"" + (radix == 10 ? "" : " under radix " + radix));
+        String suffix = radix == 10 ? "" : " under radix " + radix;
+        return new NumberFormatException("For input string: \"" + s + "\"" + suffix);
     }
 
     public static int parseUnsignedInt(String s, int radix) throws NumberFormatException {
@@ -188,30 +219,40 @@ public final class Integer extends Number implements Comparable<Integer> {
         return parseUnsignedInt(s, 10);
     }
 
+    /** As {@code parse}, without a minus sign and with every bit of the int for the magnitude. */
     private static int parseUnsigned(CharSequence s, int begin, int end, int radix, boolean ranged) {
         if (begin == end) {
             throw malformed("", radix);
         }
         int i = begin;
-        char first = s.charAt(i);
+        char first = charAt(s, i);
         if (first == '-') {
-            throw new NumberFormatException("Illegal leading minus sign on unsigned string " + s + ".");
+            throw unsignedMinus(s);
         }
         if (first == '+' && ++i == end) {
             throw failure(s, begin, end, i, radix, ranged);
         }
-        long result = 0;
+        long value = 0;
         for (; i < end; ++i) {
-            int digit = Character.digit(s.charAt(i), radix);
+            int digit = Character.digit(charAt(s, i), radix);
             if (digit < 0) {
                 throw failure(s, begin, end, i, radix, ranged);
             }
-            result = result * radix + digit;
-            if (result > 0xFFFFFFFFL) {
-                throw new NumberFormatException("String value " + s + " exceeds range of unsigned int.");
+            value = value * radix + digit;
+            if (value >>> SIZE != 0) {
+                throw unsignedOverflow(s, "int");
             }
         }
-        return (int) result;
+        return (int) value;
+    }
+
+    // The two messages below quote the whole sequence, also when only a range of it was parsed.
+    static NumberFormatException unsignedMinus(CharSequence s) {
+        return new NumberFormatException("Illegal leading minus sign on unsigned string " + s + ".");
+    }
+
+    static NumberFormatException unsignedOverflow(CharSequence s, String type) {
+        return new NumberFormatException("String value " + s + " exceeds range of unsigned " + type + ".");
     }
 
     public static Integer valueOf(String s, int radix) throws NumberFormatException {
@@ -291,20 +332,19 @@ public final class Integer extends Number implements Comparable<Integer> {
     }
 
     public static Integer getInteger(String nm, Integer val) {
-        String v;
-        try {
-            v = System.getProperty(nm);
-        } catch (IllegalArgumentException | NullPointerException e) {
+        // getProperty rejects a null or empty name, for which the default is documented.
+        if (nm == null || nm.isEmpty()) {
             return val;
         }
-        if (v != null) {
-            try {
-                return decode(v);
-            } catch (NumberFormatException e) {
-                // An unparsable value counts as unset.
-            }
+        String property = System.getProperty(nm);
+        if (property == null) {
+            return val;
         }
-        return val;
+        try {
+            return decode(property);
+        } catch (NumberFormatException e) {
+            return val;
+        }
     }
 
     public static Integer decode(String nm) throws NumberFormatException {

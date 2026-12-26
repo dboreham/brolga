@@ -26,8 +26,10 @@ Issue 549 has the programs and their output, from one Mac with OpenJDK 25.0.5.1,
 - A file with a resource fork of 8 MB was moved to an HFS+ volume of 4 MB. `Files.move` returned normally, the source was gone, and the fork hadn't arrived. This happened in two runs of two.
 - A fork of 3,000 bytes arrived in every move, and in every copy with `COPY_ATTRIBUTES`, to APFS and to FAT.
 - `fcopyfile` with `COPYFILE_XATTR` carries the fork.
-- On a full HFS+ volume `fsetxattr` returns 0 for a part that it didn't store, and so does `fsync` afterwards. A later part that fits leaves a hole and the right size. So the runtime copies the fork in parts and reads the size back after each one.
+- On a full HFS+ volume `fsetxattr` returns 0 for a part that it didn't store, and so does `fsync` afterwards. A later part that fits leaves a hole and the right size. On a full APFS volume, a part that arrived can't always be removed. So the runtime copies the fork in one call and reads the size back.
+- One call reads or writes at most 2,147,483,647 bytes and doesn't say that it left out the rest. So a move of a larger fork fails and keeps its source.
 - macOS refuses a fork of 5 bytes on ExFAT and FAT with `EINVAL` and takes one of 286. Such a move fails and keeps its source, where the JVM loses the fork without an exception.
+- `rmdir` on macOS removes a folder that holds only names that start with `._`, together with those files, and reports no error. The five volumes tried all did so.
 
 ## What is given up
 

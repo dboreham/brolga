@@ -23,18 +23,14 @@ abstract class TerminatingExecutorService extends AbstractExecutorService {
             return;
         }
         shutdown();
-        boolean interrupted = false;
-        while (!isTerminated()) {
-            try {
-                termination().await(this, false, 0);
-            } catch (InterruptedException e) {
-                if (!interrupted) {
-                    shutdownNow();
-                    interrupted = true;
-                }
-            }
+        if (isTerminated()) {
+            return;
         }
-        if (interrupted) {
+        try {
+            termination().await(this, false, 0);
+        } catch (InterruptedException e) {
+            shutdownNow();
+            termination().awaitUninterruptibly(this);
             Thread.currentThread().interrupt();
         }
     }

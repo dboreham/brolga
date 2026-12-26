@@ -76,6 +76,7 @@ public interface Stream<T> extends BaseStream<T, Stream<T>> {
     DoubleStream flatMapToDouble(Function<? super T, ? extends DoubleStream> mapper);
 
     default <R> Stream<R> mapMulti(BiConsumer<? super T, ? super Consumer<R>> mapper) {
+        Objects.requireNonNull(mapper);
         return flatMap(e -> {
             Stream.Builder<R> builder = builder();
             mapper.accept(e, builder);
@@ -84,6 +85,7 @@ public interface Stream<T> extends BaseStream<T, Stream<T>> {
     }
 
     default IntStream mapMultiToInt(BiConsumer<? super T, ? super IntConsumer> mapper) {
+        Objects.requireNonNull(mapper);
         return flatMapToInt(e -> {
             IntStream.Builder builder = IntStream.builder();
             mapper.accept(e, builder);
@@ -92,6 +94,7 @@ public interface Stream<T> extends BaseStream<T, Stream<T>> {
     }
 
     default LongStream mapMultiToLong(BiConsumer<? super T, ? super LongConsumer> mapper) {
+        Objects.requireNonNull(mapper);
         return flatMapToLong(e -> {
             LongStream.Builder builder = LongStream.builder();
             mapper.accept(e, builder);
@@ -100,6 +103,7 @@ public interface Stream<T> extends BaseStream<T, Stream<T>> {
     }
 
     default DoubleStream mapMultiToDouble(BiConsumer<? super T, ? super DoubleConsumer> mapper) {
+        Objects.requireNonNull(mapper);
         return flatMapToDouble(e -> {
             DoubleStream.Builder builder = DoubleStream.builder();
             mapper.accept(e, builder);
@@ -130,6 +134,10 @@ public interface Stream<T> extends BaseStream<T, Stream<T>> {
     }
 
     Stream<T> skip(long n);
+
+    default <R> Stream<R> gather(Gatherer<? super T, ?, R> gatherer) {
+        return StreamSupport.stream(spliterator(), isParallel()).onClose(this::close).gather(gatherer);
+    }
 
     void forEach(Consumer<? super T> action);
 

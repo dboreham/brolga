@@ -20,10 +20,13 @@
 
 package java.io;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Objects;
+import brolga.internal.FileUris;
 import brolga.internal.NativeFiles;
 import brolga.internal.RealPaths;
 import brolga.internal.StartDirectory;
@@ -50,6 +53,19 @@ public class File implements Serializable, Comparable<File> {
     public File(String dir, String name) {
         Objects.requireNonNull(name);
         path = dir == null ? fixSlashes(name) : calculatePath(dir, name);
+    }
+
+    public File(URI uri) {
+        if (!uri.isAbsolute()) {
+            throw new IllegalArgumentException("URI is not absolute");
+        }
+        if (uri.isOpaque()) {
+            throw new IllegalArgumentException("URI is not hierarchical");
+        }
+        if (!uri.getScheme().equalsIgnoreCase("file")) {
+            throw new IllegalArgumentException("URI scheme is not \"file\"");
+        }
+        path = fixSlashes(FileUris.path(uri));
     }
 
     /** A path holding NUL names no file; the JVM fails every operation on it. */
@@ -356,11 +372,18 @@ public class File implements Serializable, Comparable<File> {
         if (exists()) {
             return false;
         }
-        if (mkdir()) {
-            return true;
+        String target;
+        try {
+            target = getCanonicalPath();
+        } catch (IOException e) {
+            return false;
         }
-        File parent = getAbsoluteFile().getParentFile();
-        return parent != null && (parent.mkdirs() || parent.exists()) && mkdir();
+        // From the root down, try every ancestor. One that exists refuses, which is no failure.
+        for (int slash = target.indexOf(separatorChar, 1); slash > 0;
+                slash = target.indexOf(separatorChar, slash + 1)) {
+            new File(target.substring(0, slash)).mkdir();
+        }
+        return new File(target).mkdir();
     }
 
     public boolean delete() {
@@ -373,6 +396,20 @@ public class File implements Serializable, Comparable<File> {
             rc = NativeFiles.remove(bytes, 1);
         }
         return rc == 0;
+    }
+
+    /** The {@code file:} URI of the absolute path, ending in {@code /} when it names a directory. */
+    public URI toURI() {
+        File absolute = getAbsoluteFile();
+        String name = absolute.path;
+        if (absolute.isDirectory() && !name.endsWith(separator)) {
+            name += separator;
+        }
+        try {
+            return new URI("file", null, name, null);
+        } catch (URISyntaxException e) {
+            throw new AssertionError(e);
+        }
     }
 
     public Path toPath() {

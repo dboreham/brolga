@@ -1,8 +1,8 @@
-// File APIs that are not here yet: URI conversion.
-import java.nio.file.Path;
+// File APIs that are not here yet: URL conversion.
+import java.io.File;
 
 public class FileSystem {
-    public static void main(String[] args) {
-        System.out.println(Path.of("data.bin").toUri());
+    public static void main(String[] args) throws Exception {
+        System.out.println(new File("data.bin").toURL());
     }
 }

@@ -35,32 +35,60 @@ public final class StringJoiner {
     }
 
     public StringJoiner(CharSequence delimiter, CharSequence prefix, CharSequence suffix) {
-        Objects.requireNonNull(prefix, "The prefix must not be null");
-        Objects.requireNonNull(delimiter, "The delimiter must not be null");
-        Objects.requireNonNull(suffix, "The suffix must not be null");
-        this.delimiter = delimiter.toString();
-        this.prefix = prefix.toString();
-        this.suffix = suffix.toString();
-        length = prefix.length() + suffix.length();
+        // By probe, all three are looked at before any is asked for its text.
+        var refusal = firstMissing(prefix, delimiter, suffix);
+        if (refusal != null) {
+            throw new NullPointerException(refusal);
+        }
+        // One asking each, in the JVM's order. The arguments may be one object that changes its answer.
+        var opening = prefix.toString();
+        var between = delimiter.toString();
+        var closing = suffix.toString();
+        // A text may be null. A prefix or suffix fails here, a delimiter only where a second element needs it.
+        length = longer(opening.length(), closing.length());
+        this.prefix = opening;
+        this.delimiter = between;
+        this.suffix = closing;
+    }
+
+    /** The refusal that names the first null argument, or null when there is none. */
+    private static String firstMissing(CharSequence prefix, CharSequence delimiter, CharSequence suffix) {
+        if (prefix == null) {
+            return "The prefix must not be null";
+        }
+        if (delimiter == null) {
+            return "The delimiter must not be null";
+        }
+        return suffix == null ? "The suffix must not be null" : null;
+    }
+
+    /** {@code length} with {@code more} chars added, which by probe may reach MAX_VALUE and no further. */
+    private static int longer(int length, int more) {
+        if (more > Integer.MAX_VALUE - length) {
+            throw new OutOfMemoryError("Requested array size exceeds VM limit");
+        }
+        return length + more;
     }
 
     public StringJoiner setEmptyValue(CharSequence emptyValue) {
         Objects.requireNonNull(emptyValue, "The empty value must not be null");
+        // By probe, asked for its text even when there are elements. The asking comes first: it runs the
+        // program's code, which may add one.
+        var text = emptyValue.toString();
         if (elements.isEmpty()) {
-            value = emptyValue.toString();
-            length = value.length();
+            // A null text takes an earlier empty value back.
+            value = text;
+            length = text == null ? prefix.length() + suffix.length() : text.length();
         }
         return this;
     }
 
     public StringJoiner add(CharSequence newElement) {
         var elem = String.valueOf(newElement);
+        // Before anything changes, so that an element that does not fit leaves the joiner as it was.
+        var before = elements.isEmpty() ? prefix.length() + suffix.length() : longer(length, delimiter.length());
+        length = longer(before, elem.length());
         value = null;
-        if (elements.isEmpty()) {
-            length = prefix.length() + suffix.length() + elem.length();
-        } else {
-            length += delimiter.length() + elem.length();
-        }
         elements.add(elem);
         return this;
     }
@@ -69,12 +97,8 @@ public final class StringJoiner {
         if (other.elements.isEmpty()) {
             return this;
         }
-        var size = 0;
-        for (var elem : other.elements) {
-            size += elem.length();
-        }
-        size += other.delimiter.length() * (other.elements.size() - 1);
-        var chars = new char[size];
+        // Not from the delimiter's length: by probe, one element merges though the delimiter's text is null.
+        var chars = new char[other.length - other.prefix.length() - other.suffix.length()];
         other.toCharArray(chars, 0);
         return add(new String(chars));
     }

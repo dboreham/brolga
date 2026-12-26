@@ -1,8 +1,10 @@
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 
-/** Missing: {@code java.lang.invoke} method handles and {@code VarHandle}. */
+/** Missing: handles of constructors, and {@code VarHandle}. */
 public class MethodHandlesUse {
-    public static void main(String[] args) {
-        System.out.println(MethodHandles.lookup().lookupClass());
+    public static void main(String[] args) throws Exception {
+        System.out.println(
+                MethodHandles.lookup().findConstructor(StringBuilder.class, MethodType.methodType(void.class)));
     }
 }

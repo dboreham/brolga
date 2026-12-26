@@ -30,6 +30,10 @@
 //! followed by `check_exception` is never removed or moved, and the handler edge sees the facts
 //! from before that operation's own load or store.
 //!
+//! When proof checks trap, each field, static field or array element load the pass removes or
+//! moves is read again where it stood, by a `java.load_check`, and compared with the value used
+//! in its place. A write the pass did not see then aborts the program.
+//!
 //! A hoisted load cannot throw at its new place: a static field, a local slot, or a field or
 //! length of an object known non-null at the end of the loop's preheader.
 //!
@@ -45,18 +49,20 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use brolga_frontend::{
     ClassOrigin, ProgramMetadata, is_constructor_symbol,
     java_dialect::{
-        ElemKind, JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp, JavaBrOp,
-        JavaCastProofCheckOp, JavaCatchExceptionOp, JavaCheckCastOp, JavaCheckExceptionOp,
-        JavaCheckReceiverOp, JavaClearExceptionOp, JavaCondBrOp, JavaConstClassOp,
-        JavaConstDoubleOp, JavaConstFloatOp, JavaConstIntOp, JavaConstLongOp, JavaConstNullOp,
-        JavaConstPrimitiveClassOp, JavaConstStringOp, JavaDispatchCheckOp, JavaEnumLabelOp,
-        JavaFieldFactCheckOp, JavaFieldValueFactCheckOp, JavaGetFieldOp, JavaGetStaticOp,
-        JavaICmpOp, JavaInitClassCheckOp, JavaInitClassOp, JavaInstanceOfFoldCheckOp,
-        JavaInstanceOfOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaMonitorEnterOp, JavaMonitorExitOp,
-        JavaMultiNewArrayOp, JavaNewArrayOp, JavaNewOp, JavaNonnullFoldCheckOp,
+        CheckedLocation, ElemKind, JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp,
+        JavaBrOp, JavaCastProofCheckOp, JavaCatchExceptionOp, JavaCheckCastOp,
+        JavaCheckExceptionOp, JavaCheckReceiverOp, JavaClearExceptionOp, JavaCondBrOp,
+        JavaConstClassOp, JavaConstDoubleOp, JavaConstFloatOp, JavaConstIntOp, JavaConstLongOp,
+        JavaConstNullOp, JavaConstPrimitiveClassOp, JavaConstStringOp, JavaDispatchCheckOp,
+        JavaEnumLabelOp, JavaFieldFactCheckOp, JavaFieldValueFactCheckOp, JavaGetFieldOp,
+        JavaGetStaticOp, JavaICmpOp, JavaInitClassCheckOp, JavaInitClassOp,
+        JavaInstanceOfFoldCheckOp, JavaInstanceOfOp, JavaLoadCheckOp, JavaLocalLoadOp,
+        JavaLocalStoreOp, JavaMonitorEnterOp, JavaMonitorExitOp, JavaMultiNewArrayOp,
+        JavaNativeLoadOp, JavaNativeStoreOp, JavaNewArrayOp, JavaNewOp, JavaNonnullFoldCheckOp,
         JavaNonnullReturnCheckOp, JavaNullCheckOp, JavaParamFactCheckOp, JavaPollSignalOp,
         JavaProgramEntryOp, JavaPutFieldOp, JavaPutStaticOp, JavaRefCmpOp, JavaReturnOp,
-        JavaSwitchOp, JavaThrowOp, JavaUnaryOp, JavaUnwindReturnOp, JavaUpcastOp,
+        JavaSwitchOp, JavaThrowOp, JavaUnaryOp, JavaUnwindReturnOp, JavaUpcastOp, JavaViewLoadOp,
+        JavaViewStoreOp,
     },
 };
 use pliron::{
@@ -67,6 +73,7 @@ use pliron::{
     },
     context::{Context, Ptr},
     linked_list::ContainsLinkedList,
+    op::Op,
     operation::Operation,
     r#type::{TypeHandle, Typed},
     value::{DefiningEntity, Value},
@@ -77,6 +84,7 @@ use crate::{
     execution::{CLASS_INIT, ClassInit, JavaThreads},
     lowering::SYSTEM_STREAM_FIELDS,
     opt::{
+        OpProvenance,
         decisions::{DecisionLog, LoadKiller, LoadRecord},
         domtree::DomTree,
         unwrap_upcast,
@@ -402,17 +410,29 @@ fn functions(ctx: &Context, module: ModuleOp) -> Vec<FuncOp> {
         .collect()
 }
 
+/// What load elimination is told about the program and the build.
+#[derive(Debug, Clone, Copy)]
+pub struct LoadElimConfig<'a> {
+    pub java_threads: JavaThreads,
+    /// Each load removed or moved is read again where it stood, and compared.
+    pub checks_trap: bool,
+    /// A planted wrong fact: a poll counts as an op that runs nothing.
+    pub poll_effect_free: bool,
+    /// A planted wrong fact: in these functions a loop writes nothing in the heap.
+    pub loop_writes_ignored: &'a [&'a str],
+}
+
 pub fn run_load_elim(
     ctx: &mut Context,
     module: ModuleOp,
     metadata: &ProgramMetadata,
     plan: &ClassInitPlan,
-    java_threads: JavaThreads,
-    poll_effect_free: bool,
+    config: LoadElimConfig<'_>,
+    provenance: &mut OpProvenance<'_>,
     log: &mut DecisionLog,
 ) -> LoadElimStats {
     log.begin_load();
-    let stable = StableFields::of(ctx, module, metadata, java_threads);
+    let stable = StableFields::of(ctx, module, metadata, config.java_threads);
     let classes = class_init::function_classes(metadata);
     let init = InitFacts {
         metadata,
@@ -422,8 +442,13 @@ pub fn run_load_elim(
     let mut stats = LoadElimStats::default();
     for func in functions(ctx, module) {
         let mut pass = FuncPass::new(ctx, func, metadata, &stable, &init);
-        pass.poll_effect_free = poll_effect_free;
-        pass.run(ctx, log, &mut stats);
+        pass.poll_effect_free = config.poll_effect_free;
+        pass.checks_trap = config.checks_trap;
+        let symbol = func.get_symbol_name(ctx).to_string();
+        pass.loop_writes_ignored = config.loop_writes_ignored.contains(&symbol.as_str());
+        for (load, check) in pass.run(ctx, log, &mut stats) {
+            provenance.replace(load, check);
+        }
     }
     stats
 }
@@ -439,6 +464,11 @@ struct FuncPass<'a> {
     func: FuncOp,
     /// A planted wrong fact: a poll counts as an op that runs nothing.
     poll_effect_free: bool,
+    checks_trap: bool,
+    /// A planted wrong fact: a loop writes nothing in the heap.
+    loop_writes_ignored: bool,
+    /// Each load check added, after the load it stands for, which may be erased by now.
+    checks: Vec<(Ptr<Operation>, Ptr<Operation>)>,
     init: &'a InitFacts<'a>,
     /// The lazy classes ready at the end of each block, computed at the first hoisting candidate
     /// that needs them.
@@ -481,6 +511,9 @@ impl<'a> FuncPass<'a> {
         Self {
             func,
             poll_effect_free: false,
+            checks_trap: false,
+            loop_writes_ignored: false,
+            checks: Vec::new(),
             init,
             ready: None,
             dom,
@@ -497,13 +530,51 @@ impl<'a> FuncPass<'a> {
         }
     }
 
-    fn run(mut self, ctx: &mut Context, log: &mut DecisionLog, stats: &mut LoadElimStats) {
+    /// Returns the load checks added, each after the load it stands for.
+    fn run(
+        mut self,
+        ctx: &mut Context,
+        log: &mut DecisionLog,
+        stats: &mut LoadElimStats,
+    ) -> Vec<(Ptr<Operation>, Ptr<Operation>)> {
         let rpo = self.dom.rpo.clone();
         for bb in rpo {
             let mut state = self.entry_state(ctx, bb, log, stats);
             self.process_block(ctx, bb, &mut state, log, stats);
             self.out.insert(bb, state);
         }
+        self.checks
+    }
+
+    /// When proof checks trap, reads what `load` reads again just before it, and compares that
+    /// with `used`. An array's length and a local slot are no memory another could write.
+    fn check_load(&mut self, ctx: &mut Context, load: Ptr<Operation>, used: Value) {
+        if !self.checks_trap {
+            return;
+        }
+        let location = if let Some(get) = Operation::get_op::<JavaGetFieldOp>(load, ctx) {
+            CheckedLocation::Field {
+                owner: get.owner(ctx),
+                name: get.name(ctx),
+                descriptor: get.descriptor(ctx),
+            }
+        } else if let Some(get) = Operation::get_op::<JavaGetStaticOp>(load, ctx) {
+            CheckedLocation::Static {
+                owner: get.owner(ctx),
+                name: get.name(ctx),
+                descriptor: get.descriptor(ctx),
+            }
+        } else if let Some(get) = Operation::get_op::<JavaArrayGetOp>(load, ctx) {
+            CheckedLocation::Element(get.elem_kind(ctx))
+        } else {
+            return;
+        };
+        let operands = std::iter::once(used)
+            .chain(load.deref(ctx).operands())
+            .collect();
+        let check = JavaLoadCheckOp::new(ctx, location, operands).get_operation();
+        check.insert_before(ctx, load);
+        self.checks.push((load, check));
     }
 
     /// The facts on the edge from `pred` to `bb`.
@@ -558,7 +629,14 @@ impl<'a> FuncPass<'a> {
         let mut state = State::meet(&edge_states.iter().collect::<Vec<_>>());
         if !back.is_empty() {
             let body = self.loop_body(bb, &back);
-            let writes = self.loop_writes(ctx, &body);
+            let mut writes = self.loop_writes(ctx, &body);
+            if self.loop_writes_ignored {
+                // The heap's only: a loop that never moved its counter would not end.
+                writes
+                    .classes
+                    .retain(|class, _| matches!(class, Class::Local(_)));
+                writes.call = None;
+            }
             self.kill_loop_writes(&mut state, &writes, log);
             if let Some(&pre) = forward.first()
                 && forward.len() == 1
@@ -682,9 +760,10 @@ impl<'a> FuncPass<'a> {
                 if written || !self.ready_at_end_of(ctx, pre, op) {
                     continue;
                 }
+                let result = op.deref(ctx).get_result(0);
+                self.check_load(ctx, op, result);
                 op.unlink(ctx);
                 op.insert_before(ctx, term);
-                let result = op.deref(ctx).get_result(0);
                 state.facts.insert(key, result);
                 state.killed.remove(&key);
                 stats.loads_hoisted += 1;
@@ -780,6 +859,9 @@ impl<'a> FuncPass<'a> {
             ))
         } else if let Some(set) = Operation::get_op::<JavaArraySetOp>(op, ctx) {
             Effect::Writes(Class::Elem(ArrayClass::of(set.elem_kind(ctx))))
+        } else if Operation::is_op::<JavaViewStoreOp>(op, ctx) {
+            // Its elements are the bytes, whatever the type of what it stores.
+            Effect::Writes(Class::Elem(ArrayClass::of(ElemKind::Byte)))
         } else if let Some(store) = Operation::get_op::<JavaLocalStoreOp>(op, ctx) {
             Effect::Writes(Class::Local(store.slot(ctx)))
         } else if is_effect_free(ctx, op, self.stability.fields.java_threads)
@@ -842,6 +924,7 @@ impl<'a> FuncPass<'a> {
                 let result = op.deref(ctx).get_result(0);
                 match state.facts.get(&key) {
                     Some(&known) if !protected && known.get_type(ctx) == result.get_type(ctx) => {
+                        self.check_load(ctx, op, known);
                         result.replace_all_uses_with(ctx, &known);
                         Operation::erase(op, ctx);
                         stats.loads_eliminated += 1;
@@ -998,10 +1081,12 @@ effect_free_ops!(
     JavaCastProofCheckOp,
     JavaInstanceOfFoldCheckOp,
     JavaInitClassCheckOp,
+    JavaLoadCheckOp,
     JavaGetFieldOp,
     JavaGetStaticOp,
     JavaArrayGetOp,
     JavaArrayLengthOp,
+    JavaViewLoadOp,
     JavaLocalLoadOp,
     JavaConstIntOp,
     JavaConstLongOp,
@@ -1013,6 +1098,9 @@ effect_free_ops!(
     JavaConstPrimitiveClassOp,
     JavaBinOp,
     JavaUnaryOp,
+    // A native location is never one this pass tracks, and a native store writes no tracked one.
+    JavaNativeLoadOp,
+    JavaNativeStoreOp,
     JavaICmpOp,
     JavaRefCmpOp,
     JavaUpcastOp,
@@ -1041,16 +1129,38 @@ effect_free_ops!(
 );
 
 #[cfg(test)]
+/// The struct name of every op `java_dialect.rs` defines with `#[pliron_op]`.
+pub(crate) fn dialect_ops() -> std::collections::BTreeSet<&'static str> {
+    let source = include_str!("../../../brolga-frontend/src/java_dialect.rs");
+    let mut ops = std::collections::BTreeSet::new();
+    let mut in_op = false;
+    for line in source.lines() {
+        if line.starts_with("#[pliron_op(") {
+            in_op = true;
+        } else if in_op && let Some(rest) = line.strip_prefix("pub struct ") {
+            let name = rest
+                .split(|c: char| !c.is_alphanumeric())
+                .next()
+                .expect("a struct name");
+            ops.insert(name);
+            in_op = false;
+        }
+    }
+    ops
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::EFFECT_FREE_OPS;
+    use super::{EFFECT_FREE_OPS, dialect_ops};
 
     /// Ops that `FuncPass::effect` classifies as writes.
     const WRITE_OPS: &[&str] = &[
         "JavaPutFieldOp",
         "JavaPutStaticOp",
         "JavaArraySetOp",
+        "JavaViewStoreOp",
         "JavaLocalStoreOp",
     ];
 
@@ -1064,30 +1174,11 @@ mod tests {
         "JavaInvokeSpecialOp",
         "JavaInvokeVirtualOp",
         "JavaInvokeInterfaceOp",
+        "JavaCCallOp",
     ];
 
     /// Ops that appear only at module level, never in a function body.
     const MODULE_OPS: &[&str] = &["JavaClassDeclOp", "JavaStaticFieldOp"];
-
-    /// The struct name of every op `java_dialect.rs` defines with `#[pliron_op]`.
-    fn dialect_ops() -> BTreeSet<&'static str> {
-        let source = include_str!("../../../brolga-frontend/src/java_dialect.rs");
-        let mut ops = BTreeSet::new();
-        let mut in_op = false;
-        for line in source.lines() {
-            if line.starts_with("#[pliron_op(") {
-                in_op = true;
-            } else if in_op && let Some(rest) = line.strip_prefix("pub struct ") {
-                let name = rest
-                    .split(|c: char| !c.is_alphanumeric())
-                    .next()
-                    .expect("a struct name");
-                ops.insert(name);
-                in_op = false;
-            }
-        }
-        ops
-    }
 
     #[test]
     fn every_java_op_is_classified_once() {

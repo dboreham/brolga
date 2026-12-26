@@ -24,7 +24,7 @@ use pliron::{
     value::Value,
 };
 
-use crate::opt::{domtree::DomTree, func_has_op};
+use crate::opt::domtree::DomTree;
 
 type SlotStoreLocations = Vec<(Ptr<BasicBlock>, Ptr<Operation>)>;
 
@@ -35,26 +35,33 @@ pub fn promote_locals_in_func(
     func: FuncOp,
     metadata: &ProgramMetadata,
 ) -> usize {
-    let has_locals = func_has_op(ctx, func, |op| {
-        Operation::is_op::<JavaLocalLoadOp>(op, ctx)
-            || Operation::is_op::<JavaLocalStoreOp>(op, ctx)
-    });
-    if !has_locals {
+    // The local loads and stores of each block that has any, in order. Every step below reads
+    // these lists, so the function's other ops are walked once.
+    let mut local_ops: FxHashMap<Ptr<BasicBlock>, Vec<Ptr<Operation>>> = FxHashMap::default();
+    for bb in func.get_region(ctx).deref(ctx).iter(ctx) {
+        let ops: Vec<Ptr<Operation>> = bb
+            .deref(ctx)
+            .iter(ctx)
+            .filter(|&op| {
+                Operation::is_op::<JavaLocalLoadOp>(op, ctx)
+                    || Operation::is_op::<JavaLocalStoreOp>(op, ctx)
+            })
+            .collect();
+        if !ops.is_empty() {
+            local_ops.insert(bb, ops);
+        }
+    }
+    if local_ops.is_empty() {
         return 0;
     }
     let mut changed_total = 0;
 
     let dom = DomTree::build(ctx, func);
 
-    // Step 1: count stores per local slot across all blocks in the function.
-    let all_blocks: Vec<Ptr<BasicBlock>> = func.get_region(ctx).deref(ctx).iter(ctx).collect();
+    // Step 1: count stores per local slot across all reachable blocks.
     let mut stores_by_slot: FxHashMap<u16, SlotStoreLocations> = FxHashMap::default();
-    for &bb in &all_blocks {
-        if !dom.is_reachable(bb) {
-            continue;
-        }
-        let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-        for op_ptr in ops {
+    for &bb in &dom.rpo {
+        for &op_ptr in local_ops.get(&bb).into_iter().flatten() {
             if let Some(store) = Operation::get_op::<JavaLocalStoreOp>(op_ptr, ctx) {
                 let slot = store.slot(ctx);
                 stores_by_slot.entry(slot).or_default().push((bb, op_ptr));
@@ -65,9 +72,12 @@ pub fn promote_locals_in_func(
     // Step 2: promote every single-definition local whose unique store dominates each load.
     let mut to_erase: Vec<Ptr<Operation>> = Vec::new();
     for &bb in &dom.rpo {
-        let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
+        let Some(ops) = local_ops.get_mut(&bb) else {
+            continue;
+        };
         let mut seen_in_block: FxHashSet<Ptr<Operation>> = FxHashSet::default();
-        for op_ptr in ops {
+        // A load that is promoted leaves the list, as it leaves the block.
+        ops.retain(|&op_ptr| {
             if let Some(load) = Operation::get_op::<JavaLocalLoadOp>(op_ptr, ctx) {
                 let slot = load.slot(ctx);
                 if let Some(stores) = stores_by_slot.get(&slot)
@@ -86,12 +96,14 @@ pub fn promote_locals_in_func(
                         replace_load_with_value(ctx, op_ptr, load.get_result(ctx), stored_val);
                         to_erase.push(op_ptr);
                         changed_total += 1;
-                        continue;
+                        return false;
                     }
                 }
+            } else {
+                seen_in_block.insert(op_ptr);
             }
-            seen_in_block.insert(op_ptr);
-        }
+            true
+        });
     }
     for op_ptr in to_erase {
         Operation::erase(op_ptr, ctx);
@@ -101,8 +113,10 @@ pub fn promote_locals_in_func(
     let mut intra_erase: Vec<Ptr<Operation>> = Vec::new();
     for &bb in &dom.rpo {
         let mut slot_val: FxHashMap<u16, Value> = FxHashMap::default();
-        let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-        for op_ptr in ops {
+        let Some(ops) = local_ops.get_mut(&bb) else {
+            continue;
+        };
+        ops.retain(|&op_ptr| {
             if let Some(store) = Operation::get_op::<JavaLocalStoreOp>(op_ptr, ctx) {
                 let slot = store.slot(ctx);
                 let val = op_ptr.deref(ctx).get_operand(0);
@@ -116,12 +130,13 @@ pub fn promote_locals_in_func(
                     replace_load_with_value(ctx, op_ptr, res, val);
                     intra_erase.push(op_ptr);
                     changed_total += 1;
-                    continue;
+                    return false;
                 }
                 // After a load, subsequent loads in the same block observe the same value.
                 slot_val.insert(slot, res);
             }
-        }
+            true
+        });
     }
     for op_ptr in intra_erase {
         Operation::erase(op_ptr, ctx);
@@ -129,19 +144,16 @@ pub fn promote_locals_in_func(
 
     // Step 4: dead local store elimination (erase stores to slots with zero remaining loads).
     let mut live_slots: FxHashSet<u16> = FxHashSet::default();
-    for &bb in &all_blocks {
-        let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-        for op_ptr in ops {
-            if let Some(load) = Operation::get_op::<JavaLocalLoadOp>(op_ptr, ctx) {
-                live_slots.insert(load.slot(ctx));
-            }
+    for &op_ptr in local_ops.values().flatten() {
+        if let Some(load) = Operation::get_op::<JavaLocalLoadOp>(op_ptr, ctx) {
+            live_slots.insert(load.slot(ctx));
         }
     }
 
+    // In layout order, since erasing reorders the use lists of the stored values.
     let mut dead_stores: Vec<Ptr<Operation>> = Vec::new();
-    for &bb in &all_blocks {
-        let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-        for op_ptr in ops {
+    for bb in func.get_region(ctx).deref(ctx).iter(ctx) {
+        for &op_ptr in local_ops.get(&bb).into_iter().flatten() {
             if let Some(store) = Operation::get_op::<JavaLocalStoreOp>(op_ptr, ctx)
                 && !live_slots.contains(&store.slot(ctx))
             {

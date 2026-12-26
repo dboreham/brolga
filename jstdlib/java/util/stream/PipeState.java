@@ -13,6 +13,12 @@ final class PipeState {
      */
     boolean shortCircuit;
 
+    /**
+     * An unused iterator is being drained by forEachRemaining and no stage can stop early, so a
+     * source checks for changes once, at its end (fixture CollectionWalkChanges).
+     */
+    boolean draining;
+
     /** What isParallel() reports. Pipelines always run sequentially. */
     boolean parallel;
 

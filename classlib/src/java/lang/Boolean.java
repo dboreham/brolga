@@ -89,11 +89,8 @@ public final class Boolean implements Serializable, Comparable<Boolean> {
     }
 
     public static boolean getBoolean(String key) {
-        try {
-            return parseBoolean(System.getProperty(key));
-        } catch (IllegalArgumentException | NullPointerException e) {
-            return false;
-        }
+        // getProperty refuses exactly a null and an empty name.
+        return key != null && !key.isEmpty() && parseBoolean(System.getProperty(key));
     }
 
     public static boolean logicalAnd(boolean a, boolean b) {

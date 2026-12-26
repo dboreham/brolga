@@ -8,19 +8,21 @@ use std::mem::{offset_of, size_of};
 use brolga_frontend::{
     BytecodeSite, ChainId, Finding, FindingKind, MethodId, ProgramMetadata,
     java_dialect::{
-        ElemKind, JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp, JavaBrOp,
-        JavaCastProofCheckOp, JavaCatchExceptionOp, JavaCheckCastOp, JavaCheckExceptionOp,
-        JavaCheckReceiverOp, JavaClearExceptionOp, JavaCmpPred, JavaCondBrOp, JavaConstClassOp,
-        JavaConstDoubleOp, JavaConstFloatOp, JavaConstIntOp, JavaConstLongOp, JavaConstNullOp,
-        JavaConstPrimitiveClassOp, JavaConstStringOp, JavaDispatchCheckOp, JavaEnumLabelOp,
-        JavaFieldFactCheckOp, JavaFieldValueFactCheckOp, JavaGetFieldOp, JavaGetStaticOp,
-        JavaICmpOp, JavaInitClassCheckOp, JavaInitClassOp, JavaInstanceOfFoldCheckOp,
-        JavaInstanceOfOp, JavaInvokeInterfaceOp, JavaInvokeSpecialOp, JavaInvokeStaticOp,
-        JavaInvokeVirtualOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaMonitorEnterOp,
-        JavaMonitorExitOp, JavaMultiNewArrayOp, JavaNewArrayOp, JavaNewOp, JavaNonnullFoldCheckOp,
+        CheckedLocation, ElemKind, JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp,
+        JavaBrOp, JavaCCallOp, JavaCastProofCheckOp, JavaCatchExceptionOp, JavaCheckCastOp,
+        JavaCheckExceptionOp, JavaCheckReceiverOp, JavaClearExceptionOp, JavaCmpPred, JavaCondBrOp,
+        JavaConstClassOp, JavaConstDoubleOp, JavaConstFloatOp, JavaConstIntOp, JavaConstLongOp,
+        JavaConstNullOp, JavaConstPrimitiveClassOp, JavaConstStringOp, JavaDispatchCheckOp,
+        JavaEnumLabelOp, JavaFieldFactCheckOp, JavaFieldValueFactCheckOp, JavaGetFieldOp,
+        JavaGetStaticOp, JavaICmpOp, JavaInitClassCheckOp, JavaInitClassOp,
+        JavaInstanceOfFoldCheckOp, JavaInstanceOfOp, JavaInvokeInterfaceOp, JavaInvokeSpecialOp,
+        JavaInvokeStaticOp, JavaInvokeVirtualOp, JavaLoadCheckOp, JavaLocalLoadOp,
+        JavaLocalStoreOp, JavaMonitorEnterOp, JavaMonitorExitOp, JavaMultiNewArrayOp,
+        JavaNativeLoadOp, JavaNativeStoreOp, JavaNewArrayOp, JavaNewOp, JavaNonnullFoldCheckOp,
         JavaNonnullReturnCheckOp, JavaNullCheckOp, JavaParamFactCheckOp, JavaPollSignalOp,
         JavaProgramEntryOp, JavaPutFieldOp, JavaPutStaticOp, JavaRefCmpOp, JavaRefType,
         JavaReturnOp, JavaSwitchOp, JavaThrowOp, JavaUnaryOp, JavaUnwindReturnOp, JavaUpcastOp,
+        JavaViewLoadOp, JavaViewStoreOp,
     },
     mangle_method_symbol,
 };
@@ -40,7 +42,7 @@ use pliron::{
 };
 
 use super::{
-    InterfaceClasses, MAX_INLINE_RANGE_TESTS,
+    InterfaceClasses, MAX_INLINE_RANGE_TESTS, NATIVE_NAMES, NATIVE_SOCKETS,
     calls::{
         CallTarget, CallableFuncs, InlineStringCall, SymbolSet, classify_interface,
         classify_special, classify_static, classify_virtual,
@@ -55,18 +57,20 @@ use crate::{
     execution::JavaThreads,
     jrt_dialect::{
         JrtAllocArrayOp, JrtAllocObjectOp, JrtArrayLengthOp, JrtArrayLoadOp, JrtArrayStoreOp,
-        JrtBinOp, JrtBrOp, JrtCallOp, JrtCallRuntimeOp, JrtCastProofCheckOp, JrtCatchExceptionOp,
-        JrtCheckCastArrayOp, JrtCheckCastClassOp, JrtCheckCastInterfaceOp, JrtCheckExceptionOp,
-        JrtCheckReceiverOp, JrtClassWordOp, JrtClearExceptionOp, JrtCondBrOp, JrtConstClassOp,
-        JrtConstF32Op, JrtConstF64Op, JrtConstI32Op, JrtConstI64Op, JrtConstNullOp,
-        JrtConstStringOp, JrtDispatchCheckOp, JrtEnumLabelOp, JrtFieldFactCheckOp, JrtICmpOp,
-        JrtITableCallOp, JrtInitClassCheckOp, JrtInitClassOp, JrtInstanceOfArrayOp,
-        JrtInstanceOfClassOp, JrtInstanceOfFoldCheckOp, JrtInstanceOfInterfaceOp, JrtLoadFieldOp,
+        JrtBinOp, JrtBrOp, JrtCCallOp, JrtCallOp, JrtCallRuntimeOp, JrtCastProofCheckOp,
+        JrtCatchExceptionOp, JrtCheckCastArrayOp, JrtCheckCastClassOp, JrtCheckCastInterfaceOp,
+        JrtCheckExceptionOp, JrtCheckReceiverOp, JrtClassWordOp, JrtClearExceptionOp, JrtCondBrOp,
+        JrtConstClassOp, JrtConstF32Op, JrtConstF64Op, JrtConstI32Op, JrtConstI64Op,
+        JrtConstNullOp, JrtConstPrimitiveClassOp, JrtConstStringOp, JrtCurrentThreadOp,
+        JrtDispatchCheckOp, JrtEnumLabelOp, JrtFieldFactCheckOp, JrtICmpOp, JrtITableCallOp,
+        JrtInitClassCheckOp, JrtInitClassOp, JrtInstanceOfArrayOp, JrtInstanceOfClassOp,
+        JrtInstanceOfFoldCheckOp, JrtInstanceOfInterfaceOp, JrtLoadCheckOp, JrtLoadFieldOp,
         JrtLoadGlobalOp, JrtLocalLoadOp, JrtLocalStoreOp, JrtMonitorEnterOp, JrtMonitorExitOp,
-        JrtMultiNewArrayOp, JrtNonnullFieldCheckOp, JrtNonnullFoldCheckOp, JrtNonnullParamCheckOp,
-        JrtNonnullResultCheckOp, JrtNullCheckOp, JrtPollSignalOp, JrtPtrCmpOp, JrtPtrType,
-        JrtReturnOp, JrtStoreFieldOp, JrtStoreGlobalOp, JrtSwitchOp, JrtThrowOp, JrtUnaryOp,
-        JrtUnwindReturnOp, JrtVTableCallOp, TypeTestTarget,
+        JrtMultiNewArrayOp, JrtNativeLoadOp, JrtNativeStoreOp, JrtNonnullFieldCheckOp,
+        JrtNonnullFoldCheckOp, JrtNonnullParamCheckOp, JrtNonnullResultCheckOp, JrtNullCheckOp,
+        JrtPollSignalOp, JrtPtrCmpOp, JrtPtrType, JrtReturnOp, JrtStoreFieldOp, JrtStoreGlobalOp,
+        JrtStringHashCodeOp, JrtSwitchOp, JrtThrowOp, JrtUnaryOp, JrtUnwindReturnOp,
+        JrtVTableCallOp, JrtViewLoadOp, JrtViewStoreOp, TypeTestTarget,
     },
     layout::{ArrayMetaLayout, Layouts},
     opt::{
@@ -98,12 +102,18 @@ pub(super) struct LowerCx<'a> {
     pub calls: &'a mut Vec<CallTarget>,
     /// The frame chain of the current `java` op, which every op it emits takes.
     pub chain: Option<ChainId>,
+    /// The chain of the current `java` op's report of a null reference, when it has a message.
+    pub null_chain: Option<ChainId>,
     pub op_chains: &'a mut FxHashMap<Ptr<Operation>, ChainId>,
+    pub null_chains: &'a mut FxHashMap<Ptr<Operation>, ChainId>,
     /// What each call signature runs, shared by every function lowering lowers.
     pub call_targets: &'a mut CallTargets,
     /// What a receiver check tests inline, by interface id.
     pub implementers: &'a InterfaceClasses,
     pub java_threads: JavaThreads,
+    /// The system the program is built for, when it has no sockets and a check starts from an
+    /// entry point.
+    pub no_sockets: Option<&'static str>,
     pub class_words: ClassWords,
 }
 
@@ -165,6 +175,9 @@ impl<'a> LowerCx<'a> {
         if let Some(chain) = self.chain {
             self.op_chains.insert(op, chain);
         }
+        if let Some(chain) = self.null_chain {
+            self.null_chains.insert(op, chain);
+        }
         if self.emitted > 0 {
             self.continuations.insert(op);
         }
@@ -210,6 +223,7 @@ impl<'a> LowerCx<'a> {
             layout: self.layout,
             funcs: self.callable_funcs(),
             globals: self.defined_globals,
+            no_sockets: self.no_sockets,
         }
     }
 
@@ -423,17 +437,9 @@ impl LowerToJrt for JavaConstPrimitiveClassOp {
             cx.emit_and_bind(src_res, word);
             return Ok(());
         }
-        let descriptor = JrtConstI32Op::new(cx.ctx, self.descriptor(cx.ctx) as i32);
-        let descriptor_val = descriptor.get_result(cx.ctx);
-        cx.emit(descriptor);
-        let res_ty = lower_type(cx.ctx, self.get_result(cx.ctx).get_type(cx.ctx));
-        let call = JrtCallRuntimeOp::new(
-            cx.ctx,
-            "jrt_primitive_class",
-            vec![descriptor_val],
-            Some(res_ty),
-        );
-        cx.emit_call_result(self.get_operation(), call, true);
+        let src_res = self.get_result(cx.ctx);
+        let lowered = JrtConstPrimitiveClassOp::new(cx.ctx, self.descriptor(cx.ctx));
+        cx.emit_and_bind(src_res, lowered);
         Ok(())
     }
 }
@@ -498,6 +504,75 @@ impl LowerToJrt for JavaUnaryOp {
         let kind = self.kind(cx.ctx);
         let lowered = JrtUnaryOp::new(cx.ctx, kind, input, ty);
         cx.emit_and_bind(src_res, lowered);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl LowerToJrt for JavaViewLoadOp {
+    fn lower(&self, cx: &mut LowerCx<'_>) -> Result<(), CompilerError> {
+        let array = cx.operand(self, 0);
+        let index = cx.operand(self, 1);
+        let src_res = self.get_result(cx.ctx);
+        let ty = lower_type(cx.ctx, src_res.get_type(cx.ctx));
+        let (kind, order) = (self.elem_kind(cx.ctx), self.order(cx.ctx));
+        let lowered = JrtViewLoadOp::new(cx.ctx, kind, order, array, index, ty);
+        cx.emit_and_bind(src_res, lowered);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl LowerToJrt for JavaViewStoreOp {
+    fn lower(&self, cx: &mut LowerCx<'_>) -> Result<(), CompilerError> {
+        let array = cx.operand(self, 0);
+        let index = cx.operand(self, 1);
+        let value = cx.operand(self, 2);
+        let (kind, order) = (self.elem_kind(cx.ctx), self.order(cx.ctx));
+        let lowered = JrtViewStoreOp::new(cx.ctx, kind, order, array, index, value);
+        cx.emit(lowered);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl LowerToJrt for JavaNativeLoadOp {
+    fn lower(&self, cx: &mut LowerCx<'_>) -> Result<(), CompilerError> {
+        let address = cx.operand(self, 0);
+        let src_res = self.get_result(cx.ctx);
+        let ty = lower_type(cx.ctx, src_res.get_type(cx.ctx));
+        let kind = self.kind(cx.ctx);
+        let lowered = JrtNativeLoadOp::new(cx.ctx, kind, address, ty);
+        cx.emit_and_bind(src_res, lowered);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl LowerToJrt for JavaNativeStoreOp {
+    fn lower(&self, cx: &mut LowerCx<'_>) -> Result<(), CompilerError> {
+        let address = cx.operand(self, 0);
+        let value = cx.operand(self, 1);
+        let kind = self.kind(cx.ctx);
+        let lowered = JrtNativeStoreOp::new(cx.ctx, kind, address, value);
+        cx.emit(lowered);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl LowerToJrt for JavaCCallOp {
+    fn lower(&self, cx: &mut LowerCx<'_>) -> Result<(), CompilerError> {
+        let signature = self.signature(cx.ctx);
+        let src_op = self.get_operation();
+        let count = src_op.deref(cx.ctx).get_num_operands();
+        let operands = (0..count).map(|i| cx.operand(self, i)).collect();
+        let result = signature.result.map(|_| {
+            let ty = src_op.deref(cx.ctx).get_result(0).get_type(cx.ctx);
+            lower_type(cx.ctx, ty)
+        });
+        let lowered = JrtCCallOp::new(cx.ctx, &signature, operands, result);
+        cx.emit_call_result(src_op, lowered, result.is_some());
         Ok(())
     }
 }
@@ -999,6 +1074,10 @@ impl LowerCx<'_> {
                     self.emit(check);
                 }
             }
+            CallTarget::CurrentThread => {
+                let load = JrtCurrentThreadOp::new(self.ctx);
+                self.emit_call_result(src_op, load, has_res);
+            }
             CallTarget::ExceptionInit(init) => {
                 let mut args = args;
                 args.truncate(init.arg_count);
@@ -1086,6 +1165,13 @@ impl LowerCx<'_> {
                 load.set_reads_string_units(self.ctx);
                 self.emit_and_bind(orig_res, load);
             }
+            InlineStringCall::HashCode => {
+                let hash = JrtStringHashCodeOp::new(self.ctx, args[0]);
+                if nonnull {
+                    hash.set_nonnull(self.ctx, true);
+                }
+                self.emit_and_bind(orig_res, hash);
+            }
         }
     }
 }
@@ -1115,6 +1201,13 @@ impl LowerToJrt for JavaInvokeStaticOp {
     }
 
     fn gap(&self, ctx: &Context, names: &Names<'_>) -> Option<FindingKind> {
+        if let Some(system) = names.no_sockets
+            && [NATIVE_SOCKETS, NATIVE_NAMES].contains(&self.owner(ctx).as_str())
+        {
+            return Some(FindingKind::SocketsUnsupported {
+                system: system.to_owned(),
+            });
+        }
         self.target(ctx, names).into_gap()
     }
 }
@@ -1275,6 +1368,65 @@ impl LowerToJrt for JavaFieldValueFactCheckOp {
 }
 
 #[op_interface_impl]
+impl LowerToJrt for JavaLoadCheckOp {
+    fn lower(&self, cx: &mut LowerCx<'_>) -> Result<(), CompilerError> {
+        let used = cx.operand(self, 0);
+        let source = self.get_operation().deref(cx.ctx).get_operand(0);
+        let ty = lower_type(cx.ctx, source.get_type(cx.ctx));
+        // The load's operands were dereferenced where it stood, so it needs no check of them: a
+        // wrong fact faults rather than throwing.
+        let (load, what) = match self.location(cx.ctx) {
+            CheckedLocation::Field {
+                owner,
+                name,
+                descriptor,
+            } => {
+                let layout =
+                    resolve_field_layout(cx.metadata, cx.layout, &owner, &name, &descriptor)
+                        .expect("a field that was loaded has a layout");
+                let obj = cx.operand(self, 1);
+                let load = JrtLoadFieldOp::new(cx.ctx, obj, layout.offset, layout.kind, ty);
+                load.set_nonnull(cx.ctx, true);
+                let load_op = load.get_operation();
+                cx.emit(load);
+                (load_op, format!("field {owner}.{name}"))
+            }
+            CheckedLocation::Static {
+                owner,
+                name,
+                descriptor,
+            } => {
+                let sym = resolve_static_field_global(
+                    cx.metadata,
+                    cx.defined_globals,
+                    &owner,
+                    &name,
+                    &descriptor,
+                )
+                .expect("a static field that was loaded has a global");
+                let load = JrtLoadGlobalOp::new(cx.ctx, sym, ty);
+                let load_op = load.get_operation();
+                cx.emit(load);
+                (load_op, format!("static field {owner}.{name}"))
+            }
+            CheckedLocation::Element(kind) => {
+                let array = cx.operand(self, 1);
+                let index = cx.operand(self, 2);
+                let load = JrtArrayLoadOp::new(cx.ctx, kind, array, index, ty);
+                load.set_check_mode(cx.ctx, true, true);
+                let load_op = load.get_operation();
+                cx.emit(load);
+                (load_op, "an array element".to_owned())
+            }
+        };
+        let loaded = load.deref(cx.ctx).get_result(0);
+        let check = JrtLoadCheckOp::new(cx.ctx, loaded, used, what);
+        cx.emit(check);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
 impl LowerToJrt for JavaNonnullReturnCheckOp {
     fn lower(&self, cx: &mut LowerCx<'_>) -> Result<(), CompilerError> {
         if cx.checks_class_word(self.get_operation()) {
@@ -1383,7 +1535,11 @@ fn lower_class_word_call(cx: &mut LowerCx<'_>, call: Ptr<Operation>) {
 impl LowerToJrt for JavaNullCheckOp {
     fn lower(&self, cx: &mut LowerCx<'_>) -> Result<(), CompilerError> {
         let object = cx.operand(self, 0);
+        let nonnull = self.is_nonnull(cx.ctx);
         let check = JrtNullCheckOp::new(cx.ctx, object);
+        if nonnull {
+            check.set_nonnull(cx.ctx, true);
+        }
         cx.emit(check);
         Ok(())
     }
@@ -1593,6 +1749,11 @@ mod tests {
         assert!(op_impls_static::<JavaLocalStoreOp, dyn LowerToJrt>());
         assert!(op_impls_static::<JavaBinOp, dyn LowerToJrt>());
         assert!(op_impls_static::<JavaUnaryOp, dyn LowerToJrt>());
+        assert!(op_impls_static::<JavaNativeLoadOp, dyn LowerToJrt>());
+        assert!(op_impls_static::<JavaNativeStoreOp, dyn LowerToJrt>());
+        assert!(op_impls_static::<JavaViewLoadOp, dyn LowerToJrt>());
+        assert!(op_impls_static::<JavaViewStoreOp, dyn LowerToJrt>());
+        assert!(op_impls_static::<JavaCCallOp, dyn LowerToJrt>());
         assert!(op_impls_static::<JavaICmpOp, dyn LowerToJrt>());
         assert!(op_impls_static::<JavaRefCmpOp, dyn LowerToJrt>());
         assert!(op_impls_static::<JavaNewOp, dyn LowerToJrt>());

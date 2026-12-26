@@ -9,6 +9,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.PrimitiveIterator;
 import java.util.Spliterator;
+import java.util.function.Consumer;
 import java.util.function.LongToDoubleFunction;
 import java.util.function.LongToIntFunction;
 import java.util.function.BiConsumer;
@@ -97,6 +98,13 @@ abstract class LongPipe extends Pipe implements LongStream {
         return new LongStages.FlatMap(this, mapper);
     }
 
+    @Override
+    public LongStream mapMulti(LongMapMultiConsumer mapper) {
+        Objects.requireNonNull(mapper);
+        link();
+        return new LongStages.MapMulti(this, mapper);
+    }
+
     /** Passes each value the first time it is seen, so it is not a barrier. */
     @Override
     public LongStream distinct() {
@@ -178,9 +186,11 @@ abstract class LongPipe extends Pipe implements LongStream {
         Cursor cursor = cursor(queue);
         return new PrimitiveIterator.OfLong() {
             private boolean exhausted;
+            private boolean used;
 
             @Override
             public boolean hasNext() {
+                used = true;
                 while (queue.isEmpty() && !exhausted) {
                     exhausted = !cursor.step();
                 }
@@ -193,6 +203,39 @@ abstract class LongPipe extends Pipe implements LongStream {
                     throw new NoSuchElementException();
                 }
                 return queue.poll();
+            }
+
+            @Override
+            public void forEachRemaining(LongConsumer action) {
+                // The two cases are described at ObjPipe's iterator.
+                Objects.requireNonNull(action);
+                if (used) {
+                    while (hasNext()) {
+                        action.accept(nextLong());
+                    }
+                    return;
+                }
+                used = true;
+                exhausted = true;
+                queue.direct = action;
+                state.draining = !state.shortCircuit;
+                boolean completed = false;
+                try {
+                    while (cursor.step()) {
+                    }
+                    completed = true;
+                } finally {
+                    queue.direct = null;
+                    state.draining = false;
+                    used = completed;
+                    exhausted = completed;
+                }
+            }
+
+            @Override
+            public void forEachRemaining(Consumer<? super Long> action) {
+                Objects.requireNonNull(action);
+                forEachRemaining((LongConsumer) action::accept);
             }
         };
     }
@@ -212,6 +255,22 @@ abstract class LongPipe extends Pipe implements LongStream {
                 report.taken();
                 action.accept(it.nextLong());
                 return true;
+            }
+
+            @Override
+            public void forEachRemaining(LongConsumer action) {
+                Objects.requireNonNull(action);
+                report.start();
+                it.forEachRemaining((LongConsumer) item -> {
+                    report.taken();
+                    action.accept(item);
+                });
+            }
+
+            @Override
+            public void forEachRemaining(Consumer<? super Long> action) {
+                Objects.requireNonNull(action);
+                forEachRemaining((LongConsumer) action::accept);
             }
 
             @Override
@@ -242,7 +301,10 @@ abstract class LongPipe extends Pipe implements LongStream {
     @Override
     public void forEach(LongConsumer action) {
         link();
-        Objects.requireNonNull(action);
+        if (action == null) {
+            forEachNull();
+            return;
+        }
         requireSourceOpen();
         push(new LongReceiver() {
             @Override
@@ -365,29 +427,33 @@ abstract class LongPipe extends Pipe implements LongStream {
         return stats;
     }
 
+    /**
+     * Whether the predicate gives {@code outcome} for some element, which all three matches can be
+     * put as. A null predicate is refused before the stage is looked at or used, and the source
+     * runs as for any pipeline that stops early (probe StreamMatch).
+     */
+    private boolean exists(LongPredicate predicate, boolean outcome) {
+        Objects.requireNonNull(predicate);
+        linkTerminal();
+        state.shortCircuit = true;
+        Search search = new Search(predicate, outcome);
+        push(search);
+        return search.found;
+    }
+
     @Override
     public boolean anyMatch(LongPredicate predicate) {
-        return match(predicate, true, true);
+        return exists(predicate, true);
     }
 
     @Override
     public boolean allMatch(LongPredicate predicate) {
-        return match(predicate, false, false);
+        return !exists(predicate, false);
     }
 
     @Override
     public boolean noneMatch(LongPredicate predicate) {
-        return !match(predicate, true, true);
-    }
-
-    /** Stops at the first value whose test is {@code stopOn}, and returns {@code result} then. */
-    private boolean match(LongPredicate predicate, boolean stopOn, boolean result) {
-        Objects.requireNonNull(predicate);
-        linkTerminal();
-        state.shortCircuit = true;
-        Match m = new Match(predicate, stopOn);
-        push(m);
-        return m.stopped == result;
+        return !exists(predicate, true);
     }
 
     @Override
@@ -501,23 +567,26 @@ abstract class LongPipe extends Pipe implements LongStream {
         }
     }
 
-    private static final class Match implements LongReceiver {
+    private static final class Search implements LongReceiver {
         private final LongPredicate predicate;
-        private final boolean stopOn;
-        boolean stopped;
+        private final boolean outcome;
+        boolean found;
 
-        Match(LongPredicate predicate, boolean stopOn) {
+        Search(LongPredicate predicate, boolean outcome) {
             this.predicate = predicate;
-            this.stopOn = stopOn;
+            this.outcome = outcome;
         }
 
         @Override
         public boolean take(long item) {
-            if (predicate.test(item) == stopOn) {
-                stopped = true;
-                return false;
-            }
-            return true;
+            found = predicate.test(item) == outcome;
+            return !found;
+        }
+
+        /** A mapMulti mapper can emit after the answer is known; the predicate is then left alone. */
+        @Override
+        public boolean offer(long item) {
+            return !found && take(item);
         }
 
         @Override
@@ -537,20 +606,35 @@ abstract class LongPipe extends Pipe implements LongStream {
         }
 
         @Override
+        public boolean offer(long item) {
+            if (!found) {
+                take(item);
+            }
+            return false;
+        }
+
+        @Override
         public void done() {
         }
     }
 
     /** Holds the values one cursor step produced, for the iterator to hand out. */
     private static final class Queue implements LongReceiver {
-        private long[] items = new long[4];
+        /** Where the values go instead of being held, during a forEachRemaining. */
+        LongConsumer direct;
+
+        private long[] items = new long[0];
         private int head;
         private int size;
 
         @Override
         public boolean take(long item) {
+            if (direct != null) {
+                direct.accept(item);
+                return true;
+            }
             if (size == items.length) {
-                long[] grown = new long[items.length * 2];
+                long[] grown = new long[Math.max(4, items.length * 2)];
                 for (int i = 0; i < size; i++) {
                     grown[i] = items[(head + i) % items.length];
                 }

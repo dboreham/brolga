@@ -53,14 +53,16 @@ class LinkedHashMapValues<V> extends AbstractCollection<V> implements SequencedC
     @Override
     public final void forEach(Consumer<? super V> action) {
         Objects.requireNonNull(action);
-        int prevModCount = base.modCount;
-        LinkedHashMap.LinkedHashMapEntry<?, V> entry = reversed ? base.tail : base.head;
-        while (entry != null) {
-            action.accept(entry.value);
-            entry = reversed ? entry.chainBackward : entry.chainForward;
-        }
-        if (base.modCount != prevModCount) {
-            throw new ConcurrentModificationException();
+        if (base.elementCount > 0) {
+            int prevModCount = base.modCount;
+            LinkedHashMap.LinkedHashMapEntry<?, V> entry = reversed ? base.tail : base.head;
+            do {
+                action.accept(entry.value);
+                entry = reversed ? entry.chainBackward : entry.chainForward;
+            } while (entry != null);
+            if (base.modCount != prevModCount) {
+                throw new ConcurrentModificationException();
+            }
         }
     }
 

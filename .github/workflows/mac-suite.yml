@@ -1,0 +1,57 @@
+name: Mac suite
+
+# Runs the tests and examples on the oldest macOS that brolgac supports and on a newer one
+# (issue 524). Started by hand. GitHub lists the standard runners for both as Apple M1, which is the
+# oldest processor we support.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: suite on ${{ matrix.os }}
+    if: ${{ github.event.repository.private == false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use JDK 25
+        run: |
+          set -euo pipefail
+          test -n "$JAVA_HOME_25_arm64"
+          echo "JAVA_HOME=$JAVA_HOME_25_arm64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_25_arm64/bin" >> "$GITHUB_PATH"
+
+      - name: Machine
+        run: |
+          sw_vers
+          sysctl machdep.cpu.brand_string hw.ncpu hw.memsize
+          java -version
+          cc --version
+
+      - name: Unit tests
+        run: cargo test --locked --workspace --lib
+
+      # Each later step runs even when one before it failed, so that one run shows everything.
+      - name: Compiler and test platform tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p brolgac --test check_mode --test platform_gates --test platform_helpers
+
+      - name: Differential tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p brolgac --test differential
+
+      # Builds a release archive and runs every program in examples/ with it and on the JVM.
+      - name: Release archive and examples
+        if: ${{ !cancelled() }}
+        run: python3 scripts/dist_check.py

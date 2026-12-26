@@ -810,6 +810,11 @@ public final class WeekFields implements Serializable {
             if (!fieldValues.containsKey(DAY_OF_WEEK)) {
                 return null;
             }
+            // Beside a plain year, neither field of a week-based year makes a date (fixture TimeWeekDates).
+            boolean weekBased = rangeUnit == ChronoUnit.FOREVER || rangeUnit == IsoFields.WEEK_BASED_YEARS;
+            if (weekBased && fieldValues.containsKey(YEAR)) {
+                return null;
+            }
             
             // week-based-year
             if (rangeUnit == ChronoUnit.FOREVER) {

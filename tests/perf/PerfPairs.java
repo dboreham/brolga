@@ -68,7 +68,7 @@ public class PerfPairs {
         for (int i = 0; i < n; i++) {
             Pair p = new Pair(i, i + 1); // perf: AllocationEscapes
             sink = p;
-            t += p.a; // perf: RepeatedLoad
+            t += p.a;
         }
         return t;
     }
@@ -254,7 +254,10 @@ public class PerfPairs {
     static int initMissed(Box b, int n) {
         int t = b.v;
         for (int i = 0; i < n; i++) {
-            t += Tally.count;
+            // Not in the first iteration, which therefore leaves the guard in the loop.
+            if (i > 0) {
+                t += Tally.count;
+            }
             t -= b.v; // perf: RepeatedLoad
         }
         return t;
@@ -278,6 +281,18 @@ public class PerfPairs {
         int t = 0;
         for (int i = 0; i < n; i++) {
             t += a[i]; // perf: BoundsCheckInLoop
+            if (t < 0) {
+                n--;
+            }
+        }
+        return t;
+    }
+
+    /** The bound does not change, so it is held against the length once, before the loop. */
+    static int boundsTestedBefore(int[] a, int n) {
+        int t = 0;
+        for (int i = 0; i < n; i++) {
+            t += a[i];
         }
         return t;
     }
@@ -403,6 +418,9 @@ public class PerfPairs {
         int t = 0;
         for (int i = 0; i < n; i++) {
             t += a[i]; // perf: BoundsCheckInLoop NullCheckInLoop
+            if (t < 0) {
+                n--;
+            }
         }
         return t;
     }
@@ -437,7 +455,7 @@ public class PerfPairs {
         t += inlineDeepestFirst(n);
         t += throwOptimized(n) + throwMissed(n) + neverReturns(n) + throwOwnOptimized(n);
         t += nullOptimized(box, n) + nullMissed(args.length > 9 ? null : box, n);
-        t += boundsOptimized(ints) + boundsMissed(ints, n);
+        t += boundsOptimized(ints) + boundsMissed(ints, n) + boundsTestedBefore(ints, n);
         t += loadOptimized(box, n) + loadMissed(box, box, n);
         t += initOptimized(box, n) + initMissed(box, n);
         storeMissed(storeOptimized(box, n), box);

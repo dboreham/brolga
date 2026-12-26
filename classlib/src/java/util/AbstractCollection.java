@@ -43,15 +43,22 @@ public abstract class AbstractCollection<E> extends Object implements Collection
     /** size() only sizes the first array; the result holds exactly the elements the iterator returns. */
     @Override
     public Object[] toArray() {
-        Object[] result = new Object[size()];
+        Object[] items = new Object[size()];
+        Iterator<E> rest = iterator();
         int count = 0;
-        for (Iterator<E> iter = iterator(); iter.hasNext();) {
-            if (count == result.length) {
-                result = Arrays.copyOf(result, grownLength(count));
-            }
-            result[count++] = iter.next();
+        while (count < items.length && rest.hasNext()) {
+            items[count++] = rest.next();
         }
-        return count == result.length ? result : Arrays.copyOf(result, count);
+        // With the array full, a JVM asks whether there is more before it reads on.
+        if (count == items.length && rest.hasNext()) {
+            while (rest.hasNext()) {
+                if (count == items.length) {
+                    items = Arrays.copyOf(items, grownLength(count));
+                }
+                items[count++] = rest.next();
+            }
+        }
+        return count == items.length ? items : Arrays.copyOf(items, count);
     }
 
     /**

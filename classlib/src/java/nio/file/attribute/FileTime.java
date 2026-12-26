@@ -83,24 +83,25 @@ public final class FileTime implements Comparable<FileTime> {
     }
 
     private static long convertInstant(Instant instant, TimeUnit unit, boolean roundTowardZero) {
-        long seconds = unit.convert(instant.getEpochSecond(), TimeUnit.SECONDS);
-        if (seconds == Long.MIN_VALUE || seconds == Long.MAX_VALUE) {
-            return seconds;
+        long seconds = instant.getEpochSecond();
+        long nanos = instant.getNano();
+        if (unit.compareTo(TimeUnit.SECONDS) >= 0) {
+            // Before the epoch, the seconds of an instant with a fraction are one below the
+            // value rounded toward zero.
+            boolean up = roundTowardZero && seconds < 0 && nanos > 0;
+            return unit.convert(up ? seconds + 1 : seconds, TimeUnit.SECONDS);
         }
-        long fraction = unit.convert(instant.getNano(), TimeUnit.NANOSECONDS);
-        if (seconds > Long.MAX_VALUE - fraction) {
+        // Seconds that do not fit on their own saturate, whatever the fraction would add.
+        long whole = unit.convert(seconds, TimeUnit.SECONDS);
+        if (whole == Long.MIN_VALUE || whole == Long.MAX_VALUE) {
+            return whole;
+        }
+        long step = unit.toNanos(1);
+        long value = whole + nanos / step;
+        if (value < whole) {
             return Long.MAX_VALUE;
         }
-        long result = seconds + fraction;
-        if (roundTowardZero && instant.getEpochSecond() < 0 && instant.getNano() > 0) {
-            long nanosPerUnit = unit.toNanos(1);
-            if (nanosPerUnit <= 1_000_000_000L
-                    ? instant.getNano() % nanosPerUnit != 0
-                    : instant.getEpochSecond() % unit.toSeconds(1) == 0) {
-                result++;
-            }
-        }
-        return result;
+        return roundTowardZero && seconds < 0 && nanos % step != 0 ? value + 1 : value;
     }
 
     public Instant toInstant() {
@@ -117,18 +118,7 @@ public final class FileTime implements Comparable<FileTime> {
 
     @Override
     public boolean equals(Object obj) {
-        if (this == obj) {
-            return true;
-        }
-        if (!(obj instanceof FileTime other)) {
-            return false;
-        }
-        if (wide == null) {
-            return other.wide == null ? instant.equals(other.instant)
-                    : other.wide.compareToInstant(instant) == 0;
-        }
-        return other.wide == null ? wide.compareToInstant(other.instant) == 0
-                : wide.compareToWide(other.wide) == 0;
+        return obj instanceof FileTime other && compareTo(other) == 0;
     }
 
     @Override

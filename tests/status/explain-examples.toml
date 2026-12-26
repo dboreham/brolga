@@ -13,6 +13,12 @@ test = "build_findings_as_json_match_the_text_finding_by_finding"
 assertion = "\"DuplicateClass\""
 
 [[example]]
+page = "DynamicMethodLookup"
+file = "crates/brolgac/tests/check_mode.rs"
+test = "a_lookup_of_an_unnamed_class_is_a_finding"
+assertion = "DynamicMethodLookup"
+
+[[example]]
 page = "DynamicServiceLoad"
 file = "crates/brolgac/tests/differential/classpath.rs"
 test = "a_service_load_without_a_class_literal_is_a_finding"
@@ -101,3 +107,9 @@ page = "WrongSupertype"
 file = "crates/brolgac/tests/check_mode.rs"
 test = "classes_with_a_supertype_of_the_wrong_kind_are_findings"
 assertion = "FindingKind::WrongSupertype"
+
+[[example]]
+page = "MethodLookupReference"
+file = "crates/brolgac/tests/check_mode.rs"
+test = "a_lookup_of_an_unnamed_class_is_a_finding"
+assertion = "MethodLookupReference"

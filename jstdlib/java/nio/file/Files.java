@@ -41,6 +41,8 @@ import java.util.Spliterator;
 import java.util.function.BiPredicate;
 import java.util.stream.Stream;
 import brolga.internal.NativeFiles;
+import brolga.internal.Pieces;
+import brolga.internal.StartDirectory;
 import brolga.internal.StartupProperties;
 
 /**
@@ -488,18 +490,7 @@ public final class Files {
     private static int initialMode(FileAttribute<?>[] attrs, int defaultMode) {
         int mode = defaultMode;
         for (FileAttribute<?> attribute : attrs) {
-            String name = Objects.requireNonNull(attribute).name();
-            if (!name.equals("posix:permissions") && !name.equals("unix:permissions")) {
-                throw new UnsupportedOperationException("'" + name + "' not supported as initial attribute");
-            }
-            Object value = Objects.requireNonNull(attribute.value());
-            @SuppressWarnings("unchecked")
-            Set<PosixFilePermission> permissions = (Set<PosixFilePermission>) value;
-            int bits = 0;
-            for (Object element : permissions) {
-                bits |= 0400 >> ((PosixFilePermission) element).ordinal();
-            }
-            mode = bits;
+            mode = StatAttributes.initialBits(attribute);
         }
         return mode;
     }
@@ -512,34 +503,75 @@ public final class Files {
         return dir;
     }
 
-    /** Creates missing path components from the root after a direct creation fails. */
     public static Path createDirectories(Path dir, FileAttribute<?>... attrs) throws IOException {
-        initialMode(attrs, 0777);
-        try {
-            createDirectory(dir, attrs);
-            return dir;
-        } catch (FileAlreadyExistsException x) {
-            if (isDirectory(dir)) {
-                return dir;
+        UnixPath given = UnixPath.of(dir);
+        // Read before anything is made, so that a refused attribute leaves nothing behind.
+        int mode = initialMode(attrs, 0777);
+        long[] seen = new long[NativeFiles.ATTR_SLOTS];
+        // A redirected start folder may be missing too, and is then made like any other parent
+        // (FilesCreateStartProbe, "user.dir names no folder").
+        Path path = StartDirectory.redirected() ? given.toAbsolutePath() : given;
+        if (look(path, seen) == 0) {
+            if (seen[NativeFiles.ATTR_KIND] != NativeFiles.KIND_DIRECTORY) {
+                throw new FileAlreadyExistsException(dir.toString());
             }
-            throw x;
-        } catch (IOException x) {
-            // The absolute walk below names a failing parent, if there is one.
+            return dir;
         }
-        Path absolute = dir.toAbsolutePath();
-        Path child = absolute.getRoot();
-        for (int i = 0; i < absolute.getNameCount(); i++) {
-            child = child.resolve(absolute.getName(i));
-            try {
-                createDirectory(child, attrs);
-            } catch (FileAlreadyExistsException x) {
-                if (!isDirectory(child) && (i == absolute.getNameCount() - 1 || (isSymbolicLink(child)
-                        && stat(child, new LinkOption[0], new long[3]) == -NativeFiles.ENOENT))) {
-                    throw x;
+        Path there = parentThere(path, seen);
+        // Among the missing names "." is nothing and ".." takes back the name before it
+        // (FilesCreateLevelsProbe, "a/./..", "f/x/../y").
+        Path missing = (there == null ? path : path.subpath(there.getNameCount(), path.getNameCount()))
+                .normalize();
+        if (missing.toString().isEmpty()) {
+            // Nothing is left to make, so what was found is the answer ("f/.", "f/x/..").
+            if (there != null && there.getNameCount() > 0
+                    && seen[NativeFiles.ATTR_KIND] != NativeFiles.KIND_DIRECTORY) {
+                throw new FileAlreadyExistsException(there.toAbsolutePath().toString());
+            }
+            return dir;
+        }
+        for (Path name : missing) {
+            there = there == null ? name : there.resolve(name);
+            int rc = NativeFiles.mkdirWithMode(UnixPath.of(there).systemPath(), mode);
+            if (rc == -NativeFiles.EEXIST) {
+                // Another program's folder will do, and so does one that ".." leads back to.
+                if (look(there, seen) != 0 || seen[NativeFiles.ATTR_KIND] != NativeFiles.KIND_DIRECTORY) {
+                    // The argument keeps its own text and a parent is named in full
+                    // (FilesCreateStartProbe, "d/../dangling", "d/dangling/.").
+                    throw new FileAlreadyExistsException(
+                            there.equals(path) ? dir.toString() : there.toAbsolutePath().toString());
                 }
+            } else if (rc < 0) {
+                throw NativeFiles.nioException(-rc, there.toAbsolutePath().toString(), null);
             }
         }
         return dir;
+    }
+
+    /** What is at {@code path}, links followed: 0 and {@code seen} filled, or a negated errno. */
+    private static int look(Path path, long[] seen) {
+        return NativeFiles.status(UnixPath.of(path).systemPath(), true, seen);
+    }
+
+    /**
+     * The nearest parent of {@code path} that has something at it, with that in {@code seen}. The
+     * root, or null for a relative path, when every name below is missing; neither is looked at.
+     */
+    private static Path parentThere(Path path, long[] seen) throws IOException {
+        Path parent = path.getParent();
+        while (parent != null && parent.getNameCount() > 0) {
+            int rc = look(parent, seen);
+            if (rc == 0) {
+                break;
+            }
+            // A missing name, or a file above it, sends the search higher. Anything else is
+            // thrown for this parent (FilesCreateProbe, "loop/a/b", "none/a/b").
+            if (rc != -NativeFiles.ENOENT) {
+                throw NativeFiles.nioException(-rc, parent.toAbsolutePath().toString(), null);
+            }
+            parent = parent.getParent();
+        }
+        return parent;
     }
 
     /** Deletes the file, or the empty directory, and reports whether it existed. */
@@ -643,7 +675,7 @@ public final class Files {
     public static Path setLastModifiedTime(Path path, FileTime time) throws IOException {
         Objects.requireNonNull(time);
         Objects.requireNonNull(path);
-        AttributeViews.setTimes(path, true, time, null);
+        AttributeViews.setTimes(path, true, time, null, null);
         return path;
     }
 
@@ -782,14 +814,21 @@ public final class Files {
         return Stream.<Path>__jrtFromIterator(() -> matches, 0).onClose(walk::close);
     }
 
+    /**
+     * The failure to list {@code dir} when a name in it does not decode. The JVM keeps such names
+     * as raw bytes; paths here are strings, so the listing fails.
+     */
+    static IOException undecodableName(Path dir) {
+        return new IOException(dir + ": an entry name cannot be represented as a path in the "
+                + "file system's charset");
+    }
+
     static List<Path> entries(Path dir) throws IOException {
         int[] errno = new int[1];
         String[] names = NativeFiles.listExact(UnixPath.of(dir).systemPath(), errno);
         if (names == null) {
             if (errno[0] == NativeFiles.EILSEQ) {
-                // The JVM keeps such names as raw bytes; paths here are strings, so the listing fails.
-                throw new IOException(dir + ": an entry name cannot be represented as a path in the "
-                        + "file system's charset");
+                throw undecodableName(dir);
             }
             if (errno[0] == NativeFiles.ENOTDIR) {
                 throw new NotDirectoryException(dir.toString());
@@ -801,6 +840,45 @@ public final class Files {
             paths.add(dir.resolve(name));
         }
         return paths;
+    }
+
+    /**
+     * Opens a directory whose entries a walk asks for later, so that a missing or unreadable one
+     * fails now. {@link #readEntries} or {@code NativeFiles.closeDirectory} takes the handle.
+     */
+    static long openEntries(Path dir) throws IOException {
+        long handle = NativeFiles.openDirectory(UnixPath.of(dir).systemPath());
+        if (handle == -NativeFiles.ENOTDIR) {
+            throw new NotDirectoryException(dir.toString());
+        }
+        if (handle < 0) {
+            throw NativeFiles.nioException((int) -handle, dir.toString(), null);
+        }
+        return handle;
+    }
+
+    /**
+     * The entries the directory that {@code handle} holds open has now, in the order it returns
+     * them, and closes it. The directory was {@code dir} when it was opened.
+     */
+    static List<Path> readEntries(Path dir, long handle) throws IOException {
+        try {
+            List<Path> paths = new ArrayList<>();
+            int[] errno = new int[1];
+            String name;
+            while ((name = NativeFiles.directoryName(handle, errno)) != null) {
+                paths.add(dir.resolve(name));
+            }
+            if (errno[0] == NativeFiles.EILSEQ) {
+                throw undecodableName(dir);
+            }
+            if (errno[0] != 0) {
+                throw NativeFiles.nioException(errno[0], dir.toString(), null);
+            }
+            return paths;
+        } finally {
+            NativeFiles.closeDirectory(handle);
+        }
     }
 
     /** The directory's entries, in the order the directory returns them. */
@@ -849,10 +927,30 @@ public final class Files {
         }
         String extension = text.substring(dot + 1);
         String type = HostContentTypes.of(extension);
-        return type != null ? type : CommonContentTypes.of(extension.toLowerCase(Locale.ROOT));
+        if (type != null) {
+            return type;
+        }
+        extension = extension.toLowerCase(Locale.ROOT);
+        // On macOS the JVM asks the system about a name with one dot only.
+        if (text.indexOf('.') == dot) {
+            type = CommonContentTypes.ofMacOS(extension);
+        }
+        return type != null ? type : CommonContentTypes.of(extension);
     }
 
+    /** On macOS the system names the store of a path. On Linux it is the innermost mount of its real path. */
     public static FileStore getFileStore(Path path) throws IOException {
+        // Room for two paths of 1,024 bytes, the most the system gives, a type and a flag.
+        byte[] store = new byte[2200];
+        int length = NativeFiles.store(UnixPath.of(path).systemPath(), store);
+        if (length < 0) {
+            throw NativeFiles.nioException(-length, path.toString(), null);
+        }
+        if (length > 0) {
+            String[] fields = Pieces.of(new String(store, 0, length, NativeFiles.pathCharset()), '\0');
+            long device = StatAttributes.read(path, true).value(NativeFiles.ATTR_DEVICE);
+            return new UnixFileStore(fields[0], fields[1], fields[2], fields[3].equals("ro"), device);
+        }
         String real = UnixPath.of(path).toRealPath().toString();
         String selectedMount = null;
         String selectedName = null;
@@ -865,8 +963,8 @@ public final class Files {
                 if (separator < 0) {
                     continue;
                 }
-                String[] mountFields = line.substring(0, separator).split(" ");
-                String[] typeFields = line.substring(separator + 3).split(" ");
+                String[] mountFields = Pieces.of(line.substring(0, separator), ' ');
+                String[] typeFields = Pieces.of(line.substring(separator + 3), ' ');
                 if (mountFields.length < 6 || typeFields.length < 3) {
                     continue;
                 }
@@ -887,7 +985,8 @@ public final class Files {
         if (selectedMount == null) {
             throw new IOException("No file store for " + path);
         }
-        return new UnixFileStore(selectedMount, selectedName, selectedType, selectedReadOnly);
+        long device = StatAttributes.read(path, true).value(NativeFiles.ATTR_DEVICE);
+        return new UnixFileStore(selectedMount, selectedName, selectedType, selectedReadOnly, device);
     }
 
     private static String decodeMountField(String encoded) {

@@ -1,8 +1,9 @@
 //! Compares the regex battery's output from OpenJDK and from a native binary, line by line.
 //!
 //! Each line holds everything observable about one case. Lines may differ only where the
-//! library reports a construct as unsupported, and the number of such lines is pinned per kind,
-//! so a fix or a regression in any kind shows up as a changed count.
+//! library reports a construct as unsupported, or in where a syntax error of a pattern with a
+//! quotation is counted. The number of such lines is pinned per kind, so a fix or a regression
+//! in any kind shows up as a changed count.
 
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
@@ -34,8 +35,8 @@ impl Construct {
     ];
 }
 
-/// Why a line may differ. Every kind ends, on our side, in an unsupported-construct report or
-/// in a syntax error that only an unsupported construct can cause.
+/// Why a line may differ. A kind with a construct ends, on our side, in an unsupported-construct
+/// report or in a syntax error that only an unsupported construct can cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Allowance {
     /// The JVM compiles the pattern; we parse all of it and report the construct.
@@ -58,12 +59,18 @@ pub enum Allowance {
     CanonEqRewrittenLookBehind,
     /// The pattern is valid as written, and only the JVM's CANON_EQ rewrite of it is not.
     CanonEqRewrittenOnly,
+    /// A syntax error in a pattern with a quotation: we count the index in the pattern as given,
+    /// which getPattern returns, and the JVM counts it elsewhere. All else agrees.
+    QuotationIndex,
+    /// The same, for an unknown property whose name the JVM gives with escapes of its own.
+    QuotationPropertyName,
 }
 
 impl Allowance {
-    /// The unsupported construct behind this kind of difference.
-    pub fn construct(self) -> Construct {
-        match self {
+    /// The unsupported construct behind this kind of difference, if one is.
+    pub fn construct(self) -> Option<Construct> {
+        Some(match self {
+            Allowance::QuotationIndex | Allowance::QuotationPropertyName => return None,
             Allowance::Unsupported(c) | Allowance::UnsupportedViaString(c) => c,
             Allowance::UnknownCharacterName
             | Allowance::UnknownCharacterNameLaterError
@@ -73,7 +80,7 @@ impl Allowance {
             | Allowance::CanonEqRewrittenOtherError
             | Allowance::CanonEqRewrittenLookBehind
             | Allowance::CanonEqRewrittenOnly => Construct::CanonEq,
-        }
+        })
     }
 }
 
@@ -101,6 +108,8 @@ pub const PINNED: &[(Allowance, usize)] = &[
     (Allowance::CanonEqRewrittenOtherError, 8),
     (Allowance::CanonEqRewrittenLookBehind, 10),
     (Allowance::CanonEqRewrittenOnly, 0),
+    (Allowance::QuotationIndex, 7110),
+    (Allowance::QuotationPropertyName, 4),
 ];
 
 /// Allowance counts for every 25th case, the sample GC stress and ASan runs use.
@@ -124,6 +133,8 @@ pub const PINNED_SAMPLE: &[(Allowance, usize)] = &[
     (Allowance::CanonEqRewrittenOtherError, 0),
     (Allowance::CanonEqRewrittenLookBehind, 1),
     (Allowance::CanonEqRewrittenOnly, 0),
+    (Allowance::QuotationIndex, 279),
+    (Allowance::QuotationPropertyName, 1),
 ];
 
 /// The sampling step GC stress and ASan runs use.
@@ -218,6 +229,60 @@ fn quoted_pattern(line: &str) -> Option<&str> {
     Some(quoted)
 }
 
+/// `line` without the index of any syntax error and without the caret line that marks it.
+fn without_index(line: &str) -> String {
+    const INDEX: &str = " near index ";
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find(INDEX) {
+        out.push_str(&rest[..at]);
+        rest = rest[at + INDEX.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    // The caret line ends a message: a line break, blanks or tabs, '^' and the closing quote.
+    let mut pieces: Vec<&str> = out.split("^\"").collect();
+    let last = pieces.pop().unwrap_or_default();
+    let mut joined = String::new();
+    for piece in pieces {
+        let mut kept = piece.trim_end_matches(' ');
+        while let Some(shorter) = kept.strip_suffix("\\u0009") {
+            kept = shorter.trim_end_matches(' ');
+        }
+        match kept.strip_suffix("\\u000a") {
+            Some(message) => joined.push_str(message),
+            None => {
+                joined.push_str(piece);
+                joined.push('^');
+            }
+        }
+        joined.push('"');
+    }
+    joined.push_str(last);
+    joined
+}
+
+/// `line` without the name in any unknown-property description.
+fn without_property_name(line: &str) -> String {
+    line.split(" | ")
+        .map(|section| {
+            let unknown = [
+                "Unknown character property name {",
+                "Unknown Unicode property {",
+            ]
+            .iter()
+            .find_map(|start| section.find(start).map(|at| at + start.len()));
+            let Some(start) = unknown else {
+                return section.to_owned();
+            };
+            let end = section[start..]
+                .find("\\u000a")
+                .map_or(section.len(), |at| start + at);
+            format!("{}{}", &section[..start], &section[end..])
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 /// Why `ours` may differ from `jvm` for `case`, or None for a real difference.
 pub fn classify(case: &Case, jvm: &str, ours: &str) -> Option<Allowance> {
     let jvm_rejects = jvm.contains(" !compile ");
@@ -226,6 +291,15 @@ pub fn classify(case: &Case, jvm: &str, ours: &str) -> Option<Allowance> {
     let ours_uoe = compile_uoe(ours);
     if !jvm_rejects && let Some(construct) = ours_uoe {
         return Some(Allowance::Unsupported(construct));
+    }
+    if case.pattern.replace("\\\\", "\\").contains("\\Q") {
+        let (j, o) = (without_index(jvm), without_index(ours));
+        if j == o {
+            return Some(Allowance::QuotationIndex);
+        }
+        if without_property_name(&j) == without_property_name(&o) {
+            return Some(Allowance::QuotationPropertyName);
+        }
     }
     if jvm.contains(UNKNOWN_NAME) && ours_uoe.is_some() {
         return Some(Allowance::UnknownCharacterName);
@@ -292,7 +366,7 @@ impl Report {
             .map(|(kind, cases)| {
                 serde_json::json!({
                     "allowance": format!("{kind:?}"),
-                    "construct": format!("{:?}", kind.construct()),
+                    "construct": kind.construct().map_or("Index in a quotation".to_owned(), |c| format!("{c:?}")),
                     "cases": cases,
                 })
             })

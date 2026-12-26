@@ -145,6 +145,12 @@ const TWO_FILE_SYSTEMS: &[Make] = &[
     Dir("unlistablefull"),
     File("unlistablefull/x", "X"),
     Mode("unlistablefull", 0o300),
+    Dir("other/unlistablefull"),
+    File("other/unlistablefull/x", "X"),
+    Mode("other/unlistablefull", 0o300),
+    Dir("ro"),
+    File("ro/t", "T"),
+    Mode("ro", 0o555),
 ];
 
 /// Files and folders of the caller's own, to copy with their attributes.
@@ -277,6 +283,13 @@ fn on(tree: &'static [Make], leaves: Leaves, calls: &[&str]) -> impl Iterator<It
 
 fn failures() -> Vec<Case> {
     let mut cases = Vec::new();
+    // A name one byte longer than a file system takes.
+    let long = "n".repeat(256);
+    cases.extend(["full", "empty"].map(|source| Case {
+        call: format!("move other/{source} {long}"),
+        tree: TWO_FILE_SYSTEMS,
+        leaves: WhatTheJvmLeaves,
+    }));
     cases.extend(on(
         LOCKED,
         WhatTheJvmLeaves,
@@ -317,6 +330,20 @@ fn failures() -> Vec<Case> {
             "move s/child new",
             "move s/child t REPLACE_EXISTING",
             "move s/child new ATOMIC_MOVE",
+            // A folder that may not be written is refused before the target is looked at.
+            "move ro new",
+            "move ro t",
+            "move ro t REPLACE_EXISTING",
+            "move ro ro",
+            "move ro closed/new",
+            "move ro new ATOMIC_MOVE",
+            // A copy that names the source on macOS, where the JVM tries a clone first.
+            "copy s closed/t COPY_ATTRIBUTES",
+            "copy s closed/new REPLACE_EXISTING COPY_ATTRIBUTES",
+            "copy s ro/new COPY_ATTRIBUTES",
+            "copy s ro/t REPLACE_EXISTING COPY_ATTRIBUTES",
+            "copy s t/under COPY_ATTRIBUTES",
+            "copy s circle/under COPY_ATTRIBUTES",
             // A source inside a folder that cannot be listed, so the folder is not empty.
             "copy unlistablefull/x unlistablefull REPLACE_EXISTING",
             "move unlistablefull/x unlistablefull REPLACE_EXISTING",
@@ -333,6 +360,14 @@ fn failures() -> Vec<Case> {
             "move s closed/t",
             "move s closed/t REPLACE_EXISTING",
             "stream - closed/t REPLACE_EXISTING",
+            "stream - closed/t",
+            "stream - ro/new",
+            "stream - ro/new REPLACE_EXISTING",
+            "stream - ro/t",
+            "stream - ro/sd REPLACE_EXISTING",
+            "stream - unlistable",
+            "stream - unlistable REPLACE_EXISTING",
+            "stream - unlistablefull REPLACE_EXISTING",
             "copy s t/under REPLACE_EXISTING",
             "move s t/under",
             "copy s circle/under",
@@ -368,6 +403,15 @@ fn failures() -> Vec<Case> {
             "move other/empty t REPLACE_EXISTING",
             "move other/empty empty REPLACE_EXISTING",
             "move other/full new",
+            // A folder that is not empty is reported before what is wrong with a new target, and
+            // after what is wrong with an old one.
+            "move other/full ro/new",
+            "move other/full ro/t REPLACE_EXISTING",
+            "move other/full missing/new",
+            "move other/full t/new",
+            "move other/unlistable ro/new",
+            "move other/unlistablefull new",
+            "move other/unlistablefull ro/new",
             "move other/full full REPLACE_EXISTING",
             "move other/full t",
             "move other/l new",
@@ -418,13 +462,20 @@ fn failures() -> Vec<Case> {
     cases.extend(on(
         THROUGH_THE_TARGET,
         WhatTheJvmLeaves,
-        &["move a b REPLACE_EXISTING"],
+        &[
+            "move a b REPLACE_EXISTING",
+            // Nothing of a folder is needed once the link that leads to it is gone.
+            "copy ld ld REPLACE_EXISTING",
+            "copy ld ld REPLACE_EXISTING COPY_ATTRIBUTES",
+            "copy e/../d e REPLACE_EXISTING",
+        ],
     ));
     cases.extend(on(
         THROUGH_THE_TARGET,
         EverythingAsItWas,
         &[
             "copy ld/x ld REPLACE_EXISTING",
+            "copy ld/x ld REPLACE_EXISTING COPY_ATTRIBUTES",
             "move ld/x ld REPLACE_EXISTING",
             "copy a b REPLACE_EXISTING",
             "copy e/../f e REPLACE_EXISTING",
@@ -451,6 +502,8 @@ fn failures() -> Vec<Case> {
             // A new target keeps what arrived.
             "failing-stream - new",
             "failing-stream - new REPLACE_EXISTING",
+            "throwing-stream - new",
+            "error-stream - new",
         ],
     ));
     cases.extend(on(
@@ -460,6 +513,10 @@ fn failures() -> Vec<Case> {
             "failing-stream - t REPLACE_EXISTING",
             "failing-stream - l REPLACE_EXISTING",
             "failing-stream - empty REPLACE_EXISTING",
+            "throwing-stream - t REPLACE_EXISTING",
+            "throwing-stream - l REPLACE_EXISTING",
+            "error-stream - t REPLACE_EXISTING",
+            "error-stream - empty REPLACE_EXISTING",
         ],
     ));
     cases.extend(on(
@@ -474,13 +531,13 @@ fn failures() -> Vec<Case> {
     ));
     cases.extend(on(
         BEFORE_1970,
-        EverythingAsItWas,
+        if on_linux("Linux only: no file there gets a time before 1970 with a fraction") {
+            EverythingAsItWas
+        } else {
+            WhatTheJvmLeaves
+        },
         &["copy fraction t REPLACE_EXISTING COPY_ATTRIBUTES"],
     ));
-    cases.retain(|case| {
-        !case.call.contains("other/")
-            || on_linux("needs a macOS port: a second file system is `/dev/shm`")
-    });
     cases.retain(|case| {
         !case.call.contains("/proc/")
             || on_linux(
@@ -655,12 +712,19 @@ fn on_another_file_system(dir: &Path) -> TempDir {
 
 /// The folder `other/` stands for, on a different file system from `dir` where the system has a
 /// known one.
-fn other_folder(dir: &Path) -> TempDir {
-    if on_linux("needs a macOS port: a second file system is `/dev/shm`") {
-        on_another_file_system(dir)
-    } else {
-        TempDir::new().expect("scratch dir")
-    }
+///
+/// macOS has none, so there it is on `volume`, which [`second_volume`] made and which must stay until
+/// the folder is gone.
+fn other_folder(dir: &Path, volume: Option<&platform::Volume>) -> ScratchDir {
+    ScratchDir(match volume {
+        Some(volume) => tempfile::tempdir_in(volume.path()).expect("a folder on the volume"),
+        None => on_another_file_system(dir),
+    })
+}
+
+/// The volume for [`other_folder`], on macOS.
+fn second_volume() -> Option<platform::Volume> {
+    platform::Volume::small("APFS")
 }
 
 /// What a run printed, and each case's tree before and after.
@@ -677,9 +741,10 @@ struct Snapshot {
 }
 
 fn run(cases: &[Case], program: impl FnOnce(&Path) -> std::process::Output) -> Run {
+    let volume = second_volume();
     let dir = ScratchDir(TempDir::new().expect("scratch dir"));
     let here = dir.0.path();
-    let other = ScratchDir(other_folder(here));
+    let other = other_folder(here, volume.as_ref());
     let there = other.0.path();
     symlink(there, here.join("other")).expect("link to the other file system");
     let folders: Vec<(PathBuf, PathBuf)> = (0..cases.len())
@@ -742,6 +807,8 @@ struct Program {
     name: &'static str,
     classes: TempDir,
     executables: Vec<(&'static str, PathBuf)>,
+    /// The `LC_ALL` every run gets, or the test's own locale.
+    locale: Option<&'static str>,
 }
 
 impl Program {
@@ -788,7 +855,21 @@ impl Program {
             name,
             classes,
             executables,
+            locale: None,
         }
+    }
+
+    /// Runs under a locale whose file names are UTF-8, whatever the test runs under.
+    fn with_utf8_file_names(mut self) -> Self {
+        self.locale = Some("C.UTF-8");
+        self
+    }
+
+    fn localized(&self, mut command: Command) -> Command {
+        if let Some(locale) = self.locale {
+            command.env("LC_ALL", locale);
+        }
+        command
     }
 
     fn on_the_jvm(&self, dir: &Path, umask: libc::mode_t) -> std::process::Output {
@@ -797,7 +878,8 @@ impl Program {
             .arg("-cp")
             .arg(self.classes.path())
             .arg(self.name);
-        let output = oracle::Java::wrap(under_umask(&java.into_command(), umask))
+        let java = self.localized(java.into_command());
+        let output = oracle::Java::wrap(under_umask(&java, umask))
             .current_dir(dir)
             .output()
             .expect("failed to run java");
@@ -810,7 +892,7 @@ impl Program {
     }
 
     fn natively(&self, exe: &Path, dir: &Path, umask: libc::mode_t) -> std::process::Output {
-        under_umask(&Command::new(exe), umask)
+        under_umask(&self.localized(Command::new(exe)), umask)
             .current_dir(dir)
             .test_output(self.name)
     }
@@ -980,10 +1062,19 @@ fn without_random_numbers(text: &str) -> String {
 #[test]
 fn files_create_walk_and_lines_match_openjdk() {
     let program = Program::compile("FilesMore");
+    let shows_later_changes = on_linux(
+        "Linux only: a folder that changes after a walk returned it shows the change there",
+    );
     let run = |launch: &dyn Fn(&Path) -> std::process::Output| {
         let dir = ScratchDir(TempDir::new().expect("scratch dir"));
         build(MORE, dir.0.path(), dir.0.path());
-        let output = launch(dir.0.path());
+        let mut output = launch(dir.0.path());
+        if !shows_later_changes {
+            let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+            let lines = text.split_inclusive('\n');
+            let lines = lines.filter(|line| !line.starts_with("walk skips what has gone "));
+            output.stdout = lines.collect::<String>().into_bytes();
+        }
         let mut tree = Vec::new();
         describe(dir.0.path(), ".", None, &mut tree);
         let mut tree: Vec<String> = tree.iter().map(|l| without_random_numbers(l)).collect();
@@ -1155,14 +1246,30 @@ const LINKS: &[Make] = &[
 /// Runs `name` on the JVM and natively, each in a folder built from `tree`, under every umask, and
 /// requires the same output and the same tree afterwards.
 fn fixture_matches_openjdk(name: &'static str, tree: &'static [Make], umasks: &[libc::mode_t]) {
-    let program = Program::compile(name);
+    program_matches_openjdk(&Program::compile(name), tree, umasks);
+}
+
+fn program_matches_openjdk(program: &Program, tree: &'static [Make], umasks: &[libc::mode_t]) {
+    program_matches_openjdk_in(program, tree, umasks, &|text| text);
+}
+
+/// [`program_matches_openjdk`] in the part of each standard output that `compared` gives.
+fn program_matches_openjdk_in(
+    program: &Program,
+    tree: &'static [Make],
+    umasks: &[libc::mode_t],
+    compared: &dyn Fn(String) -> String,
+) {
     let run = |umask: libc::mode_t,
                launch: &dyn Fn(&Path, libc::mode_t) -> std::process::Output| {
+        let volume = second_volume();
         let dir = ScratchDir(TempDir::new().expect("scratch dir"));
-        let other = ScratchDir(other_folder(dir.0.path()));
+        let other = other_folder(dir.0.path(), volume.as_ref());
         symlink(other.0.path(), dir.0.path().join("other")).expect("link to the other file system");
         build(tree, dir.0.path(), other.0.path());
-        let output = launch(dir.0.path(), umask);
+        let mut output = launch(dir.0.path(), umask);
+        let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+        output.stdout = compared(text).into_bytes();
         let mut lines = Vec::new();
         describe(dir.0.path(), ".", None, &mut lines);
         describe(other.0.path(), "other", None, &mut lines);
@@ -1190,10 +1297,61 @@ fn files_walk_file_tree_and_find_match_openjdk() {
     fixture_matches_openjdk("FilesWalkTree", WALK, &[UMASK]);
 }
 
+/// What `walk`, `find` and `walkFileTree` say when the tree changes under them, and when an opened
+/// folder cannot be read.
+#[test]
+fn walks_of_a_changing_tree_match_openjdk() {
+    let tools = ScratchDir(TempDir::new().expect("scratch dir"));
+    let library = preload_library(tools.0.path(), "fail_reads");
+    let preload = library.to_str().expect("UTF-8 path");
+    let asan = asan_options_with_preload();
+    let mut envs = vec![
+        ("LD_PRELOAD", preload),
+        ("ASAN_OPTIONS", &asan),
+        ("FAIL_READDIR", "fails-to-read"),
+    ];
+    if on_linux(
+        "Linux only: a folder that changes before its entries are read shows the change there",
+    ) {
+        envs.push(("SHOWS_LATER_CHANGES", "1"));
+    }
+    crate::assert_fixture_parity_all_modes("FilesWalkGone", &envs);
+}
+
+/// `ASAN_OPTIONS` for a program with a preloaded library. An ASan build checks that its runtime
+/// loads first, which such a library breaks.
+fn asan_options_with_preload() -> String {
+    match std::env::var("ASAN_OPTIONS") {
+        Ok(options) => format!("{options}:verify_asan_link_order=0"),
+        Err(_) => "verify_asan_link_order=0".to_owned(),
+    }
+}
+
 /// Attributes, views, the string form of both, time stamps and owners.
 #[test]
 fn files_attributes_match_openjdk() {
-    fixture_matches_openjdk("FilesAttributes", PERMISSIONS, &[UMASK]);
+    let every_time_matches = on_linux(
+        "Linux only: a time one nanosecond before 1970 or before 1677 reads back as on the JVM",
+    );
+    let compared = |text: String| {
+        if every_time_matches {
+            return text;
+        }
+        // The JVM on macOS stores the current time for the first (`FileDifferences548` has what we
+        // store), and gives the start of the range, which the second becomes, in microseconds.
+        text.split_inclusive('\n')
+            .filter(|line| {
+                !line.starts_with("set 1969-12-31T23:59:59.999999999Z ")
+                    && !line.starts_with("negative 1969-12-31T23:59:59.999999999Z ")
+            })
+            .collect::<String>()
+            .replace(
+                "1677-09-21T00:12:43.145224192Z",
+                "1677-09-21T00:12:43.145224Z",
+            )
+    };
+    let program = Program::compile("FilesAttributes");
+    program_matches_openjdk_in(&program, PERMISSIONS, &[UMASK], &compared);
 }
 
 /// Permissions, access checks, and initial attributes of created files and folders, under umasks
@@ -1261,12 +1419,9 @@ impl Supervised {
         let mut command = Command::new(exe);
         command.args(args).envs(envs.iter().copied());
         if let Some(library) = preload {
-            // An ASan build checks that its runtime loads first, which a preloaded library breaks.
-            let asan = match std::env::var("ASAN_OPTIONS") {
-                Ok(options) => format!("{options}:verify_asan_link_order=0"),
-                Err(_) => "verify_asan_link_order=0".to_owned(),
-            };
-            command.env("LD_PRELOAD", library).env("ASAN_OPTIONS", asan);
+            command
+                .env("LD_PRELOAD", library)
+                .env("ASAN_OPTIONS", asan_options_with_preload());
         }
         let mut program = Self::start(&mut command, deadline);
         assert_eq!(program.line(), "ready", "{args:?}");
@@ -1397,18 +1552,14 @@ fn a_signal_does_not_strand_the_target_under_a_temporary_name() {
         (libc::SIGINT, 10),
         (libc::SIGHUP, 10),
     ];
+    let volume = second_volume();
     for (label, exe) in &program.executables {
         for (mode, hook) in [("swap", false), ("swap-hook", true), ("swap-across", false)] {
-            if mode == "swap-across"
-                && !on_linux("needs a macOS port: a second file system is `/dev/shm`")
-            {
-                continue;
-            }
             for (signal, trials) in signals {
                 for trial in 0..trials {
                     let what = format!("{label}, {mode}, signal {signal}, trial {trial}");
                     let dir = ScratchDir(TempDir::new().expect("scratch dir"));
-                    let other = ScratchDir(other_folder(dir.0.path()));
+                    let other = other_folder(dir.0.path(), volume.as_ref());
                     let mut args = vec![mode.as_ref(), dir.0.path().as_os_str()];
                     if mode == "swap-across" {
                         args.push(other.0.path().as_os_str());
@@ -1459,6 +1610,99 @@ fn a_signal_does_not_strand_the_target_under_a_temporary_name() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A copy from a stream that replaces a file keeps the old one when the new one cannot be written
+/// whole, here for a file size limit, and when a signal ends the program while it waits for the
+/// stream. What a signal cuts short may stay beside the target under a temporary name.
+#[test]
+fn a_copy_from_a_stream_cut_short_keeps_the_old_target() {
+    let program = Program::compile("FilesMoveRaces");
+    for (label, exe) in &program.executables {
+        let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+        let (source, target) = (dir.0.path().join("source"), dir.0.path().join("target"));
+        let args = ["stream".as_ref(), source.as_os_str(), target.as_os_str()];
+        fs::write(&source, [1; 200_000]).expect("source");
+        fs::write(&target, "OLD").expect("target");
+        let mut command = Command::new(exe);
+        command.args(args);
+        // SAFETY: `setrlimit` is async-signal-safe and reads only `limit`.
+        unsafe {
+            command.pre_exec(|| {
+                let limit = libc::rlimit {
+                    rlim_cur: 65536,
+                    rlim_max: 65536,
+                };
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = command.output().expect("run the copy");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{label}: {said}");
+        assert!(said.contains("File too large"), "{label}: {said}");
+        assert_eq!(names(dir.0.path()), ["source", "target"], "{label}");
+        assert_eq!(fs::read(&target).expect("target"), b"OLD", "{label}");
+
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            let what = format!("{label}, signal {signal}");
+            let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+            let (source, target) = (dir.0.path().join("source"), dir.0.path().join("target"));
+            let name = std::ffi::CString::new(source.as_os_str().as_encoded_bytes()).expect("path");
+            // SAFETY: `name` is a NUL-terminated path.
+            let rc = unsafe { libc::mkfifo(name.as_ptr(), 0o666) };
+            assert_eq!(rc, 0, "mkfifo: {}", std::io::Error::last_os_error());
+            fs::write(&target, "OLD").expect("target");
+            let mut command = Command::new(exe);
+            command.args(["stream".as_ref(), source.as_os_str(), target.as_os_str()]);
+            // SAFETY: `signal` is async-signal-safe. The child must not inherit an ignored
+            // disposition from the test runner.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut program = Supervised::start(&mut command, PROGRAM_DEADLINE);
+            assert_eq!(program.line(), "ready", "{what}");
+            // Both ends stay open, so the stream has not ended when the signal arrives.
+            let mut feed = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&source)
+                .expect("open the pipe");
+            std::io::Write::write_all(&mut feed, b"PART").expect("feed the stream");
+            let started = std::time::Instant::now();
+            let copy = loop {
+                let written = names(dir.0.path())
+                    .into_iter()
+                    .find(|n| n.starts_with(".brolga-tmp-"))
+                    .map(|n| dir.0.path().join(n));
+                if let Some(copy) = written
+                    && fs::read(&copy).expect("the unfinished copy") == b"PART"
+                {
+                    break copy;
+                }
+                assert!(started.elapsed() < Duration::from_secs(60), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(fs::read(&target).expect("target"), b"OLD", "{what}");
+            program.signal(signal);
+            let (status, overdue) = program.finish();
+            assert!(!overdue, "{what}: the program ignored the signal");
+            assert_eq!(status.code(), Some(128 + signal), "{what}");
+            assert_eq!(fs::read(&target).expect("target"), b"OLD", "{what}");
+            assert_eq!(
+                fs::read(&copy).expect("the unfinished copy"),
+                b"PART",
+                "{what}"
+            );
         }
     }
 }
@@ -1878,6 +2122,51 @@ fn move_while(
     (acted && said != ["moved"]).then_some(said)
 }
 
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library fails Linux's `opendir`"
+)]
+fn a_move_whose_folder_cannot_be_counted_keeps_it() {
+    let program = Program::compile("FilesMoveRaces");
+    let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+    let other = ScratchDir(on_another_file_system(dir.0.path()));
+    let tools = ScratchDir(TempDir::new().expect("scratch dir"));
+    let library = fail_calls_library(tools.0.path());
+    let (source, target) = (other.0.path().join("source"), dir.0.path().join("target"));
+    for (label, exe) in &program.executables {
+        for (envs, said) in [
+            (&[][..], "moved"),
+            (
+                &[("FAIL_HELD_LISTING", "1")][..],
+                "threw Input/output error",
+            ),
+        ] {
+            let what = format!("{label}, {said}");
+            fs::create_dir(&source).expect("an empty source folder");
+            let args = ["across".as_ref(), source.as_os_str(), target.as_os_str()];
+            let mut program = Supervised::start_ready_with(
+                exe,
+                &args,
+                Duration::from_secs(180),
+                envs,
+                Some(&library),
+            );
+            assert_eq!(program.rest(), [said], "{what}");
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}");
+            let (kept, gone) = if envs.is_empty() {
+                (&target, &source)
+            } else {
+                (&source, &target)
+            };
+            assert!(kept.is_dir(), "{what}");
+            assert!(!gone.exists(), "{what}");
+            fs::remove_dir(kept).expect("remove the folder for the next run");
+        }
+    }
+}
+
 /// A move whose source name holds nothing when it fails keeps the complete copy, and says where.
 /// The target name holds the complete copy for a new target, and the old target for an existing
 /// one, with the copy beside it. A move whose source name holds another file that it cannot set
@@ -1998,8 +2287,13 @@ fn a_move_whose_source_vanishes_keeps_its_copy() {
 
 /// Builds the library that fails chosen calls (`fail_calls.c`) in `dir`.
 fn fail_calls_library(dir: &Path) -> PathBuf {
-    let library = dir.join("fail_calls.so");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/file_trees/fail_calls.c");
+    preload_library(dir, "fail_calls")
+}
+
+/// Builds `tests/file_trees/<name>.c` into a library to load ahead of the C library.
+fn preload_library(dir: &Path, name: &str) -> PathBuf {
+    let library = dir.join(format!("{name}.so"));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/file_trees/{name}.c"));
     let built = Command::new("cc")
         .args(["-shared", "-fPIC", "-O1", "-o"])
         .arg(&library)
@@ -2007,7 +2301,7 @@ fn fail_calls_library(dir: &Path) -> PathBuf {
         .arg("-ldl")
         .status()
         .expect("run cc");
-    assert!(built.success(), "cc builds fail_calls.c");
+    assert!(built.success(), "cc builds {name}.c");
     library
 }
 
@@ -2061,9 +2355,16 @@ fn a_move_names_no_source_when_it_vanished_and_an_undo_fails() {
                 )),
             )
             .unwrap_or_else(|| panic!("{what}: the source was not removed during the move"));
-            let [threw] = said.as_slice() else {
+            // The undo that failed is reported beside the reason, naming what it left aside.
+            let [threw, stuck, beside] = said.as_slice() else {
                 panic!("{what}: printed {said:?}")
             };
+            assert_eq!(
+                beside,
+                &format!("suppressed-other {}", target.display()),
+                "{what}"
+            );
+            let stuck = PathBuf::from(stuck.strip_prefix("suppressed-file ").expect("a name"));
             let reason = threw.strip_prefix("threw ").expect("a reason");
             assert!(
                 reason.starts_with("was removed during the move; "),
@@ -2087,6 +2388,8 @@ fn a_move_names_no_source_when_it_vanished_and_an_undo_fails() {
             assert_ne!(old, target, "{what}");
             assert!(is_marked_copy(&copy), "{what}: {copy:?}");
             assert_eq!(copy == target, copy_at_target, "{what}: {copy:?}");
+            // The copy's temporary name when it could not go back there, else the old target's.
+            assert_eq!(stuck == old, !copy_at_target, "{what}: {stuck:?}");
             assert!(names(other.0.path()).is_empty(), "{what}");
             let mut expected = vec![
                 old.file_name()
@@ -2133,7 +2436,7 @@ fn a_move_names_the_copy_where_it_is_when_the_old_target_cannot_be_set_aside() {
                 &[
                     ("FAIL_RENAMEAT2", "1"),
                     ("WAIT_RENAMEAT2_MISSING", source_name),
-                    ("FAIL_STATX", "6"),
+                    ("FAIL_STATX", "8"),
                 ],
             )),
         )
@@ -2162,6 +2465,1877 @@ fn a_move_names_the_copy_where_it_is_when_the_old_target_cannot_be_set_aside() {
     }
 }
 
+/// Runs the fixture with the library preloaded, stops it where `point` says, runs `act` and lets it
+/// go on. Returns how it ended and what it printed after `ready`.
+fn run_held(
+    exe: &Path,
+    library: &Path,
+    args: &[&std::ffi::OsStr],
+    point: Hold,
+    envs: &[(&str, &str)],
+    act: impl FnOnce(&Supervised),
+) -> (std::process::ExitStatus, Vec<String>) {
+    let signals = ScratchDir(TempDir::new().expect("scratch dir"));
+    let (reached, ready) = (
+        signals.0.path().join("reached"),
+        signals.0.path().join("ready"),
+    );
+    let reached_name = reached.to_str().expect("UTF-8 signal path");
+    let ready_name = ready.to_str().expect("UTF-8 signal path");
+    let mut all = match point {
+        Hold::Restriction => vec![
+            ("FAIL_FCHMOD", "1"),
+            ("WAIT_FCHMOD_REACHED", reached_name),
+            ("WAIT_FCHMOD_READY", ready_name),
+        ],
+        Hold::SetAside(held) => vec![
+            ("WAIT_RENAMEAT2_SOURCE", held),
+            ("WAIT_RENAMEAT2_REACHED", reached_name),
+            ("WAIT_RENAMEAT2_READY", ready_name),
+        ],
+        Hold::Creation => vec![
+            ("WAIT_MKDIRAT_REACHED", reached_name),
+            ("WAIT_MKDIRAT_READY", ready_name),
+        ],
+        Hold::Removal => vec![
+            ("WAIT_UNLINK_ASIDE_REACHED", reached_name),
+            ("WAIT_UNLINK_ASIDE_READY", ready_name),
+        ],
+    };
+    all.extend_from_slice(envs);
+    let mut program =
+        Supervised::start_ready_with(exe, args, PROGRAM_DEADLINE, &all, Some(library));
+    let started = std::time::Instant::now();
+    while !reached.exists() {
+        assert!(!program.has_exited(), "it ended before {point:?}");
+        assert!(started.elapsed() < Duration::from_secs(60), "{point:?}");
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    act(&program);
+    fs::write(&ready, "ready").expect("let it go on");
+    let said = program.rest();
+    let (status, overdue) = program.finish();
+    assert!(!overdue, "{said:?}");
+    (status, said)
+}
+
+/// Where [`run_held`] stops the program.
+#[derive(Clone, Copy, Debug)]
+enum Hold<'a> {
+    /// Before it renames this name to a temporary one.
+    SetAside(&'a str),
+    /// Before it removes a temporary name.
+    Removal,
+    /// Before it makes a folder.
+    Creation,
+    /// Before it restricts the file or folder it made to its owner, which then fails.
+    Restriction,
+}
+
+/// An empty source folder and a target path on two file systems, and the library that stops a
+/// move between them.
+struct FolderMove {
+    program: Program,
+    dir: ScratchDir,
+    other: ScratchDir,
+    tools: ScratchDir,
+    library: PathBuf,
+}
+
+impl FolderMove {
+    fn new() -> Self {
+        let program = Program::compile("FilesMoveRaces");
+        let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+        let other = ScratchDir(on_another_file_system(dir.0.path()));
+        let tools = ScratchDir(TempDir::new().expect("scratch dir"));
+        // Elsewhere only tests that load none of it run.
+        let library = if on_linux("needs a macOS port: a preloaded library holds Linux's calls") {
+            fail_calls_library(tools.0.path())
+        } else {
+            PathBuf::new()
+        };
+        Self {
+            program,
+            dir,
+            other,
+            tools,
+            library,
+        }
+    }
+
+    fn source(&self) -> PathBuf {
+        self.other.0.path().join("source")
+    }
+
+    fn target(&self) -> PathBuf {
+        self.dir.0.path().join("target")
+    }
+
+    /// Removes everything in the two folders.
+    fn clear(&self) {
+        for folder in [self.dir.0.path(), self.other.0.path()] {
+            for name in names(folder) {
+                let path = folder.join(name);
+                if fs::symlink_metadata(&path).expect("entry kind").is_dir() {
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("unlock");
+                    fs::remove_dir_all(&path).expect("remove a folder");
+                } else {
+                    fs::remove_file(&path).expect("remove a file");
+                }
+            }
+        }
+    }
+}
+
+/// The inode and mode of what is at `path` itself.
+fn identity(path: &Path) -> Option<(u64, u32)> {
+    fs::symlink_metadata(path).ok().map(|m| (m.ino(), m.mode()))
+}
+
+/// A folder that holds `x` and can be written and entered and not read.
+fn unreadable_folder_with_a_file(path: &Path) {
+    fs::create_dir(path).expect("folder");
+    fs::write(path.join("x"), "OLD-X").expect("file inside");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o300)).expect("lock");
+}
+
+fn assert_unreadable_folder_is_whole(path: &Path, what: &str) {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("unlock");
+    assert_eq!(names(path), ["x"], "{what}");
+    assert_eq!(
+        fs::read_to_string(path.join("x")).expect("old contents"),
+        "OLD-X",
+        "{what}"
+    );
+}
+
+fn across<'a>(source: &'a Path, target: &'a Path, replace: bool) -> Vec<&'a std::ffi::OsStr> {
+    let mut args = vec!["across".as_ref(), source.as_os_str(), target.as_os_str()];
+    if replace {
+        args.push("REPLACE_EXISTING".as_ref());
+    }
+    args
+}
+
+/// A folder that gains a file after a move to another file system has counted it stays with that
+/// file, and whatever stood at the target is there again. No temporary name is left.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_folder_saved_into_during_its_move_keeps_the_old_target() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        let kinds = [
+            None,
+            Some("file"),
+            Some("link"),
+            Some("folder"),
+            Some("unreadable"),
+        ];
+        for old in kinds {
+            let what = format!("{label}, old target {old:?}");
+            fs::create_dir(&source).expect("an empty source folder");
+            match old {
+                None => {}
+                Some("file") => fs::write(&target, "OLD-TARGET").expect("old target"),
+                Some("link") => symlink("nowhere", &target).expect("old target"),
+                Some("folder") => fs::create_dir(&target).expect("old target"),
+                Some(_) => unreadable_folder_with_a_file(&target),
+            }
+            let (old_target, old_source) = (identity(&target), identity(&source));
+            let args = across(&source, &target, old.is_some());
+            let (status, said) = run_held(
+                exe,
+                &moved.library,
+                &args,
+                Hold::SetAside("source"),
+                &[],
+                |_| {
+                    fs::write(source.join("saved"), "SAVED").expect("save into the source");
+                },
+            );
+            assert!(status.success(), "{what}");
+            assert_eq!(said, ["threw null"], "{what}");
+            assert_eq!(identity(&target), old_target, "{what}");
+            assert_eq!(identity(&source), old_source, "{what}");
+            assert_eq!(names(&source), ["saved"], "{what}");
+            assert_eq!(names(moved.other.0.path()), ["source"], "{what}");
+            let left: &[&str] = if old.is_some() { &["target"] } else { &[] };
+            assert_eq!(names(moved.dir.0.path()), left, "{what}");
+            match old {
+                Some("file") => assert_eq!(
+                    fs::read_to_string(&target).expect("old contents"),
+                    "OLD-TARGET",
+                    "{what}"
+                ),
+                Some("link") => assert_eq!(
+                    fs::read_link(&target).expect("old link"),
+                    Path::new("nowhere"),
+                    "{what}"
+                ),
+                Some("unreadable") => assert_unreadable_folder_is_whole(&target, &what),
+                _ => {}
+            }
+            moved.clear();
+        }
+    }
+}
+
+/// A file saved into a folder after a move has found it empty, and before the move has made the
+/// copy, stays in the source, and nothing changes at the target.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `mkdir` and `mkdirat`"
+)]
+fn a_file_saved_after_a_moves_first_look_at_its_folder_stays() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        for replace in [false, true] {
+            let what = format!("{label}, replace {replace}");
+            fs::create_dir(&source).expect("an empty source folder");
+            if replace {
+                fs::write(&target, "OLD-TARGET").expect("old target");
+            }
+            let (old_target, old_source) = (identity(&target), identity(&source));
+            let args = across(&source, &target, replace);
+            let (status, said) = run_held(exe, &moved.library, &args, Hold::Creation, &[], |_| {
+                fs::write(source.join("saved"), "SAVED").expect("save into the source")
+            });
+            assert!(status.success(), "{what}");
+            assert_eq!(said, ["threw null"], "{what}");
+            assert_eq!(identity(&target), old_target, "{what}");
+            assert_eq!(identity(&source), old_source, "{what}");
+            assert_eq!(names(&source), ["saved"], "{what}");
+            let left: &[&str] = if replace { &["target"] } else { &[] };
+            assert_eq!(names(moved.dir.0.path()), left, "{what}");
+            moved.clear();
+        }
+    }
+}
+
+/// A file saved over a new target during a move that then fails stays, when the volume gives it
+/// the copy's inode number and times and it is not as long as the copy. One as long as the copy
+/// cannot be told from it, which also shows that the reported numbers are the ones compared.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library changes what Linux's `statx` reports"
+)]
+fn a_file_saved_with_the_copys_numbers_is_told_from_it_by_its_length() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let numbers = moved.tools.0.path().join("numbers");
+    let numbers_name = numbers.to_str().expect("UTF-8 path");
+    for (label, exe) in &moved.program.executables {
+        for (saved, stays) in [("SAVED!", true), ("SAVED", false)] {
+            let what = format!("{label}, {saved}");
+            fs::write(&source, "MOVED").expect("source");
+            let args = across(&source, &target, false);
+            // The source cannot be set aside, so the move fails and takes its copy away.
+            let (status, said) = run_held(
+                exe,
+                &moved.library,
+                &args,
+                Hold::SetAside("source"),
+                &[("FAIL_RENAMEAT2", "2"), ("SAME_STAT_AS", numbers_name)],
+                |_| {
+                    let copy = fs::symlink_metadata(&target).expect("the copy");
+                    let born = copy
+                        .created()
+                        .expect("a creation time")
+                        .duration_since(UNIX_EPOCH)
+                        .expect("after 1970");
+                    let written = format!(
+                        "{} {} {} {} {}",
+                        copy.ino(),
+                        born.as_secs(),
+                        born.subsec_nanos(),
+                        copy.mtime(),
+                        copy.mtime_nsec()
+                    );
+                    fs::remove_file(&target).expect("remove the copy");
+                    fs::write(&target, saved).expect("save over the target");
+                    fs::write(&numbers, written).expect("the copy's numbers");
+                },
+            );
+            assert!(status.success(), "{what}: {said:?}");
+            assert_eq!(
+                fs::read_to_string(&source).expect("source"),
+                "MOVED",
+                "{what}"
+            );
+            if stays {
+                assert_eq!(names(moved.dir.0.path()), ["target"], "{what}: {said:?}");
+                assert_eq!(fs::read_to_string(&target).expect("saved"), saved, "{what}");
+            } else {
+                assert!(names(moved.dir.0.path()).is_empty(), "{what}: {said:?}");
+            }
+            fs::remove_file(&numbers).expect("remove the numbers");
+            moved.clear();
+        }
+    }
+}
+
+/// A signal that arrives while a refused folder move is putting things back ends the program with
+/// the old target and the source at their names, and no copy under a temporary name.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_signal_during_a_refused_folder_move_leaves_no_temporary_name() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        fs::create_dir(&source).expect("an empty source folder");
+        fs::write(&target, "OLD-TARGET").expect("old target");
+        let args = across(&source, &target, true);
+        let (status, said) = run_held(
+            exe,
+            &moved.library,
+            &args,
+            Hold::SetAside("source"),
+            &[],
+            |program| {
+                fs::write(source.join("saved"), "SAVED").expect("save into the source");
+                program.signal(libc::SIGTERM);
+            },
+        );
+        assert!(said.is_empty(), "{label}: {said:?}");
+        assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{label}");
+        assert_eq!(names(moved.dir.0.path()), ["target"], "{label}");
+        assert_eq!(
+            fs::read_to_string(&target).expect("old contents"),
+            "OLD-TARGET",
+            "{label}"
+        );
+        assert_eq!(names(moved.other.0.path()), ["source"], "{label}");
+        assert_eq!(names(&source), ["saved"], "{label}");
+        moved.clear();
+    }
+}
+
+/// A file saved into the new folder before a failed move takes it back cannot be removed with it.
+/// The exception names the temporary name that holds it, in either order of removal.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_copy_that_gains_a_file_before_it_is_removed_is_named() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        for old in ["file", "unreadable"] {
+            let what = format!("{label}, old {old}");
+            fs::create_dir(&source).expect("an empty source folder");
+            if old == "file" {
+                fs::write(&target, "OLD-TARGET").expect("old target");
+            } else {
+                unreadable_folder_with_a_file(&target);
+            }
+            let old_target = identity(&target);
+            let args = across(&source, &target, true);
+            let (status, said) = run_held(
+                exe,
+                &moved.library,
+                &args,
+                Hold::SetAside("source"),
+                &[],
+                |_| {
+                    if old == "file" {
+                        fs::write(source.join("saved"), "SAVED").expect("save into the source");
+                    }
+                    fs::write(target.join("new"), "NEW").expect("save into the new folder");
+                },
+            );
+            assert!(status.success(), "{what}");
+            let [threw, file, other_file] = said.as_slice() else {
+                panic!("{what}: printed {said:?}")
+            };
+            assert_eq!(threw, "threw null", "{what}");
+            let kept = PathBuf::from(file.strip_prefix("suppressed-file ").expect("file tag"));
+            assert_eq!(
+                other_file.strip_prefix("suppressed-other "),
+                target.to_str(),
+                "{what}"
+            );
+            assert_eq!(kept.parent(), Some(moved.dir.0.path()), "{what}");
+            assert_eq!(
+                fs::read_to_string(kept.join("new")).expect("the saved file"),
+                "NEW",
+                "{what}"
+            );
+            assert_eq!(identity(&target), old_target, "{what}");
+            assert_eq!(names(moved.dir.0.path()).len(), 2, "{what}");
+            moved.clear();
+        }
+    }
+}
+
+/// The order of removal is chosen for what is set aside. An old target that gains a file, or
+/// becomes another kind, after the move looked at it is put back, and the source stays.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn an_old_target_that_changes_before_it_is_set_aside_leaves_everything() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let empty = moved.tools.0.path().join("empty");
+    fs::create_dir(&empty).expect("an empty folder");
+    for (label, exe) in &moved.program.executables {
+        // The first rename of an old folder sets it aside to see that the source is reachable
+        // without it, so the change comes before the second.
+        for (change, skip, said_it) in [
+            ("gains a file", "1", "threw null"),
+            ("file becomes a folder", "0", "threw Is a directory"),
+            ("folder becomes a link", "1", "threw Not a directory"),
+        ] {
+            let what = format!("{label}, {change}");
+            fs::create_dir(&source).expect("an empty source folder");
+            if change == "file becomes a folder" {
+                fs::write(&target, "OLD-TARGET").expect("old target");
+            } else {
+                fs::create_dir(&target).expect("old target");
+            }
+            let old_source = identity(&source);
+            let mut changed = None;
+            let args = across(&source, &target, true);
+            let envs = [("WAIT_RENAMEAT2_SKIP", skip)];
+            let (status, said) = run_held(
+                exe,
+                &moved.library,
+                &args,
+                Hold::SetAside("target"),
+                &envs,
+                |_| {
+                    match change {
+                        "gains a file" => fs::write(target.join("x"), "X").expect("save"),
+                        "file becomes a folder" => {
+                            fs::remove_file(&target).expect("remove the old file");
+                            fs::create_dir(&target).expect("new folder");
+                            fs::write(target.join("x"), "X").expect("save");
+                        }
+                        _ => {
+                            fs::remove_dir(&target).expect("remove the old folder");
+                            symlink(&empty, &target).expect("new link");
+                        }
+                    }
+                    changed = identity(&target);
+                },
+            );
+            assert!(status.success(), "{what}");
+            assert_eq!(said, [said_it], "{what}");
+            assert_eq!(identity(&target), changed, "{what}");
+            assert_eq!(identity(&source), old_source, "{what}");
+            assert!(names(&source).is_empty(), "{what}");
+            if change != "folder becomes a link" {
+                assert_eq!(names(&target), ["x"], "{what}");
+            }
+            assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+            moved.clear();
+        }
+    }
+}
+
+/// An old file that cannot be looked at once it is aside still goes after the source, so a source
+/// that is then refused finds the file there to put back.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library fails Linux's `statx`"
+)]
+fn a_failed_look_at_an_old_file_still_removes_the_source_first() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        fs::create_dir(&source).expect("an empty source folder");
+        fs::write(&target, "OLD-TARGET").expect("old target");
+        let args = across(&source, &target, true);
+        // The first look at a temporary name is at the source, and the second at the old target.
+        let envs = [("FAIL_STATX_ASIDE", "2")];
+        let (status, said) = run_held(
+            exe,
+            &moved.library,
+            &args,
+            Hold::SetAside("source"),
+            &envs,
+            |_| {
+                fs::write(source.join("saved"), "SAVED").expect("save into the source");
+            },
+        );
+        assert!(status.success(), "{label}");
+        assert_eq!(said, ["threw null"], "{label}");
+        assert_eq!(
+            fs::read_to_string(&target).expect("old contents"),
+            "OLD-TARGET",
+            "{label}"
+        );
+        assert_eq!(names(moved.dir.0.path()), ["target"], "{label}");
+        assert_eq!(names(&source), ["saved"], "{label}");
+        moved.clear();
+    }
+}
+
+/// A source that goes away just after a refused move put it back does not make the move say that
+/// it kept a copy, which it had already removed.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_source_that_vanishes_once_it_is_back_leaves_no_claim_of_a_kept_copy() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        fs::create_dir(&source).expect("an empty source folder");
+        fs::write(&target, "OLD-TARGET").expect("old target");
+        let args = across(&source, &target, true);
+        let envs = [("AWAY_AFTER_RESTORE", "source")];
+        let (status, said) = run_held(
+            exe,
+            &moved.library,
+            &args,
+            Hold::SetAside("source"),
+            &envs,
+            |_| {
+                fs::write(source.join("saved"), "SAVED").expect("save into the source");
+            },
+        );
+        assert!(status.success(), "{label}");
+        assert_eq!(said, ["threw null"], "{label}");
+        assert_eq!(names(moved.dir.0.path()), ["target"], "{label}");
+        assert_eq!(names(moved.other.0.path()), ["source-away"], "{label}");
+        moved.clear();
+    }
+}
+
+/// Only removing an old folder that cannot be listed shows that it holds a file, so it is removed
+/// before the source, and both stay. That order also holds when a listing fails for another reason.
+/// An empty one is gone if the source gains a file at that moment, and the new folder is at the
+/// target.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a second file system is `/dev/shm`"
+)]
+fn an_old_folder_that_cannot_be_listed_is_removed_before_the_source() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let target_name = target.to_str().expect("UTF-8 target path");
+    let args = across(&source, &target, true);
+    for (label, exe) in &moved.program.executables {
+        for failing in [false, true] {
+            if failing && !on_linux("needs a macOS port: a preloaded library fails Linux's calls") {
+                continue;
+            }
+            let what = format!("{label}, listing fails {failing}");
+            fs::create_dir(&source).expect("an empty source folder");
+            unreadable_folder_with_a_file(&target);
+            if failing {
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).expect("mode");
+            }
+            let (old_target, old_source) = (identity(&target), identity(&source));
+            // The old folder is listed where it was set aside, under a name the test cannot know.
+            let envs: &[(&str, &str)] = if failing {
+                &[("FAIL_LISTING", target_name), ("FAIL_ASIDE_LISTING", "1")]
+            } else {
+                &[]
+            };
+            let mut program = Supervised::start_ready_with(
+                exe,
+                &args,
+                PROGRAM_DEADLINE,
+                envs,
+                failing.then_some(moved.library.as_path()),
+            );
+            assert_eq!(program.rest(), ["threw null"], "{what}");
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}");
+            assert_eq!(identity(&target), old_target, "{what}");
+            assert_eq!(identity(&source), old_source, "{what}");
+            assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+            assert_eq!(names(moved.other.0.path()), ["source"], "{what}");
+            assert_unreadable_folder_is_whole(&target, &what);
+            moved.clear();
+        }
+
+        if !on_linux("needs a macOS port: a preloaded library holds Linux's `renameat2`") {
+            continue;
+        }
+        let what = format!("{label}, empty");
+        fs::create_dir(&source).expect("an empty source folder");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).expect("mode");
+        fs::create_dir(&target).expect("old target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o300)).expect("lock");
+        let old_source = identity(&source);
+        // The first rename of the old folder sets it aside to see that the source is reachable.
+        let (status, said) = run_held(
+            exe,
+            &moved.library,
+            &args,
+            Hold::SetAside("source"),
+            &[],
+            |_| {
+                fs::write(source.join("saved"), "SAVED").expect("save into the source");
+            },
+        );
+        assert!(status.success(), "{what}");
+        assert_eq!(said, ["threw null"], "{what}");
+        assert_eq!(identity(&source), old_source, "{what}");
+        assert_eq!(names(&source), ["saved"], "{what}");
+        assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+        let new = fs::symlink_metadata(&target).expect("the new folder");
+        assert_eq!(new.mode() & 0o7777, 0o750, "{what}");
+        assert!(names(&target).is_empty(), "{what}");
+        moved.clear();
+    }
+}
+
+/// The start of 2000, long before any copy is made.
+fn year_2000() -> SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_secs(946_684_800)
+}
+
+fn set_modified(path: &Path, time: SystemTime) {
+    fs::File::open(path)
+        .expect("open")
+        .set_modified(time)
+        .expect("set the time");
+}
+
+/// A copy inside one folder, which on APFS is a clone, has the source's creation time once it has
+/// the attributes. A refused one is still taken back. It needs one volume only.
+#[test]
+fn a_refused_clone_is_taken_back() {
+    let program = Program::compile("FilesMoveRaces");
+    let tools = ScratchDir(TempDir::new().expect("scratch dir"));
+    let linux =
+        on_linux("Linux only: a preloaded library reports creation times as APFS does itself");
+    let library = linux.then(|| fail_calls_library(tools.0.path()));
+    let envs: &[(&str, &str)] = if linux {
+        &[("BIRTH_FOLLOWS_MODIFIED", "1")]
+    } else {
+        &[]
+    };
+    for (label, exe) in &program.executables {
+        for time in [std::time::UNIX_EPOCH, year_2000()] {
+            let what = format!("{label}, {time:?}");
+            let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+            let (source, target) = (dir.0.path().join("source"), dir.0.path().join("target"));
+            fs::write(&source, "SOURCE").expect("source");
+            set_modified(&source, time);
+            unreadable_folder_with_a_file(&target);
+            let old_target = identity(&target);
+            let args = [
+                "copy".as_ref(),
+                source.as_os_str(),
+                target.as_os_str(),
+                "REPLACE_EXISTING".as_ref(),
+                "COPY_ATTRIBUTES".as_ref(),
+            ];
+            let mut program = Supervised::start_ready_with(
+                exe,
+                &args,
+                PROGRAM_DEADLINE,
+                envs,
+                library.as_deref(),
+            );
+            let said = program.rest();
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}: {said:?}");
+            assert_eq!(said, ["threw null"], "{what}");
+            assert_eq!(names(dir.0.path()), ["source", "target"], "{what}");
+            assert_eq!(identity(&target), old_target, "{what}");
+            assert_unreadable_folder_is_whole(&target, &what);
+        }
+    }
+}
+
+/// A new folder that another takes the place of before it gets the source's attributes leaves that
+/// one as it was, under either kind of name, and the source stays.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `statx` and `/proc`"
+)]
+fn a_folder_that_takes_a_new_folders_place_gets_no_attributes() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        for old in [false, true] {
+            let what = format!("{label}, old target {old}");
+            fs::create_dir(&source).expect("source folder");
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).expect("mode");
+            if old {
+                fs::write(&target, "OLD-TARGET").expect("old target");
+            }
+            let (old_target, old_source) = (identity(&target), identity(&source));
+            let args = across(&source, &target, old);
+            let mut program = Supervised::start_ready_with(
+                exe,
+                &args,
+                PROGRAM_DEADLINE,
+                &[("SWAP_AFTER_FCHMOD", "1")],
+                Some(&moved.library),
+            );
+            let said = program.rest();
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}: {said:?}");
+            assert!(
+                said[0].starts_with("threw the new folder"),
+                "{what}: {said:?}"
+            );
+            assert_eq!(identity(&source), old_source, "{what}");
+            let there: Vec<String> = names(moved.dir.0.path())
+                .into_iter()
+                .filter(|name| !name.ends_with("-away") && !(old && name == "target"))
+                .collect();
+            let [theirs] = there.as_slice() else {
+                panic!("{what}: {there:?}")
+            };
+            let theirs = moved.dir.0.path().join(theirs);
+            let mode = fs::symlink_metadata(&theirs).expect("theirs").mode();
+            assert_eq!(mode & 0o7777, 0o750, "{what}");
+            if old {
+                assert_eq!(identity(&target), old_target, "{what}");
+                let named = format!("suppressed-file {}", theirs.display());
+                assert!(said.contains(&named), "{what}: {said:?}");
+            } else {
+                assert_eq!(theirs, target, "{what}");
+            }
+            moved.clear();
+        }
+    }
+}
+
+/// A file saved over a move's source between two looks at it, with the source's inode number, is
+/// not taken for the source: a failed undo says that it is not the file.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `statx`"
+)]
+fn a_file_saved_over_a_source_with_its_number_is_not_taken_for_it() {
+    let program = Program::compile("FilesMoveRaces");
+    let tools = ScratchDir(TempDir::new().expect("scratch dir"));
+    let library = fail_calls_library(tools.0.path());
+    for (label, exe) in &program.executables {
+        let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+        let [source, target, new] = ["source", "target", "new"].map(|name| dir.0.path().join(name));
+        fs::write(&source, "SOURCE").expect("source");
+        unreadable_folder_with_a_file(&target);
+        // The two are told apart by the second they were created in.
+        std::thread::sleep(Duration::from_millis(1100));
+        fs::write(&new, "SAVED").expect("the other file");
+        let (old_target, theirs) = (identity(&target), identity(&new));
+        let envs = [
+            ("SAVE_OVER_SOURCE", source.to_str().expect("UTF-8 path")),
+            ("SAVE_OVER_WITH", new.to_str().expect("UTF-8 path")),
+        ];
+        let args = across(&source, &target, true);
+        let mut program =
+            Supervised::start_ready_with(exe, &args, PROGRAM_DEADLINE, &envs, Some(&library));
+        let said = program.rest();
+        let (status, overdue) = program.finish();
+        assert!(status.success() && !overdue, "{label}: {said:?}");
+        let named = format!("suppressed-file {}", source.display());
+        assert!(said.contains(&named), "{label}: {said:?}");
+        assert_eq!(identity(&source), theirs, "{label}");
+        assert_eq!(identity(&target), old_target, "{label}");
+        assert_unreadable_folder_is_whole(&target, label);
+    }
+}
+
+/// A move to another file system, or a copy, that is refused once its copy has the source's times
+/// still knows the copy, also where setting an earlier time moves the creation time back. macOS
+/// does that itself, and on Linux a preloaded library reports it.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a second file system is `/dev/shm`"
+)]
+fn a_refused_copy_with_an_earlier_time_is_taken_back() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let linux =
+        on_linux("Linux only: a preloaded library reports creation times as APFS does itself");
+    let plants: &[&[(&str, &str)]] = if linux {
+        &[
+            &[],
+            &[("BIRTH_FOLLOWS_MODIFIED", "1")],
+            &[("NUMBER_CHANGES_WITH_CONTENT", "1")],
+        ]
+    } else {
+        &[&[]]
+    };
+    // A creation time moved back to 0 is still a creation time.
+    let times = [std::time::UNIX_EPOCH, year_2000()];
+    for (label, exe) in &moved.program.executables {
+        for (&envs, time) in plants.iter().flat_map(|p| times.map(|time| (p, time))) {
+            for (kind, old) in [
+                ("file", Some("file")),
+                ("folder", Some("file")),
+                ("file", None),
+                ("folder", None),
+                ("folder", Some("unreadable")),
+                ("copied file", Some("unreadable")),
+                ("copied folder", Some("unreadable")),
+            ] {
+                let what = format!("{label}, {envs:?}, {time:?}, {kind}, old {old:?}");
+                make_source(&source, kind.trim_start_matches("copied "));
+                set_modified(&source, time);
+                match old {
+                    None => {}
+                    Some("file") => fs::write(&target, "OLD-TARGET").expect("old target"),
+                    Some(_) => unreadable_folder_with_a_file(&target),
+                }
+                let (old_target, old_source) = (identity(&target), identity(&source));
+                // A full old folder refuses by itself, and otherwise the source cannot be removed.
+                let locked = old != Some("unreadable");
+                let mode = if locked { 0o500 } else { 0o700 };
+                fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(mode))
+                    .expect("mode");
+                let args = if kind.starts_with("copied ") {
+                    vec![
+                        "copy".as_ref(),
+                        source.as_os_str(),
+                        target.as_os_str(),
+                        "REPLACE_EXISTING".as_ref(),
+                        "COPY_ATTRIBUTES".as_ref(),
+                    ]
+                } else {
+                    across(&source, &target, old.is_some())
+                };
+                let mut program = Supervised::start_ready_with(
+                    exe,
+                    &args,
+                    PROGRAM_DEADLINE,
+                    envs,
+                    linux.then_some(moved.library.as_path()),
+                );
+                let said = program.rest();
+                let (status, overdue) = program.finish();
+                fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+                    .expect("unlock");
+                assert!(status.success() && !overdue, "{what}: {said:?}");
+                assert_eq!(said.len(), 1, "{what}: {said:?}");
+                assert!(said[0].starts_with("threw "), "{what}: {said:?}");
+                assert_eq!(identity(&source), old_source, "{what}");
+                assert_eq!(identity(&target), old_target, "{what}");
+                let left: &[&str] = if old.is_some() { &["target"] } else { &[] };
+                assert_eq!(names(moved.dir.0.path()), left, "{what}");
+                if old == Some("unreadable") {
+                    assert_unreadable_folder_is_whole(&target, &what);
+                }
+                moved.clear();
+            }
+        }
+    }
+}
+
+/// Another program's file that got the inode number of a new target stays, although its earlier
+/// time within the same second passes for the copy's: its creation time does not. Where that time
+/// has moved back before the copy's, it may be the copy, and the exception names it.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_file_with_the_number_of_a_removed_copy_stays() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let args = across(&source, &target, false);
+    let numbers = moved.tools.0.path().join("numbers");
+    let numbers_name = numbers.to_str().expect("UTF-8 path");
+    for (label, exe) in &moved.program.executables {
+        for planted in [false, true] {
+            for kind in ["file", "folder"] {
+                let what = format!("{label}, planted {planted}, {kind}");
+                make_source(&source, kind);
+                set_modified(&source, year_2000() + Duration::from_millis(500));
+                fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o500))
+                    .expect("lock");
+                let mut envs = vec![("NUMBER_TAKEN", numbers_name)];
+                if planted {
+                    envs.push(("BIRTH_FOLLOWS_MODIFIED", "1"));
+                }
+                let mut there = None;
+                let hold = Hold::SetAside("target");
+                let (status, said) = run_held(exe, &moved.library, &args, hold, &envs, |_| {
+                    let copy = fs::symlink_metadata(&target).expect("the copy").ino();
+                    // Creation times come from a clock that moves every few milliseconds.
+                    std::thread::sleep(Duration::from_millis(20));
+                    let new = target.with_file_name("another");
+                    make_source(&new, kind);
+                    set_modified(&new, year_2000());
+                    fs::rename(&new, &target).expect("save over the copy");
+                    there = identity(&target);
+                    let own = there.expect("the saved file").0;
+                    fs::write(&numbers, format!("{own} {copy}")).expect("the numbers");
+                });
+                fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+                    .expect("unlock");
+                assert!(status.success(), "{what}");
+                let named = format!("suppressed-file {}", target.display());
+                assert_eq!(said.contains(&named), planted, "{what}: {said:?}");
+                assert_eq!(identity(&target), there, "{what}");
+                assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+                fs::remove_file(&numbers).expect("forget the numbers");
+                moved.clear();
+            }
+        }
+    }
+}
+
+/// A folder source is gone by the time the old target is deleted. When that fails, the new folder
+/// is complete at the target, and the exception names where the old target is.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library fails Linux's `unlinkat`"
+)]
+fn a_folder_move_that_cannot_delete_the_old_target_names_where_it_is() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        fs::create_dir(&source).expect("an empty source folder");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).expect("mode");
+        fs::write(&target, "OLD-TARGET").expect("old target");
+        let args = across(&source, &target, true);
+        let mut program = Supervised::start_ready_with(
+            exe,
+            &args,
+            PROGRAM_DEADLINE,
+            &[("FAIL_UNLINK_ASIDE", "1")],
+            Some(&moved.library),
+        );
+        let said = program.rest();
+        let (status, overdue) = program.finish();
+        assert!(status.success() && !overdue, "{label}");
+        let [threw, at, file, other_file] = said.as_slice() else {
+            panic!("{label}: printed {said:?}")
+        };
+        assert_eq!(threw, "threw Input/output error", "{label}");
+        let aside = PathBuf::from(at.strip_prefix("at ").expect("the path"));
+        assert_eq!(
+            file.strip_prefix("suppressed-file "),
+            aside.to_str(),
+            "{label}"
+        );
+        assert_eq!(
+            other_file.strip_prefix("suppressed-other "),
+            target.to_str(),
+            "{label}"
+        );
+        assert_eq!(aside.parent(), Some(moved.dir.0.path()), "{label}");
+        assert_eq!(
+            fs::read_to_string(&aside).expect("the old target"),
+            "OLD-TARGET",
+            "{label}"
+        );
+        let new = fs::symlink_metadata(&target).expect("the new folder");
+        assert!(new.is_dir(), "{label}");
+        assert_eq!(new.mode() & 0o7777, 0o750, "{label}");
+        assert!(names(&target).is_empty(), "{label}");
+        assert!(names(moved.other.0.path()).is_empty(), "{label}");
+        moved.clear();
+    }
+}
+
+/// Saves over whatever is at `target`, as another program does: makes the file, folder or link
+/// beside it and renames that over it. Returns what is then there.
+fn save_over(target: &Path, saved: Saved) -> Option<(u64, u32)> {
+    let new = target.with_file_name("another");
+    match saved {
+        Saved::File => fs::write(&new, "SAVED").expect("new file"),
+        Saved::Folder => fs::create_dir(&new).expect("new folder"),
+        Saved::Link => symlink("another-text", &new).expect("new link"),
+    }
+    fs::rename(&new, target).expect("save over the target");
+    identity(target)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Saved {
+    File,
+    Folder,
+    Link,
+}
+
+/// A source of one of the kinds a move or copy makes anew.
+fn make_source(source: &Path, kind: &str) {
+    match kind {
+        "file" => fs::write(source, "SOURCE").expect("source file"),
+        "link" => symlink("source-text", source).expect("source link"),
+        _ => fs::create_dir(source).expect("source folder"),
+    }
+}
+
+/// What can be saved over a copy of a `kind` source by one rename, the same kind among them.
+fn saves_over(kind: &str) -> &'static [Saved] {
+    match kind {
+        "file" => &[Saved::File],
+        "link" => &[Saved::File, Saved::Link],
+        _ => &[Saved::Folder],
+    }
+}
+
+/// The one temporary name in `folder`.
+fn temporary_in(folder: &Path, what: &str) -> PathBuf {
+    let found: Vec<String> = names(folder)
+        .into_iter()
+        .filter(|name| name.starts_with(".brolga-tmp-"))
+        .collect();
+    let [name] = found.as_slice() else {
+        panic!("{what}: temporary names {found:?}")
+    };
+    folder.join(name)
+}
+
+/// A move over an existing target that fails after its copy is there leaves what another program
+/// saved over the copy at the target, and says where the old target is. Without such a save the
+/// old target is back.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_save_over_the_target_of_a_failing_move_stays_there() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let args = across(&source, &target, true);
+    for (label, exe) in &moved.program.executables {
+        for kind in ["file", "link", "folder"] {
+            // What fails the move, and the old target.
+            for (cause, old) in [("locked source", "file"), ("full old folder", "unreadable")] {
+                let saves = saves_over(kind).iter().copied().map(Some);
+                for saved in saves.chain([None]) {
+                    let what = format!("{label}, {kind}, {cause}, saved {saved:?}");
+                    make_source(&source, kind);
+                    if old == "file" {
+                        fs::write(&target, "OLD-TARGET").expect("old target");
+                    } else {
+                        unreadable_folder_with_a_file(&target);
+                    }
+                    let (old_target, old_source) = (identity(&target), identity(&source));
+                    let locked = cause == "locked source";
+                    if locked {
+                        fs::set_permissions(
+                            moved.other.0.path(),
+                            fs::Permissions::from_mode(0o500),
+                        )
+                        .expect("lock");
+                    }
+                    let mut there = None;
+                    let hold = Hold::SetAside("source");
+                    let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                        there = saved.and_then(|saved| save_over(&target, saved));
+                    });
+                    fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+                        .expect("unlock");
+                    assert!(status.success(), "{what}");
+                    assert!(said[0].starts_with("threw "), "{what}: {said:?}");
+                    assert_eq!(identity(&source), old_source, "{what}");
+                    assert_eq!(names(moved.other.0.path()), ["source"], "{what}");
+                    let old_at = if saved.is_some() {
+                        assert_eq!(identity(&target), there, "{what}");
+                        assert_eq!(names(moved.dir.0.path()).len(), 2, "{what}");
+                        let aside = temporary_in(moved.dir.0.path(), &what);
+                        let named = format!("suppressed-file {}", aside.display());
+                        assert!(said.contains(&named), "{what}: {said:?}");
+                        aside
+                    } else {
+                        assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+                        assert_eq!(said.len(), 1, "{what}: {said:?}");
+                        target.clone()
+                    };
+                    assert_eq!(identity(&old_at), old_target, "{what}");
+                    if old == "unreadable" {
+                        assert_unreadable_folder_is_whole(&old_at, &what);
+                    }
+                    moved.clear();
+                }
+            }
+        }
+    }
+}
+
+/// A move to a new target that fails removes the copy it made there, and not what another program
+/// has saved over it since. A file saved into a copied folder keeps the folder, which the
+/// exception names.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_save_over_a_new_target_of_a_failing_move_stays() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let args = across(&source, &target, false);
+    for (label, exe) in &moved.program.executables {
+        // The source cannot be removed, or its time cannot be set on the copy.
+        for (cause, kind) in [
+            ("locked source", "file"),
+            ("locked source", "link"),
+            ("locked source", "folder"),
+            ("old time", "file"),
+            ("old time", "folder"),
+        ] {
+            let saves = saves_over(kind).iter().copied().map(Some);
+            for saved in saves.chain([None]) {
+                let what = format!("{label}, {kind}, {cause}, saved {saved:?}");
+                make_source(&source, kind);
+                let locked = cause == "locked source";
+                let held = if locked {
+                    fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o500))
+                        .expect("lock");
+                    "source"
+                } else {
+                    let before_1970 = std::time::UNIX_EPOCH - Duration::from_millis(1500);
+                    fs::File::open(&source)
+                        .expect("open the source")
+                        .set_modified(before_1970)
+                        .expect("set the source's time");
+                    "target"
+                };
+                let old_source = identity(&source);
+                let mut there = None;
+                let hold = Hold::SetAside(held);
+                let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                    there = saved.and_then(|saved| save_over(&target, saved));
+                });
+                fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+                    .expect("unlock");
+                assert!(status.success(), "{what}");
+                assert_eq!(said.len(), 1, "{what}: {said:?}");
+                assert!(said[0].starts_with("threw "), "{what}: {said:?}");
+                assert_eq!(identity(&source), old_source, "{what}");
+                if saved.is_some() {
+                    assert_eq!(identity(&target), there, "{what}");
+                    assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+                } else {
+                    assert!(names(moved.dir.0.path()).is_empty(), "{what}");
+                }
+                moved.clear();
+            }
+        }
+
+        let what = format!("{label}, a file saved into the new folder");
+        fs::create_dir(&source).expect("source folder");
+        fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o500)).expect("lock");
+        let hold = Hold::SetAside("source");
+        let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+            fs::write(target.join("new"), "NEW").expect("save into the new folder");
+        });
+        fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+            .expect("unlock");
+        assert!(status.success(), "{what}");
+        let named = format!("suppressed-file {}", target.display());
+        assert!(said.contains(&named), "{what}: {said:?}");
+        assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+        assert_eq!(names(&target), ["new"], "{what}");
+        moved.clear();
+    }
+}
+
+/// A new target whose temporary name would pass the system's path limit is still removed when the
+/// move fails, as the JVM removes it.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: the fixture's lengths are Linux's `PATH_MAX`"
+)]
+fn a_failing_move_removes_its_new_target_near_the_path_limit() {
+    let moved = FolderMove::new();
+    let source = moved.source();
+    let mut long = moved.dir.0.path().to_path_buf();
+    while long.as_os_str().len() + 201 < 4080 {
+        long.push("d".repeat(200));
+    }
+    long.push("e".repeat(4088 - long.as_os_str().len() - 1));
+    let target = long.join("t");
+    let args = across(&source, &target, false);
+    for (label, exe) in &moved.program.executables {
+        for kind in ["file", "folder"] {
+            let what = format!("{label}, {kind}");
+            fs::create_dir_all(&long).expect("deep folders");
+            make_source(&source, kind);
+            fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o500))
+                .expect("lock");
+            let hold = Hold::SetAside("source");
+            let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {});
+            fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+                .expect("unlock");
+            assert!(status.success(), "{what}");
+            assert_eq!(said.len(), 1, "{what}: {said:?}");
+            assert!(said[0].starts_with("threw "), "{what}: {said:?}");
+            assert!(names(&long).is_empty(), "{what}: {:?}", names(&long));
+            moved.clear();
+        }
+    }
+}
+
+/// A file that another program has written to since the move made it is not removed. The
+/// exception names it.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_new_target_written_to_during_a_failing_move_stays() {
+    use std::io::Write;
+
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let args = across(&source, &target, false);
+    for (label, exe) in &moved.program.executables {
+        fs::write(&source, "SOURCE").expect("source file");
+        fs::File::open(&source)
+            .expect("open the source")
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(946_684_800))
+            .expect("set the source's time");
+        fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o500)).expect("lock");
+        let hold = Hold::SetAside("source");
+        let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+            let mut new = fs::File::options()
+                .append(true)
+                .open(&target)
+                .expect("open the new target");
+            new.write_all(b"MORE").expect("write to it");
+        });
+        fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+            .expect("unlock");
+        assert!(status.success(), "{label}");
+        let named = format!("suppressed-file {}", target.display());
+        assert!(said.contains(&named), "{label}: {said:?}");
+        assert_eq!(names(moved.dir.0.path()), ["target"], "{label}");
+        assert_eq!(
+            fs::read_to_string(&target).expect("the new target"),
+            "SOURCEMORE",
+            "{label}"
+        );
+        moved.clear();
+    }
+}
+
+/// A copy that replaces an old folder takes its name before the folder turns out to hold a file.
+/// What another program saves over the copy by then stays at the target, and the exception names
+/// where the old folder is. Without such a save the folder is back and the copy is gone. A second
+/// save can get the copy's inode number, as it does on ext4; its creation time still tells it from
+/// the copy. An empty folder saved that way is kept as a file is.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `unlinkat`"
+)]
+fn a_save_over_a_copy_that_replaces_stays_there() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let (from, to) = (source.as_os_str(), target.as_os_str());
+    for (label, exe) in &moved.program.executables {
+        for (kind, options) in [
+            ("file", vec!["REPLACE_EXISTING"]),
+            ("file", vec!["REPLACE_EXISTING", "COPY_ATTRIBUTES"]),
+            ("link", vec!["REPLACE_EXISTING", "NOFOLLOW_LINKS"]),
+            ("folder", vec!["REPLACE_EXISTING"]),
+            ("folder", vec!["REPLACE_EXISTING", "COPY_ATTRIBUTES"]),
+            ("file", vec![]),
+        ] {
+            // No options stands for the copy from a stream.
+            let mut args: Vec<&std::ffi::OsStr> = match options.is_empty() {
+                true => vec!["stream".as_ref(), from, to],
+                false => vec!["copy".as_ref(), from, to],
+            };
+            args.extend(options.iter().map(std::ffi::OsStr::new));
+            // A second save can be given the inode number that the first one freed.
+            let saves = saves_over(kind)
+                .iter()
+                .flat_map(|&saved| [Some((saved, 1)), Some((saved, 2))]);
+            for saved in saves.chain([None]) {
+                let what = format!("{label}, {kind} {options:?}, saved {saved:?}");
+                make_source(&source, kind);
+                unreadable_folder_with_a_file(&target);
+                let old_target = identity(&target);
+                let mut there = None;
+                let (status, said) =
+                    run_held(exe, &moved.library, &args, Hold::Removal, &[], |_| {
+                        // Creation times come from a clock that moves every few milliseconds.
+                        std::thread::sleep(Duration::from_millis(20));
+                        for _ in 0..saved.map_or(0, |(_, times)| times) {
+                            there = saved.and_then(|(saved, _)| save_over(&target, saved));
+                        }
+                    });
+                assert!(status.success(), "{what}");
+                assert_eq!(said[0], "threw null", "{what}");
+                let old_at = if saved.is_some() {
+                    assert_eq!(identity(&target), there, "{what}");
+                    assert_eq!(names(moved.dir.0.path()).len(), 2, "{what}");
+                    let aside = temporary_in(moved.dir.0.path(), &what);
+                    let named = format!("suppressed-file {}", aside.display());
+                    assert!(said.contains(&named), "{what}: {said:?}");
+                    aside
+                } else {
+                    assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+                    assert_eq!(said.len(), 1, "{what}: {said:?}");
+                    target.clone()
+                };
+                assert_eq!(identity(&old_at), old_target, "{what}");
+                assert_unreadable_folder_is_whole(&old_at, &what);
+                moved.clear();
+            }
+        }
+    }
+}
+
+/// A stream that closes what it writes to, fails with part written or keeps it, over an old folder
+/// that turns out to hold a file, leaves the folder and nothing of the copy.
+#[test]
+fn a_stream_that_is_refused_by_an_old_folder_leaves_no_copy() {
+    let program = Program::compile("FilesMoveRaces");
+    for (label, exe) in &program.executables {
+        for (kind, expected) in [
+            // The stream's own file is still open and reads the source's first byte.
+            ("closes", vec!["threw null", "its file reads 83"]),
+            ("fails", vec!["threw cut short"]),
+            ("keeps", vec!["threw null", "a late write was refused"]),
+        ] {
+            let what = format!("{label}, a stream that {kind}");
+            let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+            let (source, target) = (dir.0.path().join("source"), dir.0.path().join("target"));
+            fs::write(&source, "SOURCE").expect("source");
+            unreadable_folder_with_a_file(&target);
+            let old_target = identity(&target);
+            let args = [
+                "stream".as_ref(),
+                source.as_os_str(),
+                target.as_os_str(),
+                kind.as_ref(),
+            ];
+            let mut program = Supervised::start_ready(exe, &args, PROGRAM_DEADLINE);
+            let said = program.rest();
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}: {said:?}");
+            assert_eq!(said, expected, "{what}");
+            assert_eq!(names(dir.0.path()), ["source", "target"], "{what}");
+            assert_eq!(identity(&target), old_target, "{what}");
+            assert_unreadable_folder_is_whole(&target, &what);
+        }
+    }
+}
+
+/// A copy from a stream has its temporary name for as long as the stream takes. What another program
+/// saves there meanwhile is not taken for the copy: when the old folder then turns out to hold a
+/// file, the saved file stays at the target.
+#[test]
+fn a_save_over_a_copy_while_the_stream_is_read_stays() {
+    let program = Program::compile("FilesMoveRaces");
+    let tools = ScratchDir(TempDir::new().expect("scratch dir"));
+    let linux =
+        on_linux("Linux only: a preloaded library reports creation times as APFS does itself");
+    let library = linux.then(|| fail_calls_library(tools.0.path()));
+    let envs: &[(&str, &str)] = if linux {
+        &[("BIRTH_FOLLOWS_MODIFIED", "1")]
+    } else {
+        &[]
+    };
+    for (label, exe) in &program.executables {
+        // A copy of the pipe itself with its attributes is given its times before it is refused.
+        for (preserve, save) in [(false, true), (false, false), (true, true), (true, false)] {
+            let what = format!("{label}, preserve {preserve}, saved {save}");
+            let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+            let (source, target) = (dir.0.path().join("source"), dir.0.path().join("target"));
+            let name = c_path(&source);
+            // SAFETY: `name` is a NUL-terminated path.
+            let rc = unsafe { libc::mkfifo(name.as_ptr(), 0o666) };
+            assert_eq!(rc, 0, "mkfifo: {}", std::io::Error::last_os_error());
+            // SAFETY: `name` is a NUL-terminated path, and both times are omitted or given.
+            let rc = unsafe {
+                let omit = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT,
+                };
+                let old = libc::timespec {
+                    tv_sec: 946_684_800,
+                    tv_nsec: 0,
+                };
+                libc::utimensat(libc::AT_FDCWD, name.as_ptr(), [omit, old].as_ptr(), 0)
+            };
+            assert_eq!(rc, 0, "utimensat: {}", std::io::Error::last_os_error());
+            unreadable_folder_with_a_file(&target);
+            let old_target = identity(&target);
+            let mut args = vec![
+                if preserve { "copy" } else { "stream" }.as_ref(),
+                source.as_os_str(),
+                target.as_os_str(),
+            ];
+            if preserve {
+                args.extend(["REPLACE_EXISTING", "COPY_ATTRIBUTES"].map(std::ffi::OsStr::new));
+            }
+            let mut program = Supervised::start_ready_with(
+                exe,
+                &args,
+                PROGRAM_DEADLINE,
+                envs,
+                library.as_deref(),
+            );
+            // Both ends stay open, so the stream does not end before the save.
+            let mut feed = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&source)
+                .expect("open the pipe");
+            std::io::Write::write_all(&mut feed, b"PART").expect("feed the stream");
+            let started = std::time::Instant::now();
+            let copy = loop {
+                let written = names(dir.0.path())
+                    .into_iter()
+                    .find(|n| n.starts_with(".brolga-tmp-"))
+                    .map(|n| dir.0.path().join(n));
+                // A copy first sets the old folder aside and puts it back, under such a name too.
+                if let Some(copy) = written
+                    && fs::read(&copy).is_ok_and(|read| read == b"PART")
+                {
+                    break copy;
+                }
+                assert!(started.elapsed() < Duration::from_secs(60), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let there = save.then(|| {
+                // Creation times come from a clock that moves every few milliseconds.
+                std::thread::sleep(Duration::from_millis(20));
+                save_over(&copy, Saved::File)
+            });
+            drop(feed);
+            let said = program.rest();
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}: {said:?}");
+            assert_eq!(
+                said.first().map(String::as_str),
+                Some("threw null"),
+                "{what}"
+            );
+            let old_at = match there {
+                Some(there) => {
+                    assert_eq!(identity(&target), there, "{what}: {said:?}");
+                    assert_eq!(fs::read(&target).expect("theirs"), b"SAVED", "{what}");
+                    let aside = temporary_in(dir.0.path(), &what);
+                    let named = format!("suppressed-file {}", aside.display());
+                    assert!(said.contains(&named), "{what}: {said:?}");
+                    aside
+                }
+                None => {
+                    assert_eq!(names(dir.0.path()), ["source", "target"], "{what}");
+                    assert_eq!(said.len(), 1, "{what}: {said:?}");
+                    target.clone()
+                }
+            };
+            assert_eq!(identity(&old_at), old_target, "{what}");
+            assert_unreadable_folder_is_whole(&old_at, &what);
+        }
+    }
+}
+
+/// A copy to a new target writes it in place and removes it when it fails, unless another program
+/// has saved over it by then. Reading this process's memory from its start fails.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: `/proc/self/mem`, and a preloaded library holds Linux's `renameat2`"
+)]
+fn a_save_over_a_new_target_of_a_failing_copy_stays() {
+    let moved = FolderMove::new();
+    let target = moved.target();
+    for (label, exe) in &moved.program.executables {
+        for preserve in [false, true] {
+            let mut args: Vec<&std::ffi::OsStr> = vec![
+                "copy".as_ref(),
+                "/proc/self/mem".as_ref(),
+                target.as_os_str(),
+            ];
+            if preserve {
+                args.push("COPY_ATTRIBUTES".as_ref());
+            }
+            for saved in [Some(Saved::File), None] {
+                let what = format!("{label}, preserve {preserve}, saved {saved:?}");
+                let mut there = None;
+                let hold = Hold::SetAside("target");
+                let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                    there = saved.and_then(|saved| save_over(&target, saved));
+                });
+                assert!(status.success(), "{what}");
+                assert_eq!(said, ["threw Input/output error"], "{what}");
+                if saved.is_some() {
+                    assert_eq!(identity(&target), there, "{what}");
+                    assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+                } else {
+                    assert!(names(moved.dir.0.path()).is_empty(), "{what}");
+                }
+                moved.clear();
+            }
+        }
+    }
+}
+
+/// What another program writes into a copy in place, which keeps the copy's inode number and
+/// creation time, is not removed. The exception names the file.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2` and `unlinkat`"
+)]
+fn a_write_in_place_over_a_copy_stays() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let (from, to) = (source.as_os_str(), target.as_os_str());
+    let write_in_place = || {
+        // Modification times come from a clock that moves every few milliseconds.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&target, "SAVED").expect("write into the copy");
+    };
+    for (label, exe) in &moved.program.executables {
+        // A copy that replaces an old folder, which turns out to hold a file.
+        for options in [
+            vec!["copy", "REPLACE_EXISTING"],
+            vec!["copy", "REPLACE_EXISTING", "COPY_ATTRIBUTES"],
+            vec!["stream"],
+        ] {
+            let what = format!("{label}, {options:?}");
+            let mut args: Vec<&std::ffi::OsStr> = vec![options[0].as_ref(), from, to];
+            args.extend(options[1..].iter().map(std::ffi::OsStr::new));
+            make_source(&source, "file");
+            unreadable_folder_with_a_file(&target);
+            let old_target = identity(&target);
+            let (status, said) = run_held(exe, &moved.library, &args, Hold::Removal, &[], |_| {
+                write_in_place();
+            });
+            assert!(status.success(), "{what}");
+            assert_eq!(said[0], "threw null", "{what}");
+            let aside = temporary_in(moved.dir.0.path(), &what);
+            assert_eq!(
+                fs::read_to_string(&aside).expect("theirs"),
+                "SAVED",
+                "{what}"
+            );
+            let named = format!("suppressed-file {}", aside.display());
+            assert!(said.contains(&named), "{what}: {said:?}");
+            assert_eq!(identity(&target), old_target, "{what}");
+            assert_unreadable_folder_is_whole(&target, &what);
+            moved.clear();
+        }
+
+        // A new target of a copy or move that fails: reading this process's memory from its
+        // start fails, and a time before 1970 with a fraction cannot be set.
+        for (mode, option, old_time) in [
+            ("copy", None, false),
+            ("copy", Some("COPY_ATTRIBUTES"), true),
+            ("across", None, true),
+        ] {
+            let what = format!("{label}, a new target, {mode} {option:?}, old time {old_time}");
+            let read_from = if old_time {
+                make_source(&source, "file");
+                let before_1970 = std::time::UNIX_EPOCH - Duration::from_millis(1500);
+                fs::File::open(&source)
+                    .expect("open the source")
+                    .set_modified(before_1970)
+                    .expect("set the source's time");
+                from
+            } else {
+                "/proc/self/mem".as_ref()
+            };
+            let mut args: Vec<&std::ffi::OsStr> = vec![mode.as_ref(), read_from, to];
+            args.extend(option.map(std::ffi::OsStr::new));
+            let hold = Hold::SetAside("target");
+            let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                write_in_place();
+            });
+            assert!(status.success(), "{what}");
+            let named = format!("suppressed-file {}", target.display());
+            assert!(said.contains(&named), "{what}: {said:?}");
+            assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+            assert_eq!(
+                fs::read_to_string(&target).expect("theirs"),
+                "SAVED",
+                "{what}"
+            );
+            moved.clear();
+        }
+    }
+}
+
+/// A file or folder that another program makes in the place of a new target, once that is removed,
+/// stays, also with the same inode number and an earlier time within the second of the source's.
+/// One saved in place with an odd second just before the copy's time stays too, and is named: a
+/// file system with coarse times cuts a time down to an even second only.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_save_with_an_earlier_time_over_a_new_target_stays() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let args = across(&source, &target, false);
+    let whole = std::time::UNIX_EPOCH + Duration::from_secs(946_684_800);
+    for (label, exe) in &moved.program.executables {
+        for (kind, remade) in [
+            ("file", true),
+            ("folder", true),
+            ("file", false),
+            ("folder", false),
+        ] {
+            let what = format!("{label}, {kind}, remade {remade}");
+            make_source(&source, kind);
+            fs::File::open(&source)
+                .expect("open the source")
+                .set_modified(whole + Duration::from_millis(500))
+                .expect("set the source's time");
+            fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o500))
+                .expect("lock");
+            let mut there = None;
+            let hold = Hold::SetAside("source");
+            let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                // Creation times come from a clock that moves every few milliseconds.
+                std::thread::sleep(Duration::from_millis(20));
+                if remade {
+                    if kind == "file" {
+                        fs::remove_file(&target).expect("remove the new target");
+                        fs::write(&target, "SAVED").expect("make it anew");
+                    } else {
+                        fs::remove_dir(&target).expect("remove the new target");
+                        fs::create_dir(&target).expect("make it anew");
+                    }
+                } else if kind == "file" {
+                    fs::write(&target, "SAVED").expect("write in place");
+                }
+                let saved_at = if remade {
+                    whole
+                } else {
+                    whole - Duration::from_secs(1)
+                };
+                fs::File::open(&target)
+                    .expect("open the saved file")
+                    .set_modified(saved_at)
+                    .expect("set an earlier time");
+                there = identity(&target);
+            });
+            fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+                .expect("unlock");
+            assert!(status.success(), "{what}");
+            assert!(said[0].starts_with("threw "), "{what}: {said:?}");
+            let named = [
+                format!("suppressed-file {}", target.display()),
+                "suppressed-other null".to_owned(),
+            ];
+            let named: &[String] = if remade { &[] } else { &named };
+            assert_eq!(&said[1..], named, "{what}");
+            assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+            assert_eq!(identity(&target), there, "{what}");
+            moved.clear();
+        }
+    }
+}
+
+/// When a new file or folder cannot be restricted to its owner, what was made is removed, and what
+/// another program has saved over it by then stays.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library fails `fchmod`"
+)]
+fn a_save_over_a_file_that_cannot_be_restricted_stays() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let (from, to) = (source.as_os_str(), target.as_os_str());
+    for (label, exe) in &moved.program.executables {
+        for kind in ["file", "folder"] {
+            for (mode, option) in [("copy", "COPY_ATTRIBUTES"), ("across", "")] {
+                // A new target that another program saves over, one that it leaves alone, and a
+                // copy under a temporary name beside an old target.
+                for (saved, replace) in [(true, false), (false, false), (false, true)] {
+                    let what = format!("{label}, {kind}, {mode}, saved {saved}, replace {replace}");
+                    make_source(&source, kind);
+                    if replace {
+                        fs::write(&target, "OLD-TARGET").expect("old target");
+                    }
+                    let (old_target, old_source) = (identity(&target), identity(&source));
+                    let mut args: Vec<&std::ffi::OsStr> = vec![mode.as_ref(), from, to];
+                    if !option.is_empty() {
+                        args.push(option.as_ref());
+                    }
+                    if replace {
+                        args.push("REPLACE_EXISTING".as_ref());
+                    }
+                    let mut there = None;
+                    let hold = Hold::Restriction;
+                    let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                        if saved {
+                            let saved = match kind {
+                                "file" => Saved::File,
+                                _ => Saved::Folder,
+                            };
+                            there = save_over(&target, saved);
+                        }
+                    });
+                    assert!(status.success(), "{what}");
+                    assert_eq!(said, ["threw Operation not permitted"], "{what}");
+                    assert_eq!(identity(&source), old_source, "{what}");
+                    if saved {
+                        assert_eq!(identity(&target), there, "{what}");
+                    } else {
+                        assert_eq!(identity(&target), old_target, "{what}");
+                    }
+                    let left: &[&str] = if saved || replace { &["target"] } else { &[] };
+                    assert_eq!(names(moved.dir.0.path()), left, "{what}");
+                    moved.clear();
+                }
+            }
+        }
+    }
+}
+
+/// What was made and cannot be looked at is left at a new target, which the exception names. Under
+/// a temporary name, which no other program uses, it is removed.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library fails Linux's `statx`"
+)]
+fn a_new_file_that_cannot_be_looked_at_is_left_only_at_the_target() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    for (label, exe) in &moved.program.executables {
+        for kind in ["file", "folder"] {
+            for replace in [false, true] {
+                let what = format!("{label}, {kind}, replace {replace}");
+                make_source(&source, kind);
+                if replace {
+                    fs::write(&target, "OLD-TARGET").expect("old target");
+                }
+                let old_target = identity(&target);
+                let args = across(&source, &target, replace);
+                let failing = if replace {
+                    "/.brolga-tmp-"
+                } else {
+                    target.to_str().expect("UTF-8 target path")
+                };
+                let envs = [("FAIL_STATX_OF", failing)];
+                let mut program = Supervised::start_ready_with(
+                    exe,
+                    &args,
+                    PROGRAM_DEADLINE,
+                    &envs,
+                    Some(&moved.library),
+                );
+                let said = program.rest();
+                let (status, overdue) = program.finish();
+                assert!(status.success() && !overdue, "{what}");
+                assert_eq!(said[0], "threw Input/output error", "{what}: {said:?}");
+                if replace {
+                    assert_eq!(said.len(), 1, "{what}: {said:?}");
+                    assert_eq!(identity(&target), old_target, "{what}");
+                    assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+                } else {
+                    let named = format!("suppressed-file {}", target.display());
+                    assert!(said.contains(&named), "{what}: {said:?}");
+                    assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+                }
+                moved.clear();
+            }
+        }
+    }
+}
+
+/// A folder that another program makes in the place of a new, empty target folder stays when the
+/// attributes of that folder cannot be set, also with the same inode number.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_folder_made_anew_over_a_new_target_folder_stays() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.source(), moved.target());
+    let (from, to) = (source.as_os_str(), target.as_os_str());
+    for (label, exe) in &moved.program.executables {
+        for (mode, option) in [("copy", Some("COPY_ATTRIBUTES")), ("across", None)] {
+            let what = format!("{label}, {mode}");
+            make_source(&source, "folder");
+            let before_1970 = std::time::UNIX_EPOCH - Duration::from_millis(1500);
+            fs::File::open(&source)
+                .expect("open the source")
+                .set_modified(before_1970)
+                .expect("set the source's time");
+            let mut args: Vec<&std::ffi::OsStr> = vec![mode.as_ref(), from, to];
+            args.extend(option.map(std::ffi::OsStr::new));
+            let mut there = None;
+            let hold = Hold::SetAside("target");
+            let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                fs::remove_dir(&target).expect("remove the new folder");
+                // Creation times come from a clock that moves every few milliseconds.
+                std::thread::sleep(Duration::from_millis(20));
+                fs::create_dir(&target).expect("another folder");
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o711)).expect("its mode");
+                there = identity(&target);
+            });
+            assert!(status.success(), "{what}");
+            assert_eq!(said.len(), 1, "{what}: {said:?}");
+            assert_eq!(identity(&target), there, "{what}");
+            assert_eq!(names(moved.dir.0.path()), ["target"], "{what}");
+            moved.clear();
+        }
+    }
+}
+
+/// A move inside one file system whose undo brings another program's save back to the source's
+/// name says so.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `unlinkat`"
+)]
+fn a_move_says_when_what_it_brought_back_is_not_the_source() {
+    let moved = FolderMove::new();
+    let (source, target) = (moved.dir.0.path().join("source"), moved.target());
+    let args = across(&source, &target, true);
+    for (label, exe) in &moved.program.executables {
+        for kind in ["file", "link", "folder"] {
+            let saves = saves_over(kind).iter().copied().map(Some);
+            for saved in saves.chain([None]) {
+                let what = format!("{label}, {kind}, saved {saved:?}");
+                make_source(&source, kind);
+                unreadable_folder_with_a_file(&target);
+                let (old_target, old_source) = (identity(&target), identity(&source));
+                let mut there = None;
+                let (status, said) =
+                    run_held(exe, &moved.library, &args, Hold::Removal, &[], |_| {
+                        there = saved.and_then(|saved| save_over(&target, saved));
+                    });
+                assert!(status.success(), "{what}");
+                if saved.is_some() {
+                    let back = format!("suppressed-file {}", source.display());
+                    let from = format!("suppressed-other {}", target.display());
+                    assert_eq!(said, ["threw null".to_owned(), back, from], "{what}");
+                    assert_eq!(identity(&source), there, "{what}");
+                } else {
+                    assert_eq!(said, ["threw null"], "{what}");
+                    assert_eq!(identity(&source), old_source, "{what}");
+                }
+                assert_eq!(identity(&target), old_target, "{what}");
+                assert_unreadable_folder_is_whole(&target, &what);
+                moved.clear();
+            }
+        }
+    }
+}
+
 /// A move to another volume keeps a file's resource fork, also when nobody may write the file, or
 /// fails and leaves the source and the target as they were (decision 0168). The JVM deletes the
 /// source of a fork that does not fit, so there is no comparison with it. The volumes are smaller
@@ -2182,6 +4356,20 @@ fn a_move_to_a_small_volume_keeps_the_resource_fork_or_the_source() {
         fs::create_dir(&folder).expect("a folder on the volume");
         let (source, target) = (sources.path().join("source"), folder.join("target"));
         for (label, exe) in &program.executables {
+            // HFS+ refuses to say whether a folder has a fork, which is not a fork that is lost.
+            fs::create_dir(&target).expect("a folder to move back");
+            let output = Command::new(exe)
+                .args([&target, &source])
+                .test_output(&format!("{label}, a folder from {file_system}"));
+            assert_eq!(
+                output.stdout, b"moved\n",
+                "{label}, {file_system}: {output:?}"
+            );
+            assert!(
+                !target.exists(),
+                "{label}, {file_system}: the folder is still there"
+            );
+            fs::remove_dir(&source).expect("the folder arrived");
             for (fork, mode, replaces) in [
                 (&small, 0o644, false),
                 (&small, 0o444, false),
@@ -2224,6 +4412,635 @@ fn a_move_to_a_small_volume_keeps_the_resource_fork_or_the_source() {
                 }
                 assert!(names(&folder).is_empty(), "{what}: {:?}", names(&folder));
             }
+        }
+    }
+}
+
+/// The names under `folder`, each with what macOS keeps about it, and a file's contents.
+fn mac_details(volume: &platform::Volume, folder: &Path, name: &str, lines: &mut Vec<String>) {
+    // The system adds a companion to a file with attributes on ExFAT. A companion has none itself.
+    if name.contains("/._") {
+        return;
+    }
+    let meta = fs::symlink_metadata(folder).expect("an entry");
+    let details = volume.details(folder, |seconds| seconds > SET_BY_A_CASE);
+    lines.push(format!("{name} {details}"));
+    if meta.is_file() && meta.mode() & 0o400 != 0 {
+        let text = String::from_utf8_lossy(&fs::read(folder).expect("read")).into_owned();
+        lines.push(format!("{name} holds {text:?}"));
+    }
+    if meta.is_dir() {
+        // A folder that cannot be listed gets its mode back with the time it had.
+        let listed = with_access(folder, meta.mode(), 0o500, || {
+            let mut names: Vec<_> = fs::read_dir(folder)
+                .expect("list")
+                .map(|e| e.expect("entry").file_name().into_string().expect("UTF-8"))
+                .collect();
+            names.sort();
+            names
+        });
+        for child in listed {
+            let path = folder.join(&child);
+            with_access(folder, meta.mode(), 0o500, || {
+                mac_details(volume, &path, &format!("{name}/{child}"), lines);
+            });
+        }
+    }
+}
+
+/// The steps that give the source of a case what only macOS keeps.
+const MAC_SOURCES: &[(&str, &[&[&str]])] = &[
+    ("flags", &[&["/usr/bin/chflags", "nodump,hidden,opaque"]]),
+    ("uchg", &[&["/usr/bin/chflags", "uchg,hidden"]]),
+    ("uappnd", &[&["/usr/bin/chflags", "uappnd"]]),
+    ("marked", &[QUARANTINE]),
+    (
+        "marked and read-only",
+        &[QUARANTINE, &["/bin/chmod", "444"]],
+    ),
+    (
+        "list",
+        &[&["/bin/chmod", "+a", "everyone deny delete_child"]],
+    ),
+    ("fork", &[]),
+    ("set-id", &[&["/bin/chmod", "6755"]]),
+];
+
+const QUARANTINE: &[&str] = &[
+    "/usr/bin/xattr",
+    "-w",
+    "com.apple.quarantine",
+    "0081;5f000000;Browser;",
+];
+
+/// Copies and moves keep the flags, times, extended attributes, quarantine mark, resource fork and
+/// access control list that the JVM keeps, in one volume and to another of each kind, and fail with
+/// its messages. A locked copy gets its lock last, so one that fails leaves nothing behind.
+#[test]
+fn copies_and_moves_on_macos_keep_what_the_jvm_keeps() {
+    let mut program = None;
+    // The first volume is only there for its helpers.
+    for (file_system, across) in [
+        ("APFS", false),
+        ("APFS", true),
+        ("HFS+", true),
+        ("ExFAT", true),
+    ] {
+        let Some(volume) = platform::Volume::small(file_system) else {
+            return;
+        };
+        let program = program.get_or_insert_with(|| Program::compile("FilesCopyMove"));
+        let to = if across { "other/" } else { "" };
+        let mut cases: Vec<(&str, String)> = Vec::new();
+        for &(source, _) in MAC_SOURCES {
+            for call in [
+                format!("copy s {to}new"),
+                format!("copy s {to}new COPY_ATTRIBUTES"),
+                format!("copy s {to}t REPLACE_EXISTING COPY_ATTRIBUTES"),
+                format!("move s {to}new"),
+            ] {
+                cases.push((source, call));
+            }
+        }
+        // The JVM deletes the old target before it finds that it cannot move a locked file.
+        for source in ["flags", "marked", "fork"] {
+            cases.push((source, format!("move s {to}t REPLACE_EXISTING")));
+        }
+        for call in [
+            "copy s {}full REPLACE_EXISTING COPY_ATTRIBUTES",
+            "copy s {}no/child COPY_ATTRIBUTES",
+            "copy s {}no/child",
+            "copy s {}loop/child REPLACE_EXISTING COPY_ATTRIBUTES",
+            "copy s {}t/child COPY_ATTRIBUTES",
+            "copy s {}readonly/new COPY_ATTRIBUTES",
+            "copy s {}closed/new COPY_ATTRIBUTES",
+            "copy s {}locked REPLACE_EXISTING",
+            "move s {}locked REPLACE_EXISTING",
+            "write - {}locked",
+            "delete - {}locked",
+            "move s S",
+            "move s S REPLACE_EXISTING",
+            "move s S ATOMIC_MOVE",
+            "copy s S COPY_ATTRIBUTES",
+            "copy past {}new COPY_ATTRIBUTES",
+            "move past {}new",
+            "copy large {}new COPY_ATTRIBUTES",
+        ] {
+            // ExFAT keeps no modes, and nothing in a folder is out of reach there.
+            let modes = ["full", "readonly", "closed"]
+                .iter()
+                .any(|n| call.contains(n));
+            if !(modes && file_system == "ExFAT") {
+                cases.push(("uchg", call.replace("{}", to)));
+            }
+        }
+        // An image of 5 MiB cannot take the large fork, and the scratch folder can.
+        cases.retain(|(_, call)| across || !call.contains("large"));
+
+        let run = |launch: &dyn Fn(&Path) -> std::process::Output| {
+            let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+            let here = dir.0.path();
+            let there = tempfile::tempdir_in(volume.path()).expect("a folder on the volume");
+            let there = ScratchDir(there);
+            let there = there.0.path();
+            symlink(there, here.join("other")).expect("link to the volume");
+            let mut calls = String::new();
+            for (n, (kind, call)) in cases.iter().enumerate() {
+                let (near, far) = (here.join(format!("c{n}")), there.join(format!("c{n}")));
+                for folder in [&near, &far] {
+                    fs::create_dir(folder).expect("case folder");
+                }
+                mac_case(
+                    &volume,
+                    kind,
+                    &near,
+                    if across { &far } else { &near },
+                    call,
+                );
+                calls += &format!("{call}\n");
+            }
+            fs::write(here.join("cases"), calls).expect("write cases");
+            let output = launch(here);
+            let mut after = Vec::new();
+            for (n, (kind, call)) in cases.iter().enumerate() {
+                let mut lines = vec![format!("{kind}: {call}")];
+                for (folder, name) in [(here, "near"), (there, "far")] {
+                    let folder = folder.join(format!("c{n}"));
+                    mac_details(&volume, &folder, name, &mut lines);
+                    // A locked file cannot be cleaned up.
+                    for name in ["s", "S", "new", "t", "locked"] {
+                        let path = folder.join(name);
+                        if fs::symlink_metadata(&path).is_ok() {
+                            volume.change(&["/usr/bin/chflags", "0"], &path);
+                        }
+                    }
+                }
+                after.push(lines);
+            }
+            (output, after)
+        };
+        let (said, theirs) = run(&|dir| program.on_the_jvm(dir, UMASK));
+        for (label, exe) in &program.executables {
+            let what = format!("{label}, {file_system}, another volume: {across}");
+            let (output, ours) = run(&|dir| program.natively(exe, dir, UMASK));
+            assert_same_output(&what, &output, &said);
+            for (ours, theirs) in ours.iter().zip(&theirs) {
+                assert_eq!(ours, theirs, "{what}");
+            }
+        }
+    }
+}
+
+/// Builds one case of [`copies_and_moves_on_macos_keep_what_the_jvm_keeps`]: the source `s` of this
+/// `kind` in `near`, and what `call` names in `far`.
+fn mac_case(volume: &platform::Volume, kind: &str, near: &Path, far: &Path, call: &str) {
+    let write = |path: PathBuf, text: &str| {
+        fs::write(&path, text).expect("write");
+        path
+    };
+    let modified = |path: &Path, seconds, nanos| {
+        fs::File::open(path)
+            .and_then(|f| f.set_modified(modified_at(seconds, nanos)))
+            .expect("set time");
+    };
+    let source = write(near.join("s"), "S");
+    platform::set_attribute(&source, "org.brolga.note", b"kept").expect("an attribute");
+    if kind == "fork" {
+        fs::write(source.join("..namedfork/rsrc"), "f".repeat(3000)).expect("a resource fork");
+    }
+    modified(&source, 981_173_106, 123_456_789);
+    let (_, steps) = MAC_SOURCES
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .expect("a kind of source");
+    for step in *steps {
+        volume.change(step, &source);
+    }
+    if call.contains("past") {
+        modified(&write(near.join("past"), "P"), -2, 500_000_000);
+    }
+    if call.contains("large") {
+        let large = write(near.join("large"), "L");
+        fs::write(large.join("..namedfork/rsrc"), vec![b'f'; 8 << 20]).expect("a resource fork");
+    }
+    write(far.join("t"), "T");
+    if call.contains("locked") {
+        volume.change(
+            &["/usr/bin/chflags", "uchg"],
+            &write(far.join("locked"), "K"),
+        );
+    }
+    if call.contains("loop") {
+        symlink("loop", far.join("loop")).expect("symlink");
+    }
+    for (name, mode) in [("full", 0o300), ("readonly", 0o555), ("closed", 0)] {
+        if call.contains(name) {
+            let folder = far.join(name);
+            fs::create_dir(&folder).expect("a folder");
+            write(folder.join("x"), "X");
+            fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).expect("its mode");
+        }
+    }
+}
+
+/// A folder that holds only `._x` is not empty, so nothing replaces it (decision 0168). On macOS the
+/// JVM's does, because the system removes such a folder together with `._x`.
+#[test]
+fn a_folder_that_holds_only_a_companion_file_is_not_replaced() {
+    let program = Program::compile("FilesCopyMove");
+    for (label, exe) in &program.executables {
+        let dir = TempDir::new().expect("scratch dir");
+        let mut calls = String::new();
+        for (n, call) in ["copy f", "copy d", "move f", "move d"].iter().enumerate() {
+            let folder = dir.path().join(format!("c{n}"));
+            fs::create_dir_all(folder.join("t")).expect("the target");
+            fs::create_dir(folder.join("d")).expect("a source folder");
+            fs::write(folder.join("f"), "F").expect("a source file");
+            fs::write(folder.join("t/._x"), "X").expect("the companion");
+            calls += &format!("{call} t REPLACE_EXISTING\n");
+        }
+        fs::write(dir.path().join("cases"), calls).expect("write cases");
+        let output = program.natively(exe, dir.path(), UMASK);
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(said.lines().count(), 4, "{label}: {output:?}");
+        for (n, line) in said.lines().enumerate() {
+            let folder = dir.path().join(format!("c{n}"));
+            let refused = format!("java.nio.file.DirectoryNotEmptyException: c{n}/t");
+            assert!(line.ends_with(&refused), "{label}: {line}");
+            assert_eq!(names(&folder), ["d", "f", "t"], "{label}: {line}");
+            let kept = fs::read(folder.join("t/._x")).expect("the companion");
+            assert_eq!(kept, b"X", "{label}: {line}");
+        }
+    }
+}
+
+/// Copies and moves replace targets whose path or name leaves no room for a longer name beside them,
+/// and a folder renamed or replaced while a stream is read gets the copy where it went.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: the fixture's lengths are Linux's `PATH_MAX`"
+)]
+fn targets_near_the_path_limit_are_replaced_as_on_the_jvm() {
+    let program = Program::compile("FilesDeepTargets").with_utf8_file_names();
+    program_matches_openjdk(&program, &[], &[UMASK]);
+}
+
+/// A folder under `top` whose path is so long that no temporary name fits beside a file in it,
+/// and a path of one more name still does.
+fn folder_near_the_path_limit(top: &Path) -> PathBuf {
+    let mut long = top.to_path_buf();
+    while long.as_os_str().len() + 201 < 4080 {
+        long.push("d".repeat(200));
+    }
+    long.push("e".repeat(4088 - long.as_os_str().len() - 1));
+    long
+}
+
+/// A copy or move that fails near the path limit keeps the old target and leaves nothing beside
+/// it: a source that cannot be read, and an old folder that turns out to hold a file.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: `/proc/self/mem` and Linux's `PATH_MAX`"
+)]
+fn a_failing_copy_near_the_path_limit_leaves_the_target() {
+    let moved = FolderMove::new();
+    let source = moved.source();
+    let long = folder_near_the_path_limit(moved.dir.0.path());
+    let target = long.join("t");
+    let unreadable = Path::new("/proc/self/mem");
+    for (label, exe) in &moved.program.executables {
+        fs::create_dir_all(&long).expect("deep folders");
+        for (mode, from, replace) in [
+            ("copy", unreadable, true),
+            ("copy", unreadable, false),
+            ("copy", source.as_path(), true),
+            ("stream", source.as_path(), true),
+            ("across", source.as_path(), true),
+        ] {
+            let what = format!("{label}, {mode} from {from:?}, replace {replace}");
+            let fails_to_read = from == unreadable;
+            fs::write(&source, "SOURCE").expect("source");
+            if !fails_to_read {
+                unreadable_folder_with_a_file(&target);
+            } else if replace {
+                fs::write(&target, "OLD-TARGET").expect("old target");
+            }
+            let old_target = identity(&target);
+            let mut args = vec![mode.as_ref(), from.as_os_str(), target.as_os_str()];
+            if replace && mode != "stream" {
+                args.push("REPLACE_EXISTING".as_ref());
+            }
+            let mut program = Supervised::start_ready(exe, &args, PROGRAM_DEADLINE);
+            let said = program.rest();
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}: {said:?}");
+            let expected = if fails_to_read {
+                "threw Input/output error"
+            } else {
+                "threw null"
+            };
+            assert_eq!(said, [expected], "{what}");
+            assert_eq!(identity(&target), old_target, "{what}");
+            assert_eq!(fs::read_to_string(&source).expect("source"), "SOURCE");
+            if replace {
+                assert_eq!(names(&long), ["t"], "{what}");
+            } else {
+                assert!(names(&long).is_empty(), "{what}: {:?}", names(&long));
+            }
+            if !fails_to_read {
+                assert_unreadable_folder_is_whole(&target, &what);
+                fs::remove_dir_all(&target).expect("remove the old folder");
+            } else if replace {
+                assert_eq!(fs::read_to_string(&target).expect("old"), "OLD-TARGET");
+                fs::remove_file(&target).expect("remove the old target");
+            }
+        }
+        moved.clear();
+    }
+}
+
+/// Renames `folder` to `moved` and puts a new folder in its place, with another file at `t` and
+/// at each temporary name that `folder` held. Returns what the new folder holds.
+fn replace_with_decoys(folder: &Path, moved: &Path) -> Vec<(String, Option<(u64, u32)>)> {
+    let mut decoys: Vec<String> = names(folder);
+    decoys.retain(|name| name.starts_with(".brolga-tmp-"));
+    assert!(!decoys.is_empty(), "a temporary name in {folder:?}");
+    decoys.push("t".to_owned());
+    fs::rename(folder, moved).expect("rename the folder");
+    fs::create_dir(folder).expect("a new folder");
+    for name in &decoys {
+        fs::write(folder.join(name), "DECOY").expect("a decoy");
+    }
+    names(folder)
+        .into_iter()
+        .map(|name| {
+            let held = identity(&folder.join(&name));
+            (name, held)
+        })
+        .collect()
+}
+
+/// Every file of [`replace_with_decoys`] is as it was made, and there is no other.
+fn assert_decoys_stay(folder: &Path, decoys: &[(String, Option<(u64, u32)>)], what: &str) {
+    assert_eq!(names(folder).len(), decoys.len(), "{what}");
+    for (name, held) in decoys {
+        let path = folder.join(name);
+        assert_eq!(identity(&path), *held, "{what}: {name}");
+        assert_eq!(
+            fs::read(&path).expect("a decoy"),
+            b"DECOY",
+            "{what}: {name}"
+        );
+    }
+}
+
+/// The target's folder is renamed while a stream is read, and another folder takes its path with
+/// files at the same names. The copy and its cleanup stay in the folder that was renamed.
+#[test]
+fn a_folder_replaced_while_a_stream_is_read_keeps_its_files() {
+    let program = Program::compile("FilesMoveRaces");
+    for (label, exe) in &program.executables {
+        for refused in [false, true] {
+            let what = format!("{label}, refused {refused}");
+            let dir = ScratchDir(TempDir::new().expect("scratch dir"));
+            let (source, folder) = (dir.0.path().join("source"), dir.0.path().join("in"));
+            let (moved, target) = (dir.0.path().join("moved"), folder.join("t"));
+            let name = c_path(&source);
+            // SAFETY: `name` is a NUL-terminated path.
+            let rc = unsafe { libc::mkfifo(name.as_ptr(), 0o666) };
+            assert_eq!(rc, 0, "mkfifo: {}", std::io::Error::last_os_error());
+            fs::create_dir(&folder).expect("folder");
+            if refused {
+                unreadable_folder_with_a_file(&target);
+            } else {
+                fs::write(&target, "OLD-TARGET").expect("old target");
+            }
+            let old_target = identity(&target);
+            let args = ["stream".as_ref(), source.as_os_str(), target.as_os_str()];
+            let mut program = Supervised::start_ready(exe, &args, PROGRAM_DEADLINE);
+            let mut feed = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&source)
+                .expect("open the pipe");
+            std::io::Write::write_all(&mut feed, b"PART").expect("feed the stream");
+            let started = std::time::Instant::now();
+            while !names(&folder).iter().any(|n| {
+                n.starts_with(".brolga-tmp-")
+                    && fs::read(folder.join(n)).expect("the unfinished copy") == b"PART"
+            }) {
+                assert!(started.elapsed() < Duration::from_secs(60), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let decoys = replace_with_decoys(&folder, &moved);
+            drop(feed);
+            let said = program.rest();
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}: {said:?}");
+            let new = moved.join("t");
+            if refused {
+                assert_eq!(said, ["threw null"], "{what}");
+                assert_eq!(identity(&new), old_target, "{what}");
+                assert_unreadable_folder_is_whole(&new, &what);
+            } else {
+                assert_eq!(said, ["copied"], "{what}");
+                assert_eq!(fs::read(&new).expect("the copy"), b"PART", "{what}");
+            }
+            assert_eq!(names(&moved), ["t"], "{what}");
+            assert_decoys_stay(&folder, &decoys, &what);
+        }
+    }
+}
+
+/// The same for a move to another file system, held once its copy is complete: it goes on in the
+/// folder that was renamed, also to take the copy back when the source cannot be removed.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_folder_replaced_during_a_move_keeps_its_files() {
+    let moved = FolderMove::new();
+    let source = moved.source();
+    let folder = moved.dir.0.path().join("in");
+    let renamed = moved.dir.0.path().join("moved");
+    let target = folder.join("t");
+    let args = across(&source, &target, true);
+    for (label, exe) in &moved.program.executables {
+        for refused in [false, true] {
+            let what = format!("{label}, refused {refused}");
+            fs::write(&source, "SOURCE").expect("source");
+            fs::create_dir(&folder).expect("folder");
+            fs::write(&target, "OLD-TARGET").expect("old target");
+            let old_target = identity(&target);
+            if refused {
+                let locked = fs::Permissions::from_mode(0o500);
+                fs::set_permissions(moved.other.0.path(), locked).expect("lock");
+            }
+            let mut decoys = Vec::new();
+            let hold = Hold::SetAside("source");
+            let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                decoys = replace_with_decoys(&folder, &renamed);
+            });
+            fs::set_permissions(moved.other.0.path(), fs::Permissions::from_mode(0o700))
+                .expect("unlock");
+            assert!(status.success(), "{what}");
+            let new = renamed.join("t");
+            if refused {
+                assert_eq!(said.len(), 1, "{what}: {said:?}");
+                assert!(said[0].starts_with("threw "), "{what}: {said:?}");
+                assert_eq!(identity(&new), old_target, "{what}");
+                assert_eq!(fs::read_to_string(&source).expect("source"), "SOURCE");
+            } else {
+                assert_eq!(said, ["moved"], "{what}");
+                assert_eq!(fs::read_to_string(&new).expect("the copy"), "SOURCE");
+                assert!(!source.exists(), "{what}");
+            }
+            assert_eq!(names(&renamed), ["t"], "{what}");
+            assert_decoys_stay(&folder, &decoys, &what);
+            moved.clear();
+        }
+    }
+}
+
+/// A move inside one file system has the target's folder held once it has set a folder or a link
+/// aside. That folder is renamed then, and another takes its path with a file at the target's
+/// name. The move replaces the target in the folder that was renamed.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library holds Linux's `renameat2`"
+)]
+fn a_folder_replaced_during_a_move_within_a_file_system_keeps_its_files() {
+    let moved = FolderMove::new();
+    let source = moved.dir.0.path().join("source");
+    let folder = moved.dir.0.path().join("in");
+    let renamed = moved.dir.0.path().join("moved");
+    let target = folder.join("t");
+    let args = across(&source, &target, true);
+    for (label, exe) in &moved.program.executables {
+        for (kind, old) in [("file", "link"), ("file", "folder"), ("folder", "folder")] {
+            let what = format!("{label}, a {kind} over a {old}");
+            make_source(&source, kind);
+            let brought = identity(&source);
+            fs::create_dir(&folder).expect("folder");
+            if old == "link" {
+                symlink("nowhere", &target).expect("old link");
+            } else {
+                fs::create_dir(&target).expect("old folder");
+            }
+            let hold = Hold::SetAside("t");
+            let (status, said) = run_held(exe, &moved.library, &args, hold, &[], |_| {
+                fs::rename(&folder, &renamed).expect("rename the folder");
+                fs::create_dir(&folder).expect("a new folder");
+                fs::write(&target, "DECOY").expect("a decoy");
+            });
+            assert!(status.success(), "{what}");
+            assert_eq!(said, ["moved"], "{what}");
+            assert_eq!(identity(&renamed.join("t")), brought, "{what}");
+            assert_eq!(names(&renamed), ["t"], "{what}");
+            assert_eq!(names(&folder), ["t"], "{what}");
+            assert_eq!(fs::read(&target).expect("the decoy"), b"DECOY", "{what}");
+            assert!(!source.exists(), "{what}");
+            moved.clear();
+        }
+    }
+}
+
+/// A move inside one file system takes the target's name over a folder that cannot be listed, the
+/// folder turns out to hold a file, and the source cannot be moved back. The exception says where
+/// the source is and where the old folder is.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library fails Linux's `renameat2`"
+)]
+fn a_move_that_cannot_be_undone_names_the_source_and_the_old_target() {
+    let moved = FolderMove::new();
+    let source = moved.dir.0.path().join("source");
+    let target = moved.target();
+    let args = across(&source, &target, true);
+    for (label, exe) in &moved.program.executables {
+        for kind in ["file", "folder"] {
+            let what = format!("{label}, {kind}");
+            make_source(&source, kind);
+            let brought = identity(&source);
+            unreadable_folder_with_a_file(&target);
+            let old_target = identity(&target);
+            // The calls set the old folder aside and put it back, set it aside again, move the
+            // source to the target, and then fail to move it back.
+            let mut program = Supervised::start_ready_with(
+                exe,
+                &args,
+                PROGRAM_DEADLINE,
+                &[("FAIL_RENAMEAT2", "5")],
+                Some(&moved.library),
+            );
+            let said = program.rest();
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}: {said:?}");
+            let aside = temporary_in(moved.dir.0.path(), &what);
+            assert_eq!(
+                said,
+                [
+                    "threw null".to_owned(),
+                    format!("suppressed-file {}", target.display()),
+                    format!("suppressed-other {}", source.display()),
+                    format!("suppressed-file {}", aside.display()),
+                    format!("suppressed-other {}", target.display()),
+                ],
+                "{what}"
+            );
+            assert_eq!(identity(&target), brought, "{what}");
+            assert_eq!(identity(&aside), old_target, "{what}");
+            assert_unreadable_folder_is_whole(&aside, &what);
+            assert!(!source.exists(), "{what}");
+            moved.clear();
+        }
+    }
+}
+
+/// The root folder cannot be deleted. A copy or a move onto it says so, whether the folder can be
+/// listed or not.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: a preloaded library fails the listing"
+)]
+fn a_target_that_is_the_root_is_refused() {
+    let moved = FolderMove::new();
+    let source = moved.source();
+    let root = Path::new("/");
+    for (label, exe) in &moved.program.executables {
+        for (mode, listable) in ["stream", "copy", "across"]
+            .into_iter()
+            .flat_map(|mode| [(mode, true), (mode, false)])
+        {
+            let what = format!("{label}, {mode}, listable {listable}");
+            let failing: &[(&str, &str)] = match listable {
+                true => &[],
+                false => &[("FAIL_LISTING", "/")],
+            };
+            fs::write(&source, "SOURCE").expect("source");
+            let mut args = vec![mode.as_ref(), source.as_os_str(), root.as_os_str()];
+            if mode != "stream" {
+                args.push("REPLACE_EXISTING".as_ref());
+            }
+            let mut program = Supervised::start_ready_with(
+                exe,
+                &args,
+                PROGRAM_DEADLINE,
+                failing,
+                Some(&moved.library),
+            );
+            let said = program.rest();
+            let (status, overdue) = program.finish();
+            assert!(status.success() && !overdue, "{what}: {said:?}");
+            assert_eq!(said, ["threw Device or resource busy"], "{what}");
+            assert_eq!(fs::read_to_string(&source).expect("source"), "SOURCE");
+            moved.clear();
         }
     }
 }

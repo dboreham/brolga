@@ -75,3 +75,18 @@ At main `a644711` (2026-12-15), same commit pin, compiler built from that commit
 - `concurrent`: 11 pass and 29 stop at a missing class or member (`Phaser`, `ForkJoinPool`, `ThreadPoolExecutor`, `ScheduledThreadPoolExecutor`, `CyclicBarrier`, `DelayQueue`, `LinkedTransferQueue`, `ConcurrentSkipListMap`, `StampedLock`, `SplittableRandom`, `DoubleAdder`, field updaters, `ReferenceQueue`, `Executors.privilegedCallable`). `threads`: all 12 pass. The tests that reach the blocking queues pass.
 - Given up: the same as the earlier runs, plus most `Thread` and `ThreadGroup` tests, which the filter drops. The run says little about `Thread` itself.
 - What would reopen it: a library class from the list above landing, since each stop hides what the test would show.
+
+## The 0.2.0 archive
+
+With the archive of `aff9031a` (2026-12-25), same commit pin, all six groups, on a rented machine without credentials: 238 tests, all with an outcome. The 0.1.0 archive had the same selection.
+
+| Outcome | 0.1.0 | 0.2.0 |
+| --- | ---: | ---: |
+| pass | 180 | 186 |
+| unsupported | 50 | 44 |
+| fail | 6 | 6 |
+| timeout | 1 | 1 |
+| javac-fail | 1 | 1 |
+
+- No test that passed with 0.1.0 fails or stops now. `ZeroScalingTests` and `RotateHuge` pass now, and four tests that did not build.
+- Two tests build now and do not pass. `CheckedNull` finds a call on a checked map that should throw (#839). `LockSupport/ParkLoops` runs at full load without an end, also with 120 seconds, and stops at a signal. That fits the one thread of the system that all Java threads share, but nobody has confirmed the cause.

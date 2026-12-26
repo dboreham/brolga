@@ -143,10 +143,10 @@ public final class Byte extends Number implements Comparable<Byte> {
     }
 
     public static Byte decode(String nm) throws NumberFormatException {
-        Integer value = Integer.decode(nm);
-        if (value.intValue() < MIN_VALUE || value.intValue() > MAX_VALUE) {
-            throw new NumberFormatException("Value " + value.intValue() + " out of range from input " + nm);
+        int value = Integer.decode(nm);
+        if (value < MIN_VALUE || value > MAX_VALUE) {
+            throw new NumberFormatException("Value " + value + " out of range from input " + nm);
         }
-        return Byte.valueOf((byte) value.intValue());
+        return valueOf((byte) value);
     }
 }

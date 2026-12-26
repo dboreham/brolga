@@ -3,8 +3,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use brolgac::{
@@ -14,9 +16,10 @@ use tempfile::TempDir;
 
 use super::common::{
     CachedJavac, assert_same_output, collect_files_with_ext, compile_java_stages,
-    compile_program_to_executable_with_opts, copy_dir, fixture, javac_class_dir, javac_command,
-    javac_with_stdlib, jspecify_annotations_cp, run_tool, runtime_staticlib, stdlib_classes,
-    stdlib_dir, test_build, workspace_root,
+    compile_program_to_executable_with_opts, copy_dir, fixture, fixtures_dir, javac_class_dir,
+    javac_command, javac_with_stdlib, join_rethrowing, jspecify_annotations_cp, run_tool,
+    runtime_staticlib, spawn_in_test, stdlib_classes, stdlib_dir, test_build, under_asan,
+    workspace_root,
 };
 use crate::{
     compile_cache, javac_cache, oracle,
@@ -138,7 +141,7 @@ fn status_page_quotes_the_library_packages() {
 #[test]
 fn the_library_adds_no_unlisted_public_surface() {
     let output = Command::new("python3")
-        .arg(workspace_root().join("scripts/public_surface.py"))
+        .arg(workspace_root().join("scripts/guards/public_surface.py"))
         .arg("library")
         .arg(test_stdlib::dir())
         .output()
@@ -2158,6 +2161,80 @@ fn a_failed_copy_keeps_the_previous_output() {
     });
 }
 
+/// An output that is one of the inputs is refused, and the input keeps its bytes.
+#[test]
+fn an_output_that_is_an_input_is_refused() {
+    let folder = OutputFolder::new();
+    let jar = folder.path("out").join("app.jar");
+    let packed = Command::new("jar")
+        .args(["--create", "--file"])
+        .arg(&jar)
+        .arg("-C")
+        .arg(folder.path("classes"))
+        .arg(".")
+        .output()
+        .expect("run jar");
+    assert!(packed.status.success(), "{packed:?}");
+    let project = folder.path("out").join("brolga.toml");
+    fs::write(
+        &project,
+        "[program]\nclasspath = [\"app.jar\"]\nmain = \"First\"\n",
+    )
+    .expect("write");
+
+    let class = folder.path("classes").join("First.class");
+    let build = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_brolgac"))
+            .current_dir(folder.path("out"))
+            .args(args)
+            .arg("--runtime")
+            .arg(runtime_staticlib())
+            .output()
+            .expect("run brolgac")
+    };
+    let cases: [(&Path, &[&str]); 4] = [
+        (
+            &jar,
+            &[
+                "--no-project",
+                "--main=First",
+                "-cp",
+                "app.jar",
+                "-o",
+                "app.jar",
+            ],
+        ),
+        (
+            &class,
+            &[
+                "--no-project",
+                "--main=First",
+                "-cp",
+                "../classes",
+                "-o",
+                "../classes/First.class",
+            ],
+        ),
+        (&project, &["-o", "brolga.toml"]),
+        (&jar, &["-o", "../out/app.jar"]),
+    ];
+    for (input, args) in cases {
+        let before = fs::read(input).expect("read the input");
+        let refused = build(args);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("would overwrite an input of this build"),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            fs::read(input).expect("read the input") == before,
+            "{args:?} changed {}",
+            input.display()
+        );
+    }
+}
+
 /// A build treats an output that is not a plain file as `cc -o` does: a symlink to a file with
 /// contents is replaced, a device takes the bytes, and a directory or a missing folder is an
 /// error.
@@ -3070,6 +3147,34 @@ fn why_steps(work: &Path, classes: &str, target: &str) -> Vec<serde_json::Value>
     why["chain"].as_array().expect("steps").clone()
 }
 
+/// Paths and files take text apart without `String.split`, so a program that uses them links no
+/// regex engine.
+#[test]
+fn a_program_with_paths_and_files_links_no_regex_engine() {
+    let work = TempDir::new().expect("temp dir");
+    let work = work.path();
+    let main = r#"package app;
+import java.nio.file.*;
+public class Main {
+    public static void main(String[] args) throws Exception {
+        Path file = Path.of(".").resolve("hello.txt");
+        System.out.println(file.getFileName() + " " + file.getNameCount() + file.endsWith("x"));
+        Files.writeString(file, "hi");
+        System.out.println(Files.readString(file) + Files.exists(file));
+        System.out.println(file.toRealPath(LinkOption.NOFOLLOW_LINKS));
+        System.out.println(Files.getFileStore(file).type());
+        System.out.println(Files.readAttributes(file, "size,isDirectory"));
+        try (var list = Files.list(Path.of("."))) {
+            System.out.println(list.count());
+        }
+    }
+}
+"#;
+    why_sources(work, "paths", &[("Main", main)], &[]);
+    let why = why_report(work, "paths", "java.util.regex.RegexCompiler");
+    assert_eq!(why["status"], "not_reached", "{why}");
+}
+
 /// Every generated factory implements one `create`, so each call to it dispatches to every
 /// provider and bundle class. A chain to a provider or a bundle's neighbour still runs through
 /// the lookup that lists it, and names no shared call beside it: with two services, one
@@ -3479,6 +3584,98 @@ fn an_unwritable_standard_stream_never_ends_the_run_with_a_panic() {
         assert_eq!(out.status.code(), written, "{args:?} both closed");
     }
     assert!(work.path().join("hello").is_file(), "the binary stays");
+}
+
+/// A program with sockets and no threads makes blocking calls, so it takes nothing of the poller
+/// from the system. One with threads does.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: sockets are refused there"
+)]
+fn a_program_with_sockets_links_only_what_it_uses() {
+    use object::{Object, ObjectSymbol};
+
+    // A sanitizer's runtime stands in front of the system's calls whatever the program does.
+    if super::common::under_asan() {
+        return;
+    }
+    for (class, polls, resolves) in [
+        // A program that only listens has no name to look up. One that connects may be given the
+        // wildcard address, which it looks its own name up for.
+        ("SocketListenOnly", false, false),
+        ("SocketLoopback", false, true),
+        ("SocketThreads", true, true),
+        ("SocketStuck", true, true),
+    ] {
+        let (_classes, binaries) = javac_with_stdlib(&[fixture(&format!("{class}.java"))]);
+        let dir = TempDir::new().unwrap();
+        let exe = dir.path().join(class);
+        brolgac::compile_program_to_executable_with_options(
+            &binaries,
+            class,
+            super::common::runtime_staticlib(),
+            &exe,
+            super::common::test_build(OptConfig::default()),
+            Default::default(),
+        )
+        .expect("the program builds");
+        let bytes = fs::read(&exe).unwrap();
+        let file = object::File::parse(&*bytes).expect("the binary is an object file");
+        let imports = |name| {
+            file.dynamic_symbols()
+                .any(|symbol| symbol.is_undefined() && symbol.name() == Ok(name))
+        };
+        assert_eq!(imports("epoll_create1"), polls, "{class}");
+        // The entry the program's own object asks the runtime for: a runtime built without
+        // optimizing keeps every entry in every binary.
+        let object_path = dir.path().join("program.o");
+        brolgac::testing::compile_program_to_object(
+            &binaries,
+            class,
+            &object_path,
+            super::common::test_build(OptConfig::default()),
+            Default::default(),
+        )
+        .expect("the program compiles");
+        let bytes = fs::read(&object_path).unwrap();
+        let object = object::File::parse(&*bytes).expect("an object");
+        let looks_up = object
+            .symbols()
+            .any(|symbol| symbol.is_undefined() && symbol.name() == Ok("jrt_names_lookup"));
+        assert_eq!(looks_up, resolves, "{class}");
+    }
+}
+
+/// macOS has no sockets yet: a program that can reach one is refused, and each finding says so.
+#[test]
+fn a_program_that_can_reach_a_socket_is_refused_for_macos() {
+    // One with sockets, and one that only looks names up.
+    for class in ["SocketLoopback", "SocketStuck"] {
+        let (_classes, binaries) = javac_with_stdlib(&[fixture(&format!("{class}.java"))]);
+        let dir = TempDir::new().unwrap();
+        let error = brolgac::testing::compile_program_to_apple_object(
+            &binaries,
+            class,
+            &dir.path().join("apple.o"),
+            OptConfig::default(),
+            b"",
+        )
+        .expect_err("a program with sockets");
+        let brolgac::CompilerError::Unsupported(findings) = error else {
+            panic!("{error}");
+        };
+        for finding in &findings {
+            assert_eq!(
+                finding.kind.to_string(),
+                "sockets are not supported on macOS yet; java.net works on Linux",
+                "{finding}"
+            );
+        }
+        // Every socket call the program reaches, where it is made.
+        let listed: Vec<_> = findings.iter().map(ToString::to_string).collect();
+        println!("{}", listed.join("\n"));
+    }
 }
 
 /// This links nothing. It reads the object back against what Apple's linker needs, and against
@@ -4200,4 +4397,194 @@ fn a_refused_build_is_answered_as_the_agents_guide_says() {
     let out = run_as_written(dir, &all);
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stdout).contains("error["));
+}
+
+/// The executables of the program `source` built on one thread and on eight.
+fn built_on_one_thread_and_on_eight(source: &Path) -> [Vec<u8>; 2] {
+    let ann_cp = jspecify_annotations_cp();
+    let workdir = TempDir::new().expect("temp folder");
+    let classes = workdir.path().join("classes");
+    let javac = javac_command()
+        .arg("-cp")
+        .arg(ann_cp)
+        .arg("-d")
+        .arg(&classes)
+        .arg(source)
+        .cached_output()
+        .expect("run javac");
+    assert!(
+        javac.status.success(),
+        "{}",
+        String::from_utf8_lossy(&javac.stderr)
+    );
+    let mut paths = Vec::new();
+    collect_files_with_ext(&classes, "class", &mut paths);
+    paths.sort();
+    let mut binaries = stdlib_classes().to_vec();
+    binaries.extend(paths.iter().map(|p| fs::read(p).expect("a class file")));
+    let entry = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .expect("a fixture has a UTF-8 stem");
+    [1, 8].map(|threads| {
+        let exe = workdir.path().join(format!("{entry}-{threads}"));
+        compile_program_to_executable_with_opts(
+            &binaries,
+            entry,
+            runtime_staticlib(),
+            &exe,
+            OptConfig {
+                jobs: NonZeroUsize::new(threads),
+                ..OptConfig::all_enabled()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{entry} does not build: {e}"));
+        fs::read(&exe).expect("the built program")
+    })
+}
+
+#[test]
+fn a_build_is_the_same_bytes_on_one_thread_and_on_many() {
+    // Every 29th fixture, so that the sample spans the areas the names group. Those whose calls this
+    // system refuses do not build.
+    let sockets = on_linux("needs a macOS port: sockets are refused there");
+    let callbacks = cfg!(target_arch = "x86_64");
+    let refused = |path: &Path| {
+        let name = path.file_name().expect("a file name").to_string_lossy();
+        name.starts_with("Socket") && !sockets
+            || !callbacks
+                && fs::read_to_string(path)
+                    .expect("a fixture's source")
+                    .contains("upcallStub")
+    };
+    let mut fixtures = Vec::new();
+    for entry in fs::read_dir(fixtures_dir()).expect("the fixtures folder") {
+        let path = entry.expect("a folder entry").path();
+        if path.extension().is_some_and(|e| e == "java") && !refused(&path) {
+            fixtures.push(path);
+        }
+    }
+    fixtures.sort();
+    let mut programs: Vec<PathBuf> = fixtures.into_iter().step_by(29).collect();
+    assert!(programs.len() >= 20, "{} fixtures", programs.len());
+    let benchmarks = workspace_root().join("tests").join("benchmarks");
+    let largest = fs::read_dir(&benchmarks)
+        .expect("the benchmarks folder")
+        .map(|entry| entry.expect("a folder entry").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "java"))
+        .max_by_key(|path| {
+            (
+                fs::metadata(path).expect("a source file").len(),
+                path.clone(),
+            )
+        })
+        .expect("a benchmark");
+    programs.push(largest);
+    programs.push(fixtures_dir().join("CompileThreadsUneven.java"));
+
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let builders: Vec<_> = (0..4)
+            .map(|_| {
+                spawn_in_test(scope, || {
+                    while let Some(source) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let [one, many] = built_on_one_thread_and_on_eight(source);
+                        assert!(one == many, "{}: the builds differ", source.display());
+                    }
+                })
+            })
+            .collect();
+        builders.into_iter().for_each(join_rethrowing);
+    });
+}
+
+/// Threads map far more memory than they use, so a build under a limit on it starts none.
+#[test]
+fn a_build_under_a_memory_limit_passes_however_many_threads_are_asked_for() {
+    // Only Linux holds a process to such a limit, and a sanitized compiler cannot start in one.
+    if !on_linux("Linux only: other systems do not hold a process to a memory limit")
+        || under_asan()
+    {
+        return;
+    }
+    let classes = javac_class_dir(&[fixture("CompileThreadsUneven.java")]);
+    let out = TempDir::new().expect("output folder");
+    // In KiB. The limit is far above what the build takes on one thread, and far below what 64
+    // threads map for a program of this size.
+    for limit in ["-v", "-d"] {
+        let build = Command::new("sh")
+            .arg("-c")
+            .arg(format!("ulimit {limit} 1048576 && exec \"$@\""))
+            .arg("sh")
+            .arg(env!("CARGO_BIN_EXE_brolgac"))
+            .args(["--no-project", "-j64", "--main=CompileThreadsUneven"])
+            .arg("-cp")
+            .arg(classes.path())
+            .arg("--stdlib")
+            .arg(stdlib_dir())
+            .arg("--runtime")
+            .arg(runtime_staticlib())
+            .arg("-o")
+            .arg(out.path().join("program"))
+            .output()
+            .expect("run brolgac");
+        assert!(
+            build.status.success(),
+            "ulimit {limit}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
+}
+
+/// A runtime function that only a dispatch table names stays in the table when a call can select
+/// it there. Otherwise the entry is a stand-in, which the binary names by its method. The linked
+/// symbols cannot show this here: a runtime with debug assertions refers to every function.
+#[test]
+fn a_native_method_no_call_selects_leaves_the_tables() {
+    let stand_ins = |class: &str| -> Box<dyn Fn(&str) -> bool> {
+        let work = TempDir::new().expect("temp dir");
+        compile_java_stages(&[vec![fixture(&format!("{class}.java"))]], work.path());
+        let exe = work.path().join("program");
+        let out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
+            .arg("-cp")
+            .arg(work.path())
+            .args(["--main", class, "--no-project", "-o"])
+            .arg(&exe)
+            .arg("--stdlib")
+            .arg(stdlib_dir())
+            .arg("--runtime")
+            .arg(runtime_staticlib())
+            .output()
+            .expect("brolgac");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bytes = fs::read(&exe).expect("the binary is readable");
+        Box::new(move |method: &str| {
+            let name = format!("java/lang/String.{method}");
+            bytes.windows(name.len()).any(|w| w == name.as_bytes())
+        })
+    };
+    let through_tables = ["isEmpty()Z", "charAt(I)C", "length()I"];
+    let never_called = [
+        "indexOf(Ljava/lang/String;)I",
+        "replace(CC)Ljava/lang/String;",
+        "toUpperCase()Ljava/lang/String;",
+        // `Comparable`'s call goes to a bridge, which calls the runtime function directly.
+        "compareTo(Ljava/lang/String;)I",
+    ];
+    let used = stand_ins("NativeThroughCharSequence");
+    for method in through_tables {
+        assert!(!used(method), "{method} is called through a table");
+    }
+    for method in never_called {
+        assert!(used(method), "{method} is never called");
+    }
+    // Printing reads a `CharSequence`, so a hello world selects `charAt` and `length`.
+    let unused = stand_ins("CompileCacheProbe");
+    for method in ["isEmpty()Z", "compareTo(Ljava/lang/String;)I"] {
+        assert!(unused(method), "{method} is never called");
+    }
 }

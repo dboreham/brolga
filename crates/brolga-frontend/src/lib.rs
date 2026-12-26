@@ -9,6 +9,7 @@ pub mod facts;
 pub mod finding;
 pub mod frames;
 mod glue_references;
+pub mod handles;
 pub mod hierarchy;
 pub mod index;
 pub mod indy;
@@ -20,6 +21,7 @@ pub mod linkage;
 pub mod locking;
 pub mod logging_format;
 pub mod message_format;
+pub mod null_messages;
 pub mod resolve;
 pub mod services;
 pub mod spliterator_streams;
@@ -39,8 +41,8 @@ pub use finding::{
     ProvidesRemedy, SupertypeEdge, UnloadableSuperclass, WrongSupertype, is_jdk_class,
 };
 pub use frames::{
-    ChainId, Frame, FrameChains, LIBRARY_PACKAGES, MethodIdx, OpFrames, RUNTIME_GLUE_PACKAGE,
-    is_library_class,
+    ChainId, Frame, FrameChains, LIBRARY_PACKAGES, MessageId, MethodIdx, OpFrames,
+    RUNTIME_GLUE_PACKAGE, is_library_class,
 };
 pub use hierarchy::{
     CLASS_NAMES_HELPER, ClassInfo, ClassOrigin, DeclaredNames, EnumInfo, FieldInfo, MethodInfo,
@@ -52,6 +54,7 @@ pub use lifter::{
     lift_program_for_check, lift_program_lazily,
 };
 pub use linkage::{EmptySlot, SlotError};
+pub use null_messages::{NullAction, NullMessage, NullSource};
 pub use resolve::{ResolvedField, ResolvedMethod};
 
 #[derive(Debug, Error)]
@@ -158,14 +161,17 @@ pub fn lift_program_bytes_for_check_with_stdlib<'c>(
         program.push(parse_program_class(bytes)?);
     }
     // A generated class replaces the library class of its name.
-    let mut replaced = false;
+    let mut replaced = Vec::new();
     for cf in &program {
-        replaced |= cf.class_name()?.to_rust_string() == services::CLASS_PATH_PROVIDERS;
+        let name = cf.class_name()?.to_rust_string();
+        if lifter::REPLACEABLE.contains(&name.as_str()) {
+            replaced.push(name);
+        }
     }
     let mut class_files = Vec::with_capacity(program_binaries.len() + stdlib_binaries.len());
     for bytes in stdlib_binaries {
         let cf = ClassFile::from_slice(bytes)?;
-        if replaced && cf.class_name()?.to_rust_string() == services::CLASS_PATH_PROVIDERS {
+        if !replaced.is_empty() && replaced.contains(&cf.class_name()?.to_rust_string()) {
             continue;
         }
         class_files.push(cf);

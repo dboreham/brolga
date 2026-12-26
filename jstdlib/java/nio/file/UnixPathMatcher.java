@@ -1,6 +1,7 @@
 package java.nio.file;
 
-import java.util.Locale;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -10,150 +11,188 @@ final class UnixPathMatcher {
 
     static PathMatcher of(String syntaxAndPattern) {
         int colon = syntaxAndPattern.indexOf(':');
-        if (colon < 0) {
+        if (colon < 1) {
             throw new IllegalArgumentException();
         }
         String syntax = syntaxAndPattern.substring(0, colon);
-        String pattern = syntaxAndPattern.substring(colon + 1);
-        String regex;
-        switch (syntax.toLowerCase(Locale.ROOT)) {
-            case "glob":
-                regex = globRegex(pattern);
-                break;
-            case "regex":
-                regex = pattern;
-                break;
-            default:
-                throw new UnsupportedOperationException("Syntax '" + syntax + "' not recognized");
+        boolean glob = syntax.equalsIgnoreCase("glob");
+        if (!glob && !syntax.equalsIgnoreCase("regex")) {
+            throw new UnsupportedOperationException("Syntax '" + syntax + "' not recognized");
         }
-        Pattern compiled = Pattern.compile(regex);
-        return path -> compiled.matcher(path.toString()).matches();
+        String body = syntaxAndPattern.substring(colon + 1);
+        Pattern pattern = Pattern.compile(glob ? globRegex(body) : body);
+        return path -> pattern.matcher(path.toString()).matches();
+    }
+
+    /** The chars from {@code from} to {@code to}. A char listed alone is a range of one. */
+    private record Range(char from, char to, boolean hyphenated) {
+        static Range of(char only) {
+            return new Range(only, only, false);
+        }
     }
 
     /**
-     * Appends the character class that starts at {@code start}, and returns the index of its end.
-     *
-     * <p>A hyphen first in the class, or first after {@code !}, stands for itself, and so does one
-     * last in the class. Any other hyphen makes a range with the character before it, which must not
-     * be part of a range already. A leading {@code ^} is an ordinary character that starts no range.
-     *
-     * <p>The end of a range goes into the regular expression as it is, as on the JVM, so a range that
-     * ends in a bracket is refused there.
+     * A bracket expression: whether '!' negates it, what it lists in the order written, and the
+     * index of its ']'.
      */
-    private static int appendClass(String glob, int start, StringBuilder regex) {
-        int length = glob.length();
-        int at = start + 1;
-        regex.append("[[^/]&&[");
-        if (glob.startsWith("^", at)) {
-            regex.append("\\^");
-            at++;
-        } else {
-            if (glob.startsWith("!", at)) {
-                regex.append('^');
-                at++;
+    private record Bracket(boolean negated, List<Range> ranges, int end) {
+        /**
+         * Reads the expression that opens at {@code open}, and throws for the first thing wrong
+         * in it.
+         *
+         * <p>After the '[' and a '!', it lists chars and ranges such as {@code a-z} up to the
+         * first ']'. A hyphen in the first place stands for itself and starts no range, and so
+         * does a '^' right after the '['. Any other hyphen has to follow a char that is not yet
+         * part of a range. Before the ']' it stands for itself, and elsewhere the char after it
+         * ends the range.
+         */
+        static Bracket read(String glob, int open) {
+            boolean negated = glob.startsWith("!", open + 1);
+            int at = open + (negated ? 2 : 1);
+            List<Range> ranges = new ArrayList<>();
+            if (glob.startsWith("-", at) || !negated && glob.startsWith("^", at)) {
+                ranges.add(Range.of(glob.charAt(at++)));
             }
-            if (glob.startsWith("-", at)) {
-                regex.append('-');
-                at++;
+            while (at < glob.length()) {
+                char from = glob.charAt(at);
+                switch (from) {
+                    case ']' -> {
+                        return new Bracket(negated, ranges, at);
+                    }
+                    case '/' -> throw new PatternSyntaxException("Explicit 'name separator' in class", glob, at);
+                    case '-' -> throw new PatternSyntaxException("Invalid range", glob, at);
+                    default -> {
+                    }
+                }
+                if (!glob.startsWith("-", at + 1)) {
+                    ranges.add(Range.of(from));
+                    at++;
+                    continue;
+                }
+                int after = at + 2;
+                // As on the JVM, the char 0 after the hyphen counts as the end of the glob.
+                char to = after < glob.length() ? glob.charAt(after) : 0;
+                if (to == 0) {
+                    throw new PatternSyntaxException("Missing ']", glob, after);
+                }
+                if (to == ']') {
+                    ranges.add(Range.of(from));
+                    ranges.add(Range.of('-'));
+                    at = after;
+                } else if (to < from) {
+                    throw new PatternSyntaxException("Invalid range", glob, at);
+                } else {
+                    ranges.add(new Range(from, to, true));
+                    at = after + 1;
+                }
             }
+            throw new PatternSyntaxException("Missing ']", glob, at - 1);
         }
-        int rangeStart = -1;
-        while (at < length) {
-            char member = glob.charAt(at);
-            if (member == ']') {
-                regex.append("]]");
-                return at;
-            }
-            if (member == '/') {
-                throw new PatternSyntaxException("Explicit 'name separator' in class", glob, at);
-            }
-            if (member != '-') {
-                if (member == '\\' || member == '[' || member == '&' && glob.startsWith("&", at + 1)) {
+
+        /**
+         * Appends the class of the regular expression: what the expression lists, or with '!'
+         * what it does not list, and never the name separator.
+         *
+         * <p>The pattern of the exception shows this text when the regular expression does not
+         * compile, so it is spelled as the JVM spells it. A backslash goes before a backslash,
+         * before '[', before a lone '&' that another '&' follows, and before a '^' that would
+         * negate. The end of a range takes none, so the regular expression reads it together
+         * with what follows, and may refuse it or give it another meaning.
+         */
+        void appendTo(StringBuilder regex) {
+            regex.append(negated ? "[[^/]&&[^" : "[[^/]&&[");
+            for (int i = 0; i < ranges.size(); i++) {
+                Range range = ranges.get(i);
+                boolean escaped = switch (range.from()) {
+                    case '\\', '[' -> true;
+                    case '^' -> i == 0 && !negated;
+                    case '&' -> !range.hyphenated() && i + 1 < ranges.size() && ranges.get(i + 1).from() == '&';
+                    default -> false;
+                };
+                if (escaped) {
                     regex.append('\\');
                 }
-                regex.append(member);
-                rangeStart = at++;
-                continue;
+                regex.append(range.from());
+                if (range.hyphenated()) {
+                    regex.append('-').append(range.to());
+                }
             }
-            if (rangeStart < 0) {
-                throw new PatternSyntaxException("Invalid range", glob, at);
-            }
-            if (++at == length) {
-                throw new PatternSyntaxException("Missing ']", glob, length);
-            }
-            char last = glob.charAt(at);
-            if (last == ']') {
-                regex.append('-');
-                continue;
-            }
-            if (last < glob.charAt(rangeStart)) {
-                throw new PatternSyntaxException("Invalid range", glob, rangeStart);
-            }
-            regex.append('-').append(last);
-            rangeStart = -1;
-            at++;
+            regex.append("]]");
         }
-        throw new PatternSyntaxException("Missing ']", glob, length - 1);
+    }
+
+    private static void appendLiteral(char c, StringBuilder regex) {
+        if ("$()*+.?[\\]^{|".indexOf(c) >= 0) {
+            regex.append('\\');
+        }
+        regex.append(c);
     }
 
     private static String globRegex(String glob) {
         StringBuilder regex = new StringBuilder("^");
-        boolean group = false;
-        for (int i = 0; i < glob.length(); i++) {
-            char c = glob.charAt(i);
+        appendSequence(glob, 0, false, regex);
+        return regex.append('$').toString();
+    }
+
+    /**
+     * Appends what stands from {@code from} on, and returns where it stopped: at the end of the
+     * glob, or, for an alternative of a group, at the ',' or '}' that ends it.
+     */
+    private static int appendSequence(String glob, int from, boolean alternative, StringBuilder regex) {
+        int at = from;
+        for (; at < glob.length(); at++) {
+            char c = glob.charAt(at);
             switch (c) {
-                case '*':
-                    if (i + 1 < glob.length() && glob.charAt(i + 1) == '*') {
+                case ',', '}' -> {
+                    if (alternative) {
+                        return at;
+                    }
+                    regex.append(c);
+                }
+                case '*' -> {
+                    if (glob.startsWith("*", at + 1)) {
                         regex.append(".*");
-                        i++;
+                        at++;
                     } else {
                         regex.append("[^/]*");
                     }
-                    break;
-                case '?':
-                    regex.append("[^/]");
-                    break;
-                case '\\':
-                    if (++i == glob.length()) {
-                        throw new PatternSyntaxException("No character to escape", glob, i - 1);
+                }
+                case '?' -> regex.append("[^/]");
+                case '[' -> {
+                    Bracket bracket = Bracket.read(glob, at);
+                    bracket.appendTo(regex);
+                    at = bracket.end();
+                }
+                case '{' -> {
+                    if (alternative) {
+                        throw new PatternSyntaxException("Cannot nest groups", glob, at);
                     }
-                    char literal = glob.charAt(i);
-                    if (".()|+^$[]{*?\\".indexOf(literal) >= 0) {
-                        regex.append('\\');
+                    at = appendGroup(glob, at, regex);
+                }
+                case '\\' -> {
+                    if (at + 1 == glob.length()) {
+                        throw new PatternSyntaxException("No character to escape", glob, at);
                     }
-                    regex.append(literal);
-                    break;
-                case '[':
-                    i = appendClass(glob, i, regex);
-                    break;
-                case '{':
-                    if (group) {
-                        throw new PatternSyntaxException("Cannot nest groups", glob, i);
-                    }
-                    group = true;
-                    regex.append("(?:(?:");
-                    break;
-                case ',':
-                    regex.append(group ? ")|(?:" : ",");
-                    break;
-                case '}':
-                    if (group) {
-                        group = false;
-                        regex.append("))");
-                    } else {
-                        regex.append('}');
-                    }
-                    break;
-                default:
-                    if (".()|+^$@%]".indexOf(c) >= 0) {
-                        regex.append('\\');
-                    }
-                    regex.append(c);
+                    appendLiteral(glob.charAt(++at), regex);
+                }
+                default -> appendLiteral(c, regex);
             }
         }
-        if (group) {
-            throw new PatternSyntaxException("Missing '}", glob, glob.length() - 1);
+        return at;
+    }
+
+    /** Appends the group that opens at {@code open}, and returns the index of the brace that closes it. */
+    private static int appendGroup(String glob, int open, StringBuilder regex) {
+        regex.append("(?:(?:");
+        int end = appendSequence(glob, open + 1, true, regex);
+        while (end < glob.length() && glob.charAt(end) == ',') {
+            regex.append(")|(?:");
+            end = appendSequence(glob, end + 1, true, regex);
         }
-        return regex.append('$').toString();
+        if (end == glob.length()) {
+            throw new PatternSyntaxException("Missing '}", glob, end - 1);
+        }
+        regex.append("))");
+        return end;
     }
 }

@@ -69,7 +69,7 @@ public final class Objects {
 
     public static <T> T requireNonNull(T obj, Supplier<String> messageSupplier) {
         if (obj == null) {
-            throw new NullPointerException(messageSupplier == null ? null : messageSupplier.get());
+            throw new NullPointerException(messageSupplier.get());
         }
         return obj;
     }
@@ -79,7 +79,12 @@ public final class Objects {
     }
 
     public static <T> T requireNonNullElseGet(T obj, Supplier<? extends T> supplier) {
-        return obj != null ? obj : requireNonNull(requireNonNull(supplier, "supplier").get(), "supplier.get()");
+        if (obj != null) {
+            return obj;
+        }
+        requireNonNull(supplier, "supplier");
+        T value = supplier.get();
+        return requireNonNull(value, "supplier.get()");
     }
 
     public static boolean isNull(Object obj) {
@@ -140,47 +145,65 @@ public final class Objects {
 
     public static int checkIndex(int index, int length) {
         if (index < 0 || index >= length) {
-            throw new IndexOutOfBoundsException("Index " + index + " out of bounds for length " + length);
+            throw indexError(index, length);
         }
         return index;
     }
 
     public static long checkIndex(long index, long length) {
         if (index < 0 || index >= length) {
-            throw new IndexOutOfBoundsException("Index " + index + " out of bounds for length " + length);
+            throw indexError(index, length);
         }
         return index;
     }
 
     public static int checkFromToIndex(int fromIndex, int toIndex, int length) {
         if (fromIndex < 0 || fromIndex > toIndex || toIndex > length) {
-            throw new IndexOutOfBoundsException(
-                    "Range [" + fromIndex + ", " + toIndex + ") out of bounds for length " + length);
+            throw fromToError(fromIndex, toIndex, length);
         }
         return fromIndex;
     }
 
     public static long checkFromToIndex(long fromIndex, long toIndex, long length) {
         if (fromIndex < 0 || fromIndex > toIndex || toIndex > length) {
-            throw new IndexOutOfBoundsException(
-                    "Range [" + fromIndex + ", " + toIndex + ") out of bounds for length " + length);
+            throw fromToError(fromIndex, toIndex, length);
         }
         return fromIndex;
     }
 
     public static int checkFromIndexSize(int fromIndex, int size, int length) {
-        if (fromIndex < 0 || size < 0 || size > length - fromIndex) {
-            throw new IndexOutOfBoundsException(
-                    "Range [" + fromIndex + ", " + fromIndex + " + " + size + ") out of bounds for length " + length);
+        // A negative length is tested first, so that length - fromIndex cannot wrap around.
+        if (length < 0 || fromIndex < 0 || size < 0 || size > length - fromIndex) {
+            throw fromSizeError(fromIndex, size, length);
         }
         return fromIndex;
     }
 
     public static long checkFromIndexSize(long fromIndex, long size, long length) {
-        if (fromIndex < 0 || size < 0 || size > length - fromIndex) {
-            throw new IndexOutOfBoundsException(
-                    "Range [" + fromIndex + ", " + fromIndex + " + " + size + ") out of bounds for length " + length);
+        if (length < 0 || fromIndex < 0 || size < 0 || size > length - fromIndex) {
+            throw fromSizeError(fromIndex, size, length);
         }
         return fromIndex;
+    }
+
+    // The messages are built out of line, which keeps the checks small enough to inline.
+    private static IndexOutOfBoundsException indexError(int index, int length) {
+        return indexError((long) index, (long) length);
+    }
+
+    private static IndexOutOfBoundsException indexError(long index, long length) {
+        return new IndexOutOfBoundsException("Index " + index + " out of bounds for length " + length);
+    }
+
+    private static IndexOutOfBoundsException fromToError(long fromIndex, long toIndex, long length) {
+        return rangeError(fromIndex + ", " + toIndex, length);
+    }
+
+    private static IndexOutOfBoundsException fromSizeError(long fromIndex, long size, long length) {
+        return rangeError(fromIndex + ", " + fromIndex + " + " + size, length);
+    }
+
+    private static IndexOutOfBoundsException rangeError(String range, long length) {
+        return new IndexOutOfBoundsException("Range [" + range + ") out of bounds for length " + length);
     }
 }

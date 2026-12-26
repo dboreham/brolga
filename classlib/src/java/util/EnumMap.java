@@ -251,50 +251,36 @@ public class EnumMap<K extends Enum<K>, V> extends AbstractMap<K, V> implements 
 
                 @Override
                 public boolean contains(Object o) {
-                    if (!(o instanceof Map.Entry<?, ?>)) {
-                        return false;
-                    }
-                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) o;
-                    Object key = e.getKey();
-                    Class<?> cls = key.getClass();
-                    if (cls != keyType && cls.getSuperclass() != keyType) {
-                        return false;
-                    }
-                    int index = ((Enum<?>) key).ordinal();
-                    if (!provided[index]) {
-                        return false;
-                    }
-                    // Read first, because the entry's getValue may change the map.
-                    Object stored = data[index];
-                    return matches(e.getValue(), stored);
-                }
-
-                // brolgac: the entry's value is asked about the stored one.
-                private boolean matches(Object value, Object stored) {
-                    return value == null ? stored == null : value.equals(stored);
+                    return slotOf(o) >= 0;
                 }
 
                 @Override
                 public boolean remove(Object o) {
-                    if (!(o instanceof Map.Entry<?, ?>)) {
+                    int index = slotOf(o);
+                    if (index < 0) {
                         return false;
                     }
-                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) o;
+                    provided[index] = false;
+                    data[index] = null;
+                    size--;
+                    return true;
+                }
 
-                    Object key = e.getKey();
-                    Class<?> cls = key.getClass();
-                    if (cls != keyType && cls.getSuperclass() != keyType) {
-                        return false;
+                // Where the mapping o names is held, or -1. It reads o's key and value once each
+                // before looking, since either read may change the map.
+                private int slotOf(Object o) {
+                    if (!(o instanceof Map.Entry<?, ?> entry)) {
+                        return -1;
+                    }
+                    Object key = entry.getKey();
+                    Object value = entry.getValue();
+                    if (!keyType.isInstance(key)) {
+                        return -1;
                     }
                     int index = ((Enum<?>) key).ordinal();
-                    if (provided[index] && matches(e.getValue(), data[index])) {
-                        provided[index] = false;
-                        data[index] = null;
-                        size--;
-                        return true;
-                    } else {
-                        return false;
-                    }
+                    boolean held = provided[index]
+                            && (value == null ? data[index] == null : value.equals(data[index]));
+                    return held ? index : -1;
                 }
 
                 @Override

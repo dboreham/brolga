@@ -23,14 +23,13 @@ public class LongAccumulator extends Number implements Serializable {
     }
 
     public void accumulate(long x) {
-        while (true) {
-            long old = value;
-            long next = function.applyAsLong(old, x);
-            if (value == old) {
-                value = next;
-                return;
-            }
-        }
+        long old;
+        long next;
+        do {
+            old = value;
+            next = function.applyAsLong(old, x);
+        } while (value != old);
+        value = next;
     }
 
     public long get() {

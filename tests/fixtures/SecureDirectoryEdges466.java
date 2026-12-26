@@ -63,7 +63,7 @@ public class SecureDirectoryEdges466 {
                 try {
                     targets.put(fd.getFileName().toString(), Files.readSymbolicLink(fd).toString());
                 } catch (NoSuchFileException ignored) {
-                    targets.put(fd.getFileName().toString(), "closed probe descriptor");
+                    // It closed since the listing, so nothing holds it.
                 }
             }
         }

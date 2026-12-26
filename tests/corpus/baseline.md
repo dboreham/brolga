@@ -13,11 +13,11 @@
 | commonmark-java | hard | e3ed39956f03 | 134 | 1 / 1 | 172 / 172 | 904 / 904 | 0 | 0 | 0 | 0 |
 | minimal-json | hard | c091e6985620 | 15 | 1 / 1 | 21 / 22 | 289 / 290 | 1 | 1 | 1 | 0 |
 | exp4j | hard | 4657309f9cd9 | 19 | 1 / 1 | 58 / 58 | 174 / 174 | 0 | 0 | 0 | 0 |
-| snakeyaml-engine | hard | a3c49d95687c | 137 | 1 / 1 | 225 / 226 | 1068 / 1069 | 1 | 1 | 1 | 0 |
+| snakeyaml-engine | hard | a3c49d95687c | 137 | 1 / 1 | 226 / 226 | 1069 / 1069 | 0 | 0 | 0 | 0 |
 | commons-cli | hard | d74613321325 | 36 | 1 / 1 | 43 / 47 | 587 / 593 | 10 | 6 | 3 | 0 |
-| jbock | hard | 1ccf59c277d4 | 36 | 1 / 1 | 48 / 49 | 306 / 307 | 1 | 1 | 1 | 0 |
-| gson | hard | fcd416909db2 | 85 | 1 / 1 | 162 / 208 | 1094 / 1217 | 363 | 97 | 23 | 0 |
-| teavm-classlib | candidate | 96bc6bd76fb9 | 1079 | 1 / 1 | 1328 / 1537 | 11877 / 13129 | 3258 | 825 | 16 | 136 |
+| jbock | hard | 1ccf59c277d4 | 36 | 1 / 1 | 49 / 49 | 307 / 307 | 0 | 0 | 0 | 0 |
+| gson | hard | fcd416909db2 | 85 | 1 / 1 | 164 / 208 | 1100 / 1217 | 353 | 90 | 20 | 0 |
+| teavm-classlib | candidate | 96bc6bd76fb9 | 1079 | 1 / 1 | 1332 / 1537 | 11903 / 13129 | 3215 | 807 | 11 | 136 |
 
 ## Failures
 
@@ -25,7 +25,7 @@ None.
 
 ## Merged Ranked Gaps (Corpus Programs, Top 40)
 
-Across avian, benchmarksgame, are-we-fast-yet, j2cl-integration, commonmark-java, minimal-json, exp4j, snakeyaml-engine, commons-cli, jbock, gson. Ranked by program classes, then sources, methods and occurrences. 108 distinct gaps in all.
+Across avian, benchmarksgame, are-we-fast-yet, j2cl-integration, commonmark-java, minimal-json, exp4j, snakeyaml-engine, commons-cli, jbock, gson. Ranked by program classes, then sources, methods and occurrences. 99 distinct gaps in all.
 
 | # | Gap | Sources | Classes | Methods | Occurrences |
 | --- | --- | --- | --- | --- | --- |
@@ -64,15 +64,15 @@ Across avian, benchmarksgame, are-we-fast-yet, j2cl-integration, commonmark-java
 | 33 | `interface java/lang/reflect/ParameterizedType.getOwnerType()Ljava/lang/reflect/Type; (missing class)` | 1 | 2 | 4 | 5 |
 | 34 | `interface java/lang/reflect/TypeVariable.getGenericDeclaration()Ljava/lang/reflect/GenericDeclaration; (missing class)` | 1 | 2 | 3 | 4 |
 | 35 | `virtual java/lang/Class.getTypeParameters()[Ljava/lang/reflect/TypeVariable;` | 1 | 2 | 3 | 3 |
-| 36 | `class java/net/URI` | 1 | 2 | 3 | 3 |
-| 37 | `class java/sql/Time` | 1 | 2 | 3 | 3 |
-| 38 | `virtual java/lang/Class.getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;` | 1 | 2 | 2 | 4 |
-| 39 | `virtual java/lang/Class.getGenericInterfaces()[Ljava/lang/reflect/Type;` | 1 | 2 | 2 | 3 |
-| 40 | `virtual java/lang/Class.getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;` | 1 | 2 | 2 | 3 |
+| 36 | `class java/sql/Time` | 1 | 2 | 3 | 3 |
+| 37 | `virtual java/lang/Class.getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;` | 1 | 2 | 2 | 4 |
+| 38 | `virtual java/lang/Class.getGenericInterfaces()[Ljava/lang/reflect/Type;` | 1 | 2 | 2 | 3 |
+| 39 | `virtual java/lang/Class.getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;` | 1 | 2 | 2 | 3 |
+| 40 | `interface java/lang/reflect/Type.toString()Ljava/lang/String; (missing class)` | 1 | 2 | 2 | 2 |
 
 ## Merged Missing JDK Classes (Corpus Programs, Top 40)
 
-25 classes in all.
+21 classes in all.
 
 | # | Class | Sources | Classes | Methods |
 | --- | --- | --- | --- | --- |
@@ -87,20 +87,16 @@ Across avian, benchmarksgame, are-we-fast-yet, j2cl-integration, commonmark-java
 | 9 | `java/lang/reflect/Modifier` | 1 | 4 | 7 |
 | 10 | `java/sql/Date` | 1 | 4 | 5 |
 | 11 | `java/sql/Timestamp` | 1 | 4 | 5 |
-| 12 | `java/net/URI` | 2 | 3 | 5 |
-| 13 | `java/lang/reflect/Array` | 2 | 3 | 4 |
-| 14 | `java/lang/reflect/TypeVariable` | 1 | 3 | 9 |
-| 15 | `java/lang/reflect/AccessibleObject` | 1 | 3 | 3 |
-| 16 | `java/lang/reflect/InvocationTargetException` | 1 | 3 | 3 |
-| 17 | `java/io/ObjectInputStream` | 2 | 2 | 2 |
-| 18 | `java/net/InetAddress` | 1 | 2 | 4 |
-| 19 | `java/sql/Time` | 1 | 2 | 3 |
-| 20 | `java/io/ObjectStreamClass` | 1 | 1 | 1 |
-| 21 | `java/lang/invoke/SerializedLambda` | 1 | 1 | 1 |
-| 22 | `java/lang/reflect/Member` | 1 | 1 | 1 |
-| 23 | `java/net/MalformedURLException` | 1 | 1 | 1 |
-| 24 | `java/net/URISyntaxException` | 1 | 1 | 1 |
-| 25 | `java/net/URLDecoder` | 1 | 1 | 1 |
+| 12 | `java/lang/reflect/Array` | 2 | 3 | 4 |
+| 13 | `java/lang/reflect/TypeVariable` | 1 | 3 | 9 |
+| 14 | `java/lang/reflect/AccessibleObject` | 1 | 3 | 3 |
+| 15 | `java/lang/reflect/InvocationTargetException` | 1 | 3 | 3 |
+| 16 | `java/io/ObjectInputStream` | 2 | 2 | 2 |
+| 17 | `java/sql/Time` | 1 | 2 | 3 |
+| 18 | `java/io/ObjectStreamClass` | 1 | 1 | 1 |
+| 19 | `java/lang/invoke/SerializedLambda` | 1 | 1 | 1 |
+| 20 | `java/lang/reflect/Member` | 1 | 1 | 1 |
+| 21 | `java/net/MalformedURLException` | 1 | 1 | 1 |
 
 ## Compiler Gaps (Corpus Programs)
 
@@ -159,9 +155,7 @@ No gaps.
 
 ### snakeyaml-engine
 
-| # | Gap | Classes | Methods | Occurrences |
-| --- | --- | --- | --- | --- |
-| 1 | `static java/net/URLDecoder.decode(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; (missing class)` | 1 | 1 | 1 |
+No gaps.
 
 ### commons-cli
 
@@ -176,9 +170,7 @@ No gaps.
 
 ### jbock
 
-| # | Gap | Classes | Methods | Occurrences |
-| --- | --- | --- | --- | --- |
-| 1 | `static java/net/URI.create(Ljava/lang/String;)Ljava/net/URI; (missing class)` | 1 | 1 | 1 |
+No gaps.
 
 ### gson
 
@@ -212,7 +204,7 @@ No gaps.
 
 ## Library: teavm-classlib
 
-Classes clean 1328 / 1537, methods clean 11877 / 13129, 3258 findings in 825 distinct gaps.
+Classes clean 1332 / 1537, methods clean 11903 / 13129, 3215 findings in 807 distinct gaps.
 
 ### Compiler Gaps
 
@@ -243,7 +235,7 @@ Coupling columns count the package's classes that reference each missing third-p
 | impl.tz | 19 / 26 | 168 / 189 | 72 | 0 | 0 |  | 2 | 1 |  |  |  |  |  |  | 1 |  | 3 |  |  |
 | impl.unicode | 15 / 35 | 84 / 179 | 476 | 0 | 2 |  |  |  |  | 3 |  |  |  |  |  | 2 | 17 |  |  |
 | java.awt | 3 / 3 | 12 / 12 | 0 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| java.io | 49 / 54 | 535 / 590 | 94 | 0 | 2 |  |  |  |  |  |  |  |  |  |  |  |  | 4 |  |
+| java.io | 49 / 54 | 537 / 590 | 79 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  | 4 |  |
 | java.lang | 86 / 120 | 1055 / 1320 | 574 | 0 | 3 |  |  | 8 | 7 |  | 4 |  | 4 | 4 |  |  | 4 | 8 |  |
 | java.lang.annotation | 7 / 7 | 10 / 10 | 0 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | java.lang.invoke | 10 / 11 | 30 / 31 | 1 | 0 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
@@ -256,13 +248,13 @@ Coupling columns count the package's classes that reference each missing third-p
 | java.nio.channels | 8 / 8 | 3 / 3 | 0 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | java.nio.charset | 15 / 15 | 97 / 97 | 0 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | java.nio.charset.impl | 16 / 16 | 57 / 57 | 0 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| java.nio.file | 31 / 32 | 147 / 150 | 6 | 0 | 2 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| java.nio.file | 31 / 32 | 149 / 150 | 2 | 0 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | java.nio.file.attribute | 3 / 3 | 11 / 11 | 0 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | java.nio.file.impl | 3 / 8 | 61 / 86 | 67 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  | 5 |  |
 | java.nio.file.spi | 1 / 1 | 8 / 8 | 0 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | java.security | 10 / 11 | 30 / 32 | 7 | 0 | 0 |  |  |  | 1 |  |  |  |  | 1 |  |  |  |  |  |
 | java.text | 50 / 53 | 432 / 437 | 5 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  | 3 |  |  |
-| java.util | 247 / 265 | 2612 / 2689 | 214 | 0 | 3 |  |  |  | 2 |  |  |  |  | 5 |  |  | 3 |  |  |
+| java.util | 251 / 265 | 2634 / 2689 | 190 | 0 | 1 |  |  |  | 2 |  |  |  |  | 5 |  |  | 3 |  |  |
 | java.util.concurrent | 29 / 32 | 237 / 250 | 14 | 0 | 1 |  |  |  |  |  |  |  |  |  |  |  |  | 2 |  |
 | java.util.concurrent.atomic | 11 / 14 | 145 / 148 | 6 | 0 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | java.util.function | 43 / 43 | 75 / 75 | 0 | 0 | 0 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
@@ -311,42 +303,37 @@ Coupling columns count the package's classes that reference each missing third-p
 | 23 | `class org/teavm/jso/typedarrays/Int16Array` | 5 | 8 | 8 |
 | 24 | `virtual org/teavm/interop/Address.toStructure()Lorg/teavm/interop/Structure; (missing class)` | 5 | 5 | 6 |
 | 25 | `virtual org/teavm/runtime/reflect/ClassInfo.primitiveKind()I (missing class)` | 4 | 21 | 21 |
-| 26 | `missing class java/lang/ref/WeakReference, the superclass of org/teavm/classlib/java/util/TWeakHashMap$Entry` | 4 | 19 | 19 |
-| 27 | `interface org/teavm/runtime/fs/VirtualFile.isDirectory()Z (missing class)` | 4 | 12 | 12 |
-| 28 | `virtual org/teavm/interop/Address.putInt(I)V (missing class)` | 4 | 11 | 14 |
-| 29 | `virtual org/teavm/interop/Address.putLong(J)V (missing class)` | 4 | 11 | 14 |
-| 30 | `virtual org/teavm/interop/Address.getInt()I (missing class)` | 4 | 10 | 10 |
-| 31 | `virtual org/teavm/interop/Address.getLong()J (missing class)` | 4 | 10 | 10 |
-| 32 | `virtual org/teavm/runtime/StringInfo.getStringObject()Ljava/lang/String; (missing class)` | 4 | 8 | 10 |
-| 33 | `class org/teavm/platform/metadata/StringResource` | 4 | 8 | 10 |
-| 34 | `special org/teavm/jso/typedarrays/BigInt64Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
-| 35 | `special org/teavm/jso/typedarrays/Float32Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
-| 36 | `special org/teavm/jso/typedarrays/Float64Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
-| 37 | `special org/teavm/jso/typedarrays/Int16Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
-| 38 | `special org/teavm/jso/typedarrays/Int32Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
-| 39 | `special org/teavm/jso/typedarrays/Uint16Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
-| 40 | `class org/teavm/jso/typedarrays/BigInt64Array` | 4 | 7 | 7 |
+| 26 | `interface org/teavm/runtime/fs/VirtualFile.isDirectory()Z (missing class)` | 4 | 12 | 12 |
+| 27 | `virtual org/teavm/interop/Address.putInt(I)V (missing class)` | 4 | 11 | 14 |
+| 28 | `virtual org/teavm/interop/Address.putLong(J)V (missing class)` | 4 | 11 | 14 |
+| 29 | `virtual org/teavm/interop/Address.getInt()I (missing class)` | 4 | 10 | 10 |
+| 30 | `virtual org/teavm/interop/Address.getLong()J (missing class)` | 4 | 10 | 10 |
+| 31 | `virtual org/teavm/runtime/StringInfo.getStringObject()Ljava/lang/String; (missing class)` | 4 | 8 | 10 |
+| 32 | `class org/teavm/platform/metadata/StringResource` | 4 | 8 | 10 |
+| 33 | `special org/teavm/jso/typedarrays/BigInt64Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
+| 34 | `special org/teavm/jso/typedarrays/Float32Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
+| 35 | `special org/teavm/jso/typedarrays/Float64Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
+| 36 | `special org/teavm/jso/typedarrays/Int16Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
+| 37 | `special org/teavm/jso/typedarrays/Int32Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
+| 38 | `special org/teavm/jso/typedarrays/Uint16Array.<init>(Lorg/teavm/jso/typedarrays/ArrayBuffer;II)V (missing class)` | 4 | 7 | 7 |
+| 39 | `class org/teavm/jso/typedarrays/BigInt64Array` | 4 | 7 | 7 |
+| 40 | `class org/teavm/jso/typedarrays/Float32Array` | 4 | 7 | 7 |
 
 ### Missing JDK Classes (Top 40)
 
 | # | Class | Classes | Methods |
 | --- | --- | --- | --- |
 | 1 | `java/lang/reflect/Array` | 6 | 9 |
-| 2 | `java/lang/ref/WeakReference` | 4 | 19 |
-| 3 | `java/lang/annotation/Annotation` | 4 | 9 |
-| 4 | `java/lang/reflect/Modifier` | 4 | 5 |
-| 5 | `org/w3c/dom/Element` | 2 | 2 |
-| 6 | `java/lang/ref/ReferenceQueue` | 1 | 3 |
-| 7 | `java/net/URI` | 1 | 3 |
-| 8 | `org/w3c/dom/NodeList` | 1 | 3 |
-| 9 | `java/nio/file/FileSystemNotFoundException` | 1 | 2 |
-| 10 | `java/lang/invoke/MethodHandleInfo` | 1 | 1 |
-| 11 | `java/net/URISyntaxException` | 1 | 1 |
-| 12 | `java/nio/file/ProviderNotFoundException` | 1 | 1 |
-| 13 | `java/util/WeakHashMap` | 1 | 1 |
-| 14 | `java/util/zip/ZipEntry` | 1 | 1 |
-| 15 | `java/util/zip/ZipInputStream` | 1 | 1 |
-| 16 | `org/w3c/dom/Node` | 1 | 1 |
+| 2 | `java/lang/annotation/Annotation` | 4 | 9 |
+| 3 | `java/lang/reflect/Modifier` | 4 | 5 |
+| 4 | `org/w3c/dom/Element` | 2 | 2 |
+| 5 | `org/w3c/dom/NodeList` | 1 | 3 |
+| 6 | `java/lang/invoke/MethodHandleInfo` | 1 | 1 |
+| 7 | `java/nio/file/ProviderNotFoundException` | 1 | 1 |
+| 8 | `java/util/WeakHashMap` | 1 | 1 |
+| 9 | `java/util/zip/ZipEntry` | 1 | 1 |
+| 10 | `java/util/zip/ZipInputStream` | 1 | 1 |
+| 11 | `org/w3c/dom/Node` | 1 | 1 |
 
 ### Missing Third-Party Classes by Package
 

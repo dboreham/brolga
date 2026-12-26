@@ -1,5 +1,6 @@
 package java.util.random;
 
+import java.security.SecureRandom;
 import java.util.List;
 import java.util.Objects;
 import java.util.Random;
@@ -42,7 +43,7 @@ final class RandomAlgorithms {
             new Algorithm("L64X256MixRandom", missing("L64X256MixRandom"),
                     RandomGenerator.SplittableGenerator.class),
             new Algorithm("Random", Random::new, RandomGenerator.class),
-            new Algorithm("SecureRandom", missing("SecureRandom"), RandomGenerator.class),
+            new Algorithm("SecureRandom", SecureRandom::new, RandomGenerator.class),
             new Algorithm("SplittableRandom", SplittableRandom::new,
                     RandomGenerator.SplittableGenerator.class),
             new Algorithm("Xoroshiro128PlusPlus", missing("Xoroshiro128PlusPlus"),

@@ -9,12 +9,15 @@ use crate::runtime_writes::write_field;
 use crate::stack_text::integer_text;
 use crate::{
     Piece, alloc_string_joined,
-    frame_format::{FrameTable, METHOD_HIDDEN, METHOD_LIBRARY, METHOD_LOGGER, Reader},
+    frame_format::{
+        FrameTable, METHOD_HIDDEN, METHOD_LIBRARY, METHOD_LOGGER, NULL_ASSIGN_FIELD, NULL_FIXED,
+        NULL_INVOKE, NULL_READ_FIELD, Reader, SOURCE_EXPRESSION, SOURCE_NONE, SOURCE_RESULT,
+    },
     gc::{
         ARRAY_PAYLOAD_OFFSET, ClassMeta, JrtArrayHeader, JrtObjectHeader,
-        THROWABLE_BACKTRACE_OFFSET, THROWABLE_STACK_TRACE_DISABLED_OFFSET,
-        THROWABLE_STACK_TRACE_OFFSET, for_each_return_address, jrt_alloc_array, runtime_class_meta,
-        with_gc_roots,
+        THROWABLE_BACKTRACE_OFFSET, THROWABLE_DETAIL_MSG_OFFSET,
+        THROWABLE_STACK_TRACE_DISABLED_OFFSET, THROWABLE_STACK_TRACE_OFFSET,
+        for_each_return_address, jrt_alloc_array, runtime_class_meta, with_gc_roots,
     },
 };
 
@@ -42,6 +45,18 @@ struct Frames {
     sites: Vec<(usize, u32)>,
     frames: Vec<Frame>,
     methods: Vec<Method>,
+    messages: Vec<Message>,
+    /// `(frame, message)` of each frame that reports a null, sorted by frame.
+    reports: Vec<(u32, u32)>,
+}
+
+/// What a `NullPointerException` raised at a frame says.
+#[derive(Clone, Copy)]
+struct Message {
+    action: u32,
+    name: &'static [u8],
+    source: u32,
+    text: &'static [u8],
 }
 
 thread_local! {
@@ -99,6 +114,33 @@ fn decode(stream: &'static [u8], funcs: &[*const u8]) -> Option<Frames> {
             caller: r.optional(),
         });
     }
+    let mut messages = Vec::new();
+    let count = r.number() as usize;
+    messages.try_reserve_exact(count).ok()?;
+    for _ in 0..count {
+        let action = r.number();
+        let name = strings[r.number() as usize];
+        let source = r.number();
+        let text: &[u8] = if source == SOURCE_NONE {
+            b""
+        } else {
+            strings[r.number() as usize]
+        };
+        messages.push(Message {
+            action,
+            name,
+            source,
+            text,
+        });
+    }
+    let mut reports = Vec::new();
+    let count = r.number() as usize;
+    reports.try_reserve_exact(count).ok()?;
+    let mut frame = 0;
+    for _ in 0..count {
+        frame += r.number();
+        reports.push((frame, r.number()));
+    }
     let func_count = r.number() as usize;
     assert_eq!(
         func_count,
@@ -137,6 +179,8 @@ fn decode(stream: &'static [u8], funcs: &[*const u8]) -> Option<Frames> {
         sites,
         frames,
         methods,
+        messages,
+        reports,
     })
 }
 
@@ -247,6 +291,17 @@ impl Frames {
             .binary_search_by_key(&ret_pc, |&(pc, _)| pc)
             .ok()
             .map(|i| self.sites[i].1)
+    }
+
+    /// The message of the frame that the call returning to `pc` stands for, after `skip` of its
+    /// frames.
+    fn message_at(&self, pc: usize, skip: usize) -> Option<Message> {
+        let frame = self.chain(self.chain_at(pc)?).nth(skip)?;
+        let found = self
+            .reports
+            .binary_search_by_key(&frame, |&(f, _)| f)
+            .ok()?;
+        Some(self.messages[self.reports[found].1 as usize])
     }
 
     /// The frames of chain `id`, innermost first.
@@ -464,6 +519,54 @@ pub(crate) unsafe fn fill_in_stack_trace(exc: *mut JrtObjectHeader) {
         write_field::<*mut JrtObjectHeader>(exc, THROWABLE_BACKTRACE_OFFSET, backtrace);
         write_field::<*mut JrtObjectHeader>(exc, THROWABLE_STACK_TRACE_OFFSET, ptr::null_mut());
     }
+}
+
+/// Gives `exc`, a `NullPointerException` the running code has just raised for a null reference,
+/// the message of the call that found it. A call in the library has none.
+///
+/// # Safety
+/// `exc` must point to a valid `Throwable`.
+pub(crate) unsafe fn describe_null_pointer(exc: *mut JrtObjectHeader) {
+    // SAFETY: Caller guarantees `exc` is a `Throwable`, whose backtrace is null or a `long[]`.
+    let backtrace = unsafe {
+        let field = (exc as *const u8).add(THROWABLE_BACKTRACE_OFFSET);
+        long_array_slice(*field.cast::<*const JrtObjectHeader>())
+    };
+    let &[skip, pc, ..] = backtrace else {
+        return;
+    };
+    let message = with_frames(|frames| frames.message_at(pc as usize, skip as usize));
+    let Some(message) = message else {
+        return;
+    };
+    let (before, after) = match message.action {
+        NULL_INVOKE => ("Cannot invoke \"", "\""),
+        NULL_READ_FIELD => ("Cannot read field \"", "\""),
+        NULL_ASSIGN_FIELD => ("Cannot assign field \"", "\""),
+        NULL_FIXED => ("", ""),
+        other => panic!("the compiler writes no null action {other}"),
+    };
+    let (cause, end) = match message.source {
+        SOURCE_NONE => ("", ""),
+        SOURCE_EXPRESSION => (" because \"", "\" is null"),
+        SOURCE_RESULT => (" because the return value of \"", "\" is null"),
+        other => panic!("the compiler writes no null source {other}"),
+    };
+    let pieces = [
+        Piece::Text(before),
+        Piece::Text(table_text(message.name)),
+        Piece::Text(after),
+        Piece::Text(cause),
+        Piece::Text(table_text(message.text)),
+        Piece::Text(end),
+    ];
+    with_gc_roots([exc], |_| {
+        let text = alloc_string_joined(&pieces);
+        // SAFETY: `Throwable` stores `detailMessage` at `THROWABLE_DETAIL_MSG_OFFSET`.
+        unsafe {
+            write_field::<*mut JrtObjectHeader>(exc, THROWABLE_DETAIL_MSG_OFFSET, text);
+        }
+    });
 }
 
 /// A zeroed `long[]` of `len` elements, or null with `OutOfMemoryError` pending.
@@ -827,6 +930,242 @@ pub unsafe extern "C" fn jrt_stack_trace_writable(exc: *mut JrtObjectHeader) -> 
     }
 }
 
+// `StackWalker`'s natives: a cursor into the live stack, read a few frames at a time, and the
+// tables that only a program asking for them registers. They stand after the code every program
+// links, so that its line numbers, and with them its bytes, stay what they were.
+use crate::gc::{current_frame_pointer, trace_end, walk_frames, walk_frames_above, with_gc};
+use std::cell::Cell;
+
+/// Visits the return address of each call on the running stack with the frame pointer of the
+/// function it returns into, innermost first, until `visit` returns false. With `from`, one of
+/// those pointers, it starts at that function's caller.
+#[inline(never)]
+fn for_each_frame(from: Option<usize>, visit: impl FnMut(usize, usize) -> bool) {
+    // Read in this function: without optimization a closure or shim would return its own frame's.
+    let entry_fp = current_frame_pointer();
+    let top = with_gc(|state| trace_end(state.stack_top_fp, state.trace_top_fp));
+    match from {
+        Some(fp) => walk_frames_above(top, fp, visit),
+        None => walk_frames(top, entry_fp, visit),
+    };
+}
+
+/// The elements of a walk's cursor, ahead of the frame handles in the same `long[]`: the frame
+/// pointer and return address of the compiled function the walk stands in, and how many frames
+/// of that address's chain are behind it.
+const CURSOR_LEN: usize = 3;
+
+/// The elements ahead of the frame handles: the cursor, then the top of the stack it points
+/// into.
+const HEADER_LEN: usize = CURSOR_LEN + 1;
+
+/// The top of the running native stack, which no other live stack shares.
+fn this_stack() -> u64 {
+    with_gc(|state| state.stack_top_fp) as u64
+}
+
+/// A cursor's frame pointer means nothing on another stack. Java checks the walking thread, and
+/// only library code could give one `Thread` to two stacks.
+fn assert_walks_stack(recorded: u64) {
+    assert!(
+        recorded == this_stack(),
+        "a walk is read on the stack that opened it"
+    );
+}
+
+/// The Java frames between a native that starts at the top of the stack and the first frame it
+/// reports: for `open`, `StackWalker.run` and the public method that called it; for
+/// `callerFrame`, `getCallerClass` and the method that called it. Inlining keeps both.
+const FRAMES_BEFORE_START: usize = 2;
+
+/// Calls `visit` with each visible frame outwards from `cursor`, or from the first frame past
+/// `FRAMES_BEFORE_START` when `cursor` is `None`, until it returns false. The second argument is
+/// the cursor that starts at that frame.
+fn visit_frames(cursor: Option<[u64; CURSOR_LEN]>, mut visit: impl FnMut(u32, [u64; 3]) -> bool) {
+    with_frames(|frames| {
+        let mut before = if cursor.is_some() {
+            0
+        } else {
+            FRAMES_BEFORE_START
+        };
+        let mut at = |fp: usize, pc: usize, chain: u32, skip: usize| {
+            for (i, frame) in frames.chain(chain).enumerate().skip(skip) {
+                if frames.hidden(frame) {
+                    continue;
+                }
+                if before > 0 {
+                    before -= 1;
+                    continue;
+                }
+                if !visit(frame, [fp as u64, pc as u64, i as u64]) {
+                    return false;
+                }
+            }
+            true
+        };
+        if let Some([fp, pc, skip]) = cursor {
+            let chain = frames
+                .chain_at(pc as usize)
+                .expect("a cursor holds a return address in the frame table");
+            if !at(fp as usize, pc as usize, chain, skip as usize) {
+                return;
+            }
+        }
+        for_each_frame(cursor.map(|c| c[0] as usize), |fp, pc| {
+            frames.chain_at(pc).is_none_or(|chain| at(fp, pc, chain, 0))
+        });
+    });
+}
+
+/// The elements of the `long[]` `buffer`.
+///
+/// # Safety
+/// `buffer` must be a valid `long[]` that outlives the slice and has no other reference to it.
+unsafe fn long_array_mut<'a>(buffer: *mut JrtObjectHeader) -> &'a mut [u64] {
+    // SAFETY: Caller guarantees `buffer` is a valid `long[]` with no other reference.
+    unsafe {
+        let len = (*(buffer as *const JrtArrayHeader)).length as usize;
+        let data = (buffer as *mut u8).add(ARRAY_PAYLOAD_OFFSET) as *mut u64;
+        slice::from_raw_parts_mut(data, len)
+    }
+}
+
+/// `StackWalker.open(long[])`: sets the cursor at the head of `buffer` to the frame that called
+/// the walk. Returns false when the allocator refuses the memory to decode the frame table.
+///
+/// # Safety
+/// `buffer` must be a `long[]` of at least `HEADER_LEN` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_stack_walk_open(buffer: *mut JrtObjectHeader) -> i32 {
+    if !try_decode() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `buffer` is a `long[]`, which only this walk holds.
+    let buffer = unsafe { long_array_mut(buffer) };
+    buffer[CURSOR_LEN] = this_stack();
+    visit_frames(None, |_, cursor| {
+        buffer[..CURSOR_LEN].copy_from_slice(&cursor);
+        false
+    });
+    1
+}
+
+/// `StackWalker.next(long[])`: writes the next frame handles after the cursor, as many as fit,
+/// moves the cursor past them and returns their number. 0 at the end of the stack.
+///
+/// # Safety
+/// `buffer` must be a `long[]` that `jrt_stack_walk_open` filled, with the frame that opened it
+/// still active.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_stack_walk_next(buffer: *mut JrtObjectHeader) -> i32 {
+    // SAFETY: Caller guarantees `buffer` is a `long[]`, which only this walk holds.
+    let buffer = unsafe { long_array_mut(buffer) };
+    let (header, handles) = buffer.split_at_mut(HEADER_LEN);
+    let (cursor, stack) = header.split_at_mut(CURSOR_LEN);
+    if cursor[0] == 0 {
+        return 0;
+    }
+    assert_walks_stack(stack[0]);
+    let start = [cursor[0], cursor[1], cursor[2]];
+    let mut count = 0;
+    let mut rest = None;
+    visit_frames(Some(start), |frame, here| {
+        if count == handles.len() {
+            rest = Some(here);
+            return false;
+        }
+        handles[count] = u64::from(frame);
+        count += 1;
+        true
+    });
+    cursor.copy_from_slice(&rest.unwrap_or([0; CURSOR_LEN]));
+    i32::try_from(count).expect("a batch is a few frames")
+}
+
+/// `StackWalker.callerFrame()`: the frame that called the method that called `getCallerClass`,
+/// -1 when the stack has none, or -2 when the allocator refuses the memory to decode the frame
+/// table.
+#[unsafe(no_mangle)]
+pub extern "C" fn jrt_stack_walk_caller() -> i64 {
+    if !try_decode() {
+        return -2;
+    }
+    let mut caller = -1;
+    visit_frames(None, |frame, _| {
+        caller = i64::from(frame);
+        false
+    });
+    caller
+}
+
+thread_local! {
+    /// The class record of each method of the frame table, in a program that reports them.
+    static METHOD_CLASSES: Cell<*const *const ClassMeta> = const { Cell::new(ptr::null()) };
+    /// The descriptor of each method of the frame table, in a program that reports them: an
+    /// offset for each method and one past the last, then the bytes the offsets are into.
+    static METHOD_DESCRIPTORS: Cell<*const u32> = const { Cell::new(ptr::null()) };
+}
+
+/// Registers the class records `frameClassObject` reads.
+///
+/// # Safety
+/// `classes` must hold one class record pointer for each method of the frame table, for the rest
+/// of the run.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_init_frame_classes(classes: *const *const ClassMeta) {
+    METHOD_CLASSES.set(classes);
+}
+
+/// Registers the descriptors `frameDescriptor` reads.
+///
+/// # Safety
+/// `descriptors` must be laid out as `METHOD_DESCRIPTORS` describes, for the rest of the run.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_init_frame_descriptors(descriptors: *const u32) {
+    METHOD_DESCRIPTORS.set(descriptors);
+}
+
+/// The index of the method of frame `handle`.
+fn method_of(handle: i64) -> usize {
+    with_frames(|f| f.frames[frame_index(handle) as usize].method as usize)
+}
+
+/// `StackWalker.frameClassObject(long)`: the `Class` of the frame's class.
+#[unsafe(no_mangle)]
+pub extern "C" fn jrt_stack_walk_class(frame: i64) -> *mut JrtObjectHeader {
+    let _entry = crate::throw_guard::enter_runtime_entry!(jrt_stack_walk_class);
+    let classes = METHOD_CLASSES.get();
+    assert!(
+        !classes.is_null(),
+        "a program that asks registers the classes"
+    );
+    // SAFETY: `jrt_init_frame_classes`'s caller guarantees one record per method.
+    let meta = unsafe { *classes.add(method_of(frame)) };
+    // SAFETY: `meta` is one of the program's static class records.
+    unsafe { crate::jrt_class_for_meta(meta) }
+}
+
+/// `StackWalker.frameDescriptor(long)`: the method descriptor of the frame's method.
+#[unsafe(no_mangle)]
+pub extern "C" fn jrt_stack_walk_descriptor(frame: i64) -> *mut JrtObjectHeader {
+    let _entry = crate::throw_guard::enter_runtime_entry!(jrt_stack_walk_descriptor);
+    let offsets = METHOD_DESCRIPTORS.get();
+    assert!(
+        !offsets.is_null(),
+        "a program that asks registers the descriptors"
+    );
+    let method = method_of(frame);
+    let count = with_frames(|f| f.methods.len());
+    // SAFETY: `jrt_init_frame_descriptors`'s caller guarantees `count + 1` offsets, then bytes.
+    let bytes = unsafe {
+        let start = *offsets.add(method) as usize;
+        let end = *offsets.add(method + 1) as usize;
+        let data = offsets.add(count + 1) as *const u8;
+        slice::from_raw_parts(data.add(start), end - start)
+    };
+    alloc_string_joined(&[Piece::Text(table_text(bytes))])
+}
+
 /// Installs a decoded table of two frames for tests: `pkg.Cls.run(Cls.java:7)`, called from
 /// the library method `java.util.Lib.call`, which has no file. Its one call site is the
 /// return address 0x1000.
@@ -860,6 +1199,8 @@ pub(crate) fn install_test_frames() {
                 flags: METHOD_LIBRARY,
             },
         ],
+        messages: Vec::new(),
+        reports: Vec::new(),
     };
     FRAMES.with(|state| *state.borrow_mut() = Some(FrameTableState::Decoded(frames)));
 }
@@ -868,6 +1209,12 @@ pub(crate) fn install_test_frames() {
 mod tests {
     use super::*;
     use crate::frame_format::{write, write_optional};
+
+    #[test]
+    #[should_panic(expected = "a walk is read on the stack that opened it")]
+    fn a_walk_is_not_read_on_another_stack() {
+        assert_walks_stack(this_stack().wrapping_add(1));
+    }
 
     #[test]
     fn heapsort_orders_function_records() {
@@ -900,6 +1247,10 @@ mod tests {
         write(&mut s, 0);
         write_optional(&mut s, None);
         write_optional(&mut s, Some(0));
+        // One message, which frame 1 reports.
+        for n in [1, NULL_FIXED, 0, SOURCE_NONE, 1, 1, 0] {
+            write(&mut s, n);
+        }
         write(&mut s, 2);
         write(&mut s, 2);
         write(&mut s, 4);
@@ -925,5 +1276,8 @@ mod tests {
         );
         assert_eq!(frames.frames[0].line, Some(7));
         assert_eq!(frames.frames[1].line, None);
+        let reported = frames.message_at(0x20cc, 0).map(|m| m.name);
+        assert_eq!(reported, Some(&b"A"[..]));
+        assert!(frames.message_at(0x2004, 0).is_none());
     }
 }

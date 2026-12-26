@@ -27,7 +27,7 @@ TeaVM was the only permissive candidate with every item the baseline tripped on:
 
 ## Consequences
 
-- The fork is one-way. Upstream moves fast and its classes are renamed by TeaVM's compiler, so imports go through `scripts/classlib_import.py`.
+- The fork is one-way. Upstream moves fast and its classes are renamed by TeaVM's compiler, so imports go through `scripts/guards/classlib_import.py`.
 - TeaVM's fidelity gaps became our work: `HashMap` order (0005), `Formatter`, regex (0004), locale data.
 - Hand edits are visible: `imported.toml` marks each edited file.
 

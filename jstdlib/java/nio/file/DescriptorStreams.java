@@ -41,13 +41,21 @@ final class DescriptorStreams {
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
             Objects.checkFromIndexSize(off, len, b.length);
-            ensureOpen();
+            // As on the JVM, a read of nothing answers 0 once the stream is closed too.
             if (len == 0) {
                 return 0;
             }
+            ensureOpen();
             int n = NativeFiles.read(fd, b, off, len);
             check(n);
             return n == 0 ? -1 : n;
+        }
+
+        /** As on the JVM, 0 for a pipe even when bytes wait in it (FilesAvailable). */
+        @Override
+        public int available() throws IOException {
+            ensureOpen();
+            return NativeFiles.sizeLeft(fd);
         }
 
         @Override
@@ -75,6 +83,10 @@ final class DescriptorStreams {
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
             Objects.checkFromIndexSize(off, len, b.length);
+            // As on the JVM, a write of nothing passes once the stream is closed too.
+            if (len == 0) {
+                return;
+            }
             if (closed) {
                 throw new ClosedChannelException();
             }

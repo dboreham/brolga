@@ -6,13 +6,13 @@ host := `rustc -vV | sed -n 's/^host: //p'`
 # The Miri and AddressSanitizer suites' toolchain, pinned in nightly-toolchain.toml.
 nightly := `python3 scripts/nightly.py`
 
-# Run the four suites and both corpus tools in parallel, with wall time per part (scripts/verify.py; --cache DIR, --out DIR).
+# Run the four suites and both corpus tools in parallel, with wall time per part (scripts/guards/verify.py; --cache DIR, --out DIR).
 verify *ARGS:
-    nice -n 10 python3 scripts/verify.py {{ARGS}}
+    nice -n 10 python3 scripts/guards/verify.py {{ARGS}}
 
-# Run only the parts of verify a change needs, picked from the paths it touches (scripts/verify_tier.py; --base REV, or --changed FILE where there is no .git).
+# Run only the parts of verify a change needs, picked from the paths it touches (scripts/guards/verify_tier.py; --base REV, or --changed FILE where there is no .git).
 verify-change *ARGS:
-    nice -n 10 python3 scripts/verify.py --change {{ARGS}}
+    nice -n 10 python3 scripts/guards/verify.py --change {{ARGS}}
 
 # Opt-in application corpus check against the committed per-app baseline; requires the apps cache.
 corpus-apps-check *ARGS:
@@ -70,34 +70,35 @@ check:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --features brolgac/test-jit-cache -- -D warnings
     cargo clippy -p brolga-rt --all-targets --features test-macos-waits -- -D warnings
-    python3 scripts/classlib_import.py lint
-    python3 scripts/classlib_import.py selftest
+    python3 scripts/guards/classlib_import.py lint
+    python3 scripts/guards/classlib_import.py selftest
     python3 scripts/corpus_run.py selftest
     python3 scripts/corpus_check.py selftest
     python3 scripts/corpus_apps.py selftest
     python3 scripts/member_tests.py selftest
     python3 scripts/jtreg_run.py selftest
     python3 scripts/compile_budget.py selftest
-    python3 scripts/verify.py selftest
-    python3 scripts/verify_tier.py selftest
-    python3 scripts/recalled_code.py selftest
-    python3 scripts/recalled_code.py check-verdicts
-    python3 scripts/recalled_merge.py selftest
+    python3 scripts/guards/verify.py selftest
+    python3 scripts/guards/verify_tier.py selftest
+    python3 scripts/guards/recalled_code.py selftest
+    python3 scripts/guards/recalled_code.py check-verdicts
+    python3 scripts/guards/recalled_merge.py selftest
     python3 scripts/online_checks.py selftest
-    python3 scripts/main_verify.py selftest
+    python3 scripts/guards/main_verify.py selftest
     python3 scripts/fuzz_generators.py selftest
     python3 scripts/third_party.py selftest
     python3 scripts/idea.py selftest
-    python3 scripts/outside_items.py selftest
-    python3 scripts/github_wait.py selftest
+    python3 scripts/guards/outside_items.py selftest
+    python3 scripts/guards/github_wait.py selftest
     python3 scripts/agent_signal.py selftest
-    python3 scripts/bot_endorsement.py selftest
+    python3 scripts/guards/bot_endorsement.py selftest
     python3 scripts/native_image_compare.py selftest
     python3 scripts/compare_builds.py selftest
-    python3 scripts/weaker_check.py selftest
-    python3 scripts/github_checks.py selftest
-    python3 scripts/public_surface.py selftest
-    python3 scripts/public_surface.py compiler
+    python3 scripts/target_bench.py selftest
+    python3 scripts/guards/weaker_check.py selftest
+    python3 scripts/guards/github_checks.py selftest
+    python3 scripts/guards/public_surface.py selftest
+    python3 scripts/guards/public_surface.py compiler
     python3 scripts/web_page.py selftest
     python3 scripts/release_probes.py selftest
     python3 scripts/status.py selftest

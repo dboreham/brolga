@@ -1,5 +1,6 @@
 package java.io;
 
+import java.util.Objects;
 import brolga.internal.NativeFiles;
 
 /** Reads and writes a file at a position of the caller's choosing, unbuffered. */
@@ -35,6 +36,8 @@ public class RandomAccessFile implements DataOutput, DataInput, Closeable {
     }
 
     private static void checkRange(byte[] b, int off, int len) {
+        // By probe, a missing array is reported before a range that no array has (the fixture JavaIoFiles).
+        Objects.requireNonNull(b);
         if (off < 0 || len < 0 || len > b.length - off) {
             throw new IndexOutOfBoundsException();
         }
@@ -295,33 +298,10 @@ public class RandomAccessFile implements DataOutput, DataInput, Closeable {
     }
 
     public final void writeUTF(String str) throws IOException {
-        int length = str.length();
-        long size = 0;
-        for (int i = 0; i < length; i++) {
-            char c = str.charAt(i);
-            size += c > 0 && c <= 0x7f ? 1 : c <= 0x7ff ? 2 : 3;
-        }
-        if (size > 65535) {
-            throw new UTFDataFormatException("encoded string (" + str.substring(0, 8) + "..."
-                    + str.substring(length - 8) + ") too long: " + size + " bytes");
-        }
-        byte[] bytes = new byte[(int) size + 2];
-        bytes[0] = (byte) (size >>> 8);
-        bytes[1] = (byte) size;
-        int at = 2;
-        for (int i = 0; i < length; i++) {
-            char c = str.charAt(i);
-            if (c > 0 && c <= 0x7f) {
-                bytes[at++] = (byte) c;
-            } else if (c <= 0x7ff) {
-                bytes[at++] = (byte) (0xc0 | c >> 6);
-                bytes[at++] = (byte) (0x80 | c & 0x3f);
-            } else {
-                bytes[at++] = (byte) (0xe0 | c >> 12);
-                bytes[at++] = (byte) (0x80 | c >> 6 & 0x3f);
-                bytes[at++] = (byte) (0x80 | c & 0x3f);
-            }
-        }
+        // DataOutputStream has the encoding and its length check; the file gets one write.
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        new DataOutputStream(encoded).writeUTF(str);
+        byte[] bytes = encoded.toByteArray();
         write(bytes, 0, bytes.length);
     }
 }

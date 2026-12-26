@@ -37,6 +37,8 @@ public abstract class CharsetEncoder {
     private CodingErrorAction malformedAction = CodingErrorAction.REPORT;
     private CodingErrorAction unmappableAction = CodingErrorAction.REPORT;
     private int status;
+    /** Reads replacements back; made at the first check. */
+    private CharsetDecoder replacementReader;
 
     protected CharsetEncoder(Charset cs, float averageBytesPerChar, float maxBytesPerChar, byte[] replacement) {
         if (averageBytesPerChar <= 0) {
@@ -94,17 +96,29 @@ public abstract class CharsetEncoder {
     }
 
     public boolean isLegalReplacement(byte[] repl) {
-        CharsetDecoder decoder = charset.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT);
-        CharBuffer out = CharBuffer.allocate((int) (repl.length * decoder.maxCharsPerByte()));
-        CoderResult result = decoder.decode(ByteBuffer.wrap(repl), out, true);
-        return !result.isError();
+        CharsetDecoder reader = replacementReader();
+        ByteBuffer bytes = ByteBuffer.wrap(repl);
+        CharBuffer room = CharBuffer.allocate((int) (bytes.remaining() * reader.maxCharsPerByte()));
+        // By probe, one decode call and no flush: room that runs out says nothing against the bytes.
+        return !reader.decode(bytes, room, true).isError();
+    }
+
+    /** A decoder ready for the next check. By probe, one is reset when used again, and not when new. */
+    private CharsetDecoder replacementReader() {
+        if (replacementReader != null) {
+            return replacementReader.reset();
+        }
+        CharsetDecoder made = charset.newDecoder();
+        made.onMalformedInput(CodingErrorAction.REPORT);
+        made.onUnmappableCharacter(CodingErrorAction.REPORT);
+        // Kept only when set up: after a failure above, the next check makes another.
+        replacementReader = made;
+        return made;
     }
 
     private IllegalStateException illegalTransition(int newState) {
-        return new IllegalStateException("Current state = " + STATE_WORDS[status]
-                + ", new state = " + STATE_WORDS[newState]);
+        return new IllegalStateException(
+                "Current state = " + STATE_WORDS[status] + ", new state = " + STATE_WORDS[newState]);
     }
 
     protected void implReplaceWith(@SuppressWarnings("unused") byte[] newReplacement) {

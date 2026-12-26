@@ -115,6 +115,12 @@ public final class SingleByteCharset extends Charset {
             super(cs, 1.0f, 1.0f);
         }
 
+        /** Every byte is a char of ISO-8859-1, so anything passes; by probe, null does too. */
+        @Override
+        public boolean isLegalReplacement(byte[] repl) {
+            return max == 0xFF && !latin9 || super.isLegalReplacement(repl);
+        }
+
         @Override
         protected CoderResult encodeLoop(CharBuffer in, ByteBuffer out) {
             while (in.hasRemaining()) {

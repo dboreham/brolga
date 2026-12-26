@@ -1736,5 +1736,39 @@ public class SkipListCallbacks {
         arguments();
         texts();
         iterations();
+        unlikeMaps();
+    }
+
+    /** equals with maps that hold other keys to be one, hold null, or throw. */
+    static void unlikeMaps() {
+        System.out.println("equals with unlike maps");
+        ConcurrentSkipListMap<String, String> plain = new ConcurrentSkipListMap<>(java.util.Map.of("a", "v"));
+        java.util.TreeMap<String, String> ignoringCase = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        ignoringCase.put("A", "v");
+        System.out.println("  other ignores case: " + plain.equals(ignoringCase) + ", a range "
+                + plain.tailMap("").equals(ignoringCase));
+        HashMap<Object, Object> other = new HashMap<>();
+        other.put("a", null);
+        System.out.println("  other holds null: " + plain.equals(other));
+        other.clear();
+        other.put(1, "v");
+        System.out.println("  other has a key of another type: " + plain.equals(other));
+        other.clear();
+        other.put(null, "v");
+        System.out.println("  other has a null key: " + plain.equals(other));
+        for (RuntimeException thrown : new RuntimeException[] {new ClassCastException("cast"),
+                new NullPointerException("null"), new IllegalStateException("state")}) {
+            Map<Object, Object> throwing = new AbstractMap<>() {
+                @Override
+                public Set<Map.Entry<Object, Object>> entrySet() {
+                    throw thrown;
+                }
+            };
+            try {
+                System.out.println("  entrySet throws " + thrown.getMessage() + ": " + plain.equals(throwing));
+            } catch (IllegalStateException e) {
+                System.out.println("  entrySet throws " + thrown.getMessage() + ": thrown");
+            }
+        }
     }
 }

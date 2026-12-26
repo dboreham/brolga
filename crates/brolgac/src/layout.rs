@@ -4,6 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cell::OnceCell, collections::BTreeSet, mem::size_of, ops::Deref};
 
+use crate::lowering::CLS_REFERENCE;
 use brolga_frontend::{
     ClassOrigin, EmptySlot, ProgramMetadata, Visibility,
     descriptor::{ArrayComponent, array_component, parse_field_descriptor},
@@ -18,8 +19,8 @@ use brolga_frontend::{
 pub use brolga_rt::runtime_writes::RUNTIME_CLASSES;
 use brolga_rt::{
     CLASS_VTABLE_METHODS,
-    gc::{JrtObjectHeader, STRING_PAYLOAD_OFFSET},
-    runtime_writes::{RUNTIME_WRITTEN_FIELDS, RuntimeField},
+    gc::{JrtObjectHeader, REFERENCE_QUEUE_OFFSET, STRING_PAYLOAD_OFFSET},
+    runtime_writes::RUNTIME_WRITTEN_FIELDS,
 };
 use pliron::{
     builtin::{
@@ -179,32 +180,53 @@ pub struct ProgramLayout {
 }
 
 /// The table entries [`ProgramLayout::retarget_uninstantiated`] points away from removed
-/// methods.
+/// methods and unused runtime functions.
 #[derive(Debug, Clone)]
 struct Retarget {
     instantiated: FxHashSet<String>,
     compiled: FxHashSet<String>,
+    /// The runtime functions a reachable call selects from a table.
+    dispatched: FxHashSet<String>,
 }
 
 impl Retarget {
-    /// Points every entry of `class`, which is not instantiated, whose method is not compiled
-    /// at [`UNINSTANTIATED_DISPATCH`].
+    /// Points every entry of `class` that names a runtime function no table call selects at that
+    /// function's [`unused_native_symbol`]. For a class that is not instantiated, also points
+    /// every entry whose method is not compiled at [`UNINSTANTIATED_DISPATCH`].
     fn apply(&self, class: &mut ClassLayout) {
+        // The runtime holds the tables of its built-in classes. Arrays use a copy of `Object`'s.
+        if class.origin == ClassOrigin::BuiltinCore && class.class_name != "java/lang/Object" {
+            return;
+        }
+        let unused = |symbol: &mut String, is_runtime: &mut bool| {
+            if *is_runtime && !self.dispatched.contains(symbol.as_str()) {
+                *symbol = unused_native_symbol(symbol);
+                *is_runtime = false;
+                return true;
+            }
+            false
+        };
+        let instantiated = self.instantiated.contains(&class.class_name);
         let retarget = |symbol: &mut String, is_runtime: &mut bool| {
             if !*is_runtime && !self.compiled.contains(symbol.as_str()) {
                 *symbol = UNINSTANTIATED_DISPATCH.to_owned();
                 *is_runtime = true;
             }
         };
-        class.counted = false;
+        class.counted &= instantiated;
         for entry in &mut class.vtable {
-            if let Some(symbol) = &mut entry.impl_symbol {
+            if let Some(symbol) = &mut entry.impl_symbol
+                && !unused(symbol, &mut entry.is_runtime)
+                && !instantiated
+            {
                 retarget(symbol, &mut entry.is_runtime);
             }
         }
         for itable in &mut class.itables {
             for (symbol, is_runtime) in itable.methods.iter_mut().flatten() {
-                retarget(symbol, is_runtime);
+                if !unused(symbol, is_runtime) && !instantiated {
+                    retarget(symbol, is_runtime);
+                }
             }
         }
     }
@@ -263,6 +285,15 @@ pub const STRING_CLASS: &str = "java/lang/String";
 /// the entry for a removed method.
 pub const UNINSTANTIATED_DISPATCH: &str = "jrt_uninstantiated_dispatch";
 
+/// Starts the symbol of the stand-in for a runtime function that no table call selects.
+pub(crate) const UNUSED_NATIVE_PREFIX: &str = "jnative_unused_";
+
+/// The stand-in for the table entries naming `runtime`. Like a removed method's entry, it ends
+/// the program with the method's name.
+pub(crate) fn unused_native_symbol(runtime: &str) -> String {
+    format!("{UNUSED_NATIVE_PREFIX}{runtime}")
+}
+
 /// Array types the runtime creates whatever the program contains: `main`'s arguments,
 /// `Throwable.getSuppressed()` and a throwable's captured return addresses.
 pub const RUNTIME_ARRAY_TYPES: &[&str] = &["[Ljava/lang/String;", "[Ljava/lang/Throwable;", "[J"];
@@ -302,6 +333,30 @@ pub fn array_types_in(ctx: &Context, module: ModuleOp) -> BTreeSet<String> {
         }
     }
     types
+}
+
+/// Asserts that the fields of `class` that `brolga-rt` reads or writes sit where it does. Asked
+/// only of a class being laid out: asking for a layout would give the program the class's record.
+fn check_runtime_fields(class: &str, fields: &FxHashMap<(String, String, String), FieldLayout>) {
+    let at = |name: &str, descriptor: &str| {
+        let key = (class.to_owned(), name.to_owned(), descriptor.to_owned());
+        fields[&key].offset as usize
+    };
+    for field in RUNTIME_WRITTEN_FIELDS.iter().filter(|f| f.class == class) {
+        assert_eq!(
+            at(field.name, field.descriptor),
+            field.offset,
+            "{class}.{} must sit where brolga-rt writes it",
+            field.name
+        );
+    }
+    if class == CLS_REFERENCE {
+        assert_eq!(
+            at("queue", "Ljava/lang/Object;"),
+            REFERENCE_QUEUE_OFFSET,
+            "Reference.queue must sit where the collector reads it"
+        );
+    }
 }
 
 impl ProgramLayout {
@@ -441,26 +496,10 @@ impl ProgramLayout {
             );
         }
 
-        let throwable = classes
+        // Laid out in every program, so that its fields are checked in every build.
+        classes
             .class("java/lang/Throwable")
             .expect("Throwable has a layout");
-        for &RuntimeField {
-            class,
-            name,
-            descriptor,
-            offset,
-        } in RUNTIME_WRITTEN_FIELDS
-        {
-            assert_eq!(
-                class, "java/lang/Throwable",
-                "only Throwable's fields are laid out here"
-            );
-            let key = (class.to_owned(), name.to_owned(), descriptor.to_owned());
-            assert_eq!(
-                throwable.fields[&key].offset as usize, offset,
-                "Throwable.{name} must sit where brolga-rt reads it"
-            );
-        }
 
         layout
     }
@@ -503,11 +542,15 @@ impl ProgramLayout {
                 ),
                 FieldLayout { offset, kind },
             );
-            if kind == ElemKind::Ref {
+            // The collector does not trace a reference's referent. The test names the declaring
+            // class, so a subclass's own field of that name is traced.
+            let weak = info.name == CLS_REFERENCE && field.name == "referent";
+            if kind == ElemKind::Ref && !weak {
                 ref_field_offsets.push(offset);
             }
             offset += align;
         }
+        check_runtime_fields(&info.name, &fields);
         let instance_size = if info.name == STRING_CLASS {
             // A string's UTF-16 units follow its header inline, so the record gives the
             // header size and the runtime sizes each string from its length.
@@ -759,15 +802,15 @@ impl ProgramLayout {
             empty_slots,
             counted: true,
         };
-        if let Some(retarget) = &self.retarget
-            && !retarget.instantiated.contains(&info.name)
-        {
+        if let Some(retarget) = &self.retarget {
             retarget.apply(&mut layout);
         }
         layout
     }
 
-    /// Points every table entry of a class outside `instantiated` whose method is not `compiled`
+    /// Points every table entry naming a runtime function outside `dispatched` at its
+    /// [`unused_native_symbol`], so the function is not linked for the table's sake. Also points
+    /// every table entry of a class outside `instantiated` whose method is not `compiled`
     /// at [`UNINSTANTIATED_DISPATCH`], so the entry needs no stub. Calls dispatch only through
     /// the tables of the receiver object's own class, so such an entry is called only if
     /// `instantiated` misses a class. Interface ids stay, because array subtype checks read them
@@ -776,18 +819,15 @@ impl ProgramLayout {
         &mut self,
         instantiated: &FxHashSet<String>,
         compiled: &FxHashSet<String>,
+        dispatched: &FxHashSet<String>,
     ) {
         assert!(self.retarget.is_none(), "table entries are retargeted once");
         let retarget = Retarget {
             instantiated: instantiated.clone(),
             compiled: compiled.clone(),
+            dispatched: dispatched.clone(),
         };
-        for class in self
-            .classes
-            .iter_mut()
-            .filter_map(OnceCell::get_mut)
-            .filter(|c| !instantiated.contains(&c.class_name))
-        {
+        for class in self.classes.iter_mut().filter_map(OnceCell::get_mut) {
             retarget.apply(class);
         }
         self.retarget = Some(retarget);
@@ -1062,12 +1102,14 @@ mod tests {
                     descriptor: "B".to_owned(),
                     jvm_type: JvmType::Byte,
                     visibility: Visibility::Public,
+                    is_final: false,
                 },
                 FieldInfo {
                     name: "label".to_owned(),
                     descriptor: "Ljava/lang/String;".to_owned(),
                     jvm_type: JvmType::Reference("java/lang/String".to_owned()),
                     visibility: Visibility::Public,
+                    is_final: false,
                 },
             ],
             static_fields: Vec::new(),
@@ -1111,6 +1153,7 @@ mod tests {
                 descriptor: "J".to_owned(),
                 jvm_type: JvmType::Long,
                 visibility: Visibility::Public,
+                is_final: false,
             }],
             static_fields: Vec::new(),
             methods: vec![MethodInfo {

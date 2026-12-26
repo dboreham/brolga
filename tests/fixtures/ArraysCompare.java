@@ -58,5 +58,47 @@ public class ArraysCompare {
         show("comparator null", () -> Arrays.compare(new String[0], new String[0], null));
         show("comparator range null", () -> Arrays.compare(new String[0], 0, 0, new String[0], 0, 0, null));
         show("comparator before range", () -> Arrays.compare(new String[0], 1, 0, new String[0], 0, 0, null));
+        comparatorForms();
+    }
+
+    // Each line: what the comparator was asked, then the answer.
+    static void comparatorForms() {
+        String x = "x";
+        String[] a = {x, x, "y"};
+        String[] same = a.clone();
+        String[] other = {x, new String("x"), "y"};
+        String[] longer = {x, x, "y", "z"};
+        Comparator<String> apart = (p, q) -> {
+            System.out.print(p + "/" + q + " ");
+            return 1;
+        };
+        Comparator<String> alike = (p, q) -> {
+            System.out.print(p + "/" + q + " ");
+            return 0;
+        };
+        String[] none = null;
+        for (Comparator<String> c : java.util.List.of(apart, alike)) {
+            show("eq", () -> System.out.println(Arrays.equals(a, same, c)));
+            show("eq self", () -> System.out.println(Arrays.equals(a, a, c)));
+            show("eq longer", () -> System.out.println(Arrays.equals(a, longer, c)));
+            show("eq null", () -> System.out.println(Arrays.equals(a, none, c) + " " + Arrays.equals(none, none, c)));
+            show("eq range", () -> System.out.println(Arrays.equals(a, 0, 3, a, 0, 3, c)));
+            show("eq range lengths", () -> System.out.println(Arrays.equals(a, 0, 2, longer, 0, 3, c)));
+            show("mm", () -> System.out.println(Arrays.mismatch(a, same, c)));
+            show("mm other", () -> System.out.println(Arrays.mismatch(a, other, c)));
+            show("mm longer", () -> System.out.println(Arrays.mismatch(a, longer, c)));
+            show("mm range", () -> System.out.println(Arrays.mismatch(a, 1, 3, other, 0, 3, c)));
+            show("mm range prefix", () -> System.out.println(Arrays.mismatch(a, 0, 2, longer, 0, 4, c)));
+        }
+        show("eq no comparator", () -> Arrays.equals(none, none, (Comparator<String>) null));
+        show("mm no comparator", () -> Arrays.mismatch(a, a, (Comparator<String>) null));
+        show("range no comparator", () -> Arrays.equals(a, 2, 1, a, 0, 0, null));
+        show("mm range no comparator", () -> Arrays.mismatch(a, 0, 0, a, 0, 0, null));
+        show("eq range null a", () -> Arrays.equals(none, 0, 0, a, 0, 0, alike));
+        show("mm range null b", () -> Arrays.mismatch(a, 0, 0, none, 0, 0, alike));
+        show("range reversed", () -> Arrays.mismatch(a, 2, 1, none, 0, 0, alike));
+        show("range past end", () -> Arrays.equals(a, 0, 1, a, 0, 9, alike));
+        show("mm null a", () -> Arrays.mismatch(none, a, alike));
+        show("mm null b", () -> Arrays.mismatch(a, none, alike));
     }
 }

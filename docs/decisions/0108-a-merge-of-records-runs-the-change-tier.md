@@ -5,7 +5,7 @@
 
 ## Decision
 
-A merge runs the change tier of `just verify`, and not the full run, when every path it changes needs only the parts that run for any change: `static` and the four table checks. The table `RULES` in `scripts/verify_tier.py` decides this, read from `main` and not from the branch being merged. Any other merge keeps the full run.
+A merge runs the change tier of `just verify`, and not the full run, when every path it changes needs only the parts that run for any change: `static` and the four table checks. The table `RULES` in `scripts/guards/verify_tier.py` decides this, read from `main` and not from the branch being merged. Any other merge keeps the full run.
 
 ## Context
 

@@ -71,7 +71,8 @@ impl RunLimits {
             );
         let mut limits = Self::DEFAULT;
         if stress.is_some_and(|value| !matches!(value.to_string_lossy().trim(), "" | "0")) {
-            limits.cpu_time = Duration::from_secs(300);
+            // Every allocation collects, so the longest programs take minutes on a slow core.
+            limits.cpu_time = Duration::from_secs(600);
         }
         limits
     }

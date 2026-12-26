@@ -3,6 +3,9 @@ import java.nio.file.attribute.*;
 import java.util.*;
 
 public class SecureDirectoryStream466 {
+    interface OwnView extends PosixFileAttributeView {
+    }
+
     // Set where there is no /proc/self/fd to list. Every count is then empty.
     static final boolean UNLISTED = System.getenv("NO_DESCRIPTOR_LIST") != null;
 
@@ -96,6 +99,8 @@ public class SecureDirectoryStream466 {
             BasicFileAttributeView self = stream.getFileAttributeView(BasicFileAttributeView.class);
             System.out.println("self-dir=" + self.readAttributes().isDirectory());
             System.out.println("unknown=" + (stream.getFileAttributeView(FileAttributeView.class) == null));
+            System.out.println("own-type=" + stream.getFileAttributeView(Path.of("file"), OwnView.class));
+            result("null-type", () -> stream.getFileAttributeView((Class<FileAttributeView>) null));
             SecureDirectoryStream<Path> child = stream.newDirectoryStream(Path.of("child"));
             Files.move(moved.resolve("child"), moved.resolve("child-old"));
             Files.createSymbolicLink(moved.resolve("child"), outside.resolve("child"));
@@ -106,6 +111,7 @@ public class SecureDirectoryStream466 {
             result("closed-delete", () -> stream.deleteFile(Path.of("file")));
             result("closed-view", view::readAttributes);
             result("closed-self", self::readAttributes);
+            System.out.println("closed-kind=" + stream.getFileAttributeView(FileOwnerAttributeView.class).name());
             System.out.println("child-still-open=" + child.getFileAttributeView(BasicFileAttributeView.class)
                     .readAttributes().isDirectory());
             child.close();

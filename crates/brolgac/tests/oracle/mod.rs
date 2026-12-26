@@ -35,6 +35,10 @@ pub const ONE_CARRIER: [&str; 2] = [
     "-Djdk.virtualThreadScheduler.maxPoolSize=1",
 ];
 
+/// A compiled program may call the restricted methods of `java.lang.foreign` freely. Without this a
+/// JVM warns on stderr at the first such call.
+pub const NATIVE_ACCESS: &str = "--enable-native-access=ALL-UNNAMED";
+
 /// How long one JVM run may take before the test that started it fails.
 pub const TIME_LIMIT: Duration = Duration::from_secs(600);
 
@@ -49,10 +53,13 @@ const DUMP_END: &[u8] = b"JNI global refs:";
 /// Most of the end of each stream that a failure message quotes.
 const QUOTED_OUTPUT: usize = 4096;
 
-/// `java` from `PATH`, with [`NO_PERF_DATA`] and [`ONE_CARRIER`].
+/// `java` from `PATH`, with [`NO_PERF_DATA`], [`ONE_CARRIER`] and [`NATIVE_ACCESS`].
 pub fn java() -> Java {
     let mut command = Command::new("java");
-    command.arg(NO_PERF_DATA).args(ONE_CARRIER);
+    command
+        .arg(NO_PERF_DATA)
+        .args(ONE_CARRIER)
+        .arg(NATIVE_ACCESS);
     Java::wrap(command)
 }
 

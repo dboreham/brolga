@@ -528,23 +528,30 @@ public final class Math extends Object {
 
     /** The high 64 bits of the signed 128-bit product, from 32-bit partial products. */
     public static long multiplyHigh(long x, long y) {
-        long xHigh = x >> 32;
         long xLow = x & 0xFFFFFFFFL;
-        long yHigh = y >> 32;
+        long xHigh = x >> 32;
         long yLow = y & 0xFFFFFFFFL;
-        long lowLow = xLow * yLow;
-        long cross = xHigh * yLow + (lowLow >>> 32);
-        long crossLow = (cross & 0xFFFFFFFFL) + xLow * yHigh;
-        return xHigh * yHigh + (cross >> 32) + (crossLow >> 32);
+        long yHigh = y >> 32;
+        long left = xHigh * yLow;
+        long right = xLow * yHigh;
+        long carry = (xLow * yLow >>> 32) + (left & 0xFFFFFFFFL) + (right & 0xFFFFFFFFL);
+        return xHigh * yHigh + (left >> 32) + (right >> 32) + (carry >>> 32);
     }
 
-    /** The signed high product, corrected for each operand whose sign bit was read as negative. */
+    /** The high 64 bits of the unsigned 128-bit product, from 32-bit partial products. */
     public static long unsignedMultiplyHigh(long x, long y) {
-        return multiplyHigh(x, y) + (y & (x >> 63)) + (x & (y >> 63));
+        long xLow = x & 0xFFFFFFFFL;
+        long xHigh = x >>> 32;
+        long yLow = y & 0xFFFFFFFFL;
+        long yHigh = y >>> 32;
+        long left = xHigh * yLow;
+        long right = xLow * yHigh;
+        long carry = (xLow * yLow >>> 32) + (left & 0xFFFFFFFFL) + (right & 0xFFFFFFFFL);
+        return xHigh * yHigh + (left >>> 32) + (right >>> 32) + (carry >>> 32);
     }
 
     public static int unsignedMultiplyExact(int x, int y) {
-        long product = (x & 0xFFFFFFFFL) * (y & 0xFFFFFFFFL);
+        long product = Integer.toUnsignedLong(x) * Integer.toUnsignedLong(y);
         if (product >>> 32 != 0) {
             throw new ArithmeticException("unsigned integer overflow");
         }
@@ -556,80 +563,80 @@ public final class Math extends Object {
     }
 
     public static long unsignedMultiplyExact(long x, long y) {
-        if (unsignedMultiplyHigh(x, y) != 0) {
+        // Two factors below 2^32 cannot overflow, which spares them the division.
+        if ((x | y) >>> 32 != 0 && y != 0 && Long.compareUnsigned(x, Long.divideUnsigned(-1L, y)) > 0) {
             throw new ArithmeticException("unsigned long overflow");
         }
         return x * y;
     }
 
-    /** Bases 0 and ±1 never overflow; any other base overflows within 32 multiplications. */
+    /** Reads n from its highest bit down, so that every value on the way is a lower power of x. */
     public static int powExact(int x, int n) {
         if (n < 0) {
             throw new ArithmeticException("negative exponent");
         }
-        if (n == 0 || x == 1) {
+        if (n == 0) {
             return 1;
         }
-        if (x == 0 || x == -1) {
-            return (n & 1) == 0 ? x * x : x;
+        int power = x;
+        for (int bit = 30 - Integer.numberOfLeadingZeros(n); bit >= 0; bit--) {
+            power = multiplyExact(power, power);
+            if ((n >>> bit & 1) != 0) {
+                power = multiplyExact(power, x);
+            }
         }
-        int result = 1;
-        for (int i = 0; i < n; i++) {
-            result = multiplyExact(result, x);
-        }
-        return result;
+        return power;
     }
 
-    /** Bases 0 and ±1 never overflow; any other base overflows within 64 multiplications. */
     public static long powExact(long x, int n) {
         if (n < 0) {
             throw new ArithmeticException("negative exponent");
         }
-        if (n == 0 || x == 1) {
+        if (n == 0) {
             return 1;
         }
-        if (x == 0 || x == -1) {
-            return (n & 1) == 0 ? x * x : x;
+        long power = x;
+        for (int bit = 30 - Integer.numberOfLeadingZeros(n); bit >= 0; bit--) {
+            power = multiplyExact(power, power);
+            if ((n >>> bit & 1) != 0) {
+                power = multiplyExact(power, x);
+            }
         }
-        long result = 1;
-        for (int i = 0; i < n; i++) {
-            result = multiplyExact(result, x);
-        }
-        return result;
+        return power;
     }
 
     public static int unsignedPowExact(int x, int n) {
         if (n < 0) {
             throw new ArithmeticException("negative exponent");
         }
-        if (n == 0 || x == 1) {
+        if (n == 0) {
             return 1;
         }
-        if (x == 0) {
-            return 0;
+        int power = x;
+        for (int bit = 30 - Integer.numberOfLeadingZeros(n); bit >= 0; bit--) {
+            power = unsignedMultiplyExact(power, power);
+            if ((n >>> bit & 1) != 0) {
+                power = unsignedMultiplyExact(power, x);
+            }
         }
-        int result = 1;
-        for (int i = 0; i < n; i++) {
-            result = unsignedMultiplyExact(result, x);
-        }
-        return result;
+        return power;
     }
 
     public static long unsignedPowExact(long x, int n) {
         if (n < 0) {
             throw new ArithmeticException("negative exponent");
         }
-        if (n == 0 || x == 1) {
+        if (n == 0) {
             return 1;
         }
-        if (x == 0) {
-            return 0;
+        long power = x;
+        for (int bit = 30 - Integer.numberOfLeadingZeros(n); bit >= 0; bit--) {
+            power = unsignedMultiplyExact(power, power);
+            if ((n >>> bit & 1) != 0) {
+                power = unsignedMultiplyExact(power, x);
+            }
         }
-        long result = 1;
-        for (int i = 0; i < n; i++) {
-            result = unsignedMultiplyExact(result, x);
-        }
-        return result;
+        return power;
     }
 
     public static int divideExact(int a, int b) {
@@ -668,7 +675,7 @@ public final class Math extends Object {
         private static native void randomBytes(byte[] bytes);
     }
 
-    /** A splitmix64 generator; the JDK uses a {@code java.util.Random}. */
+    /** Vigna's splitmix64; the JDK documents a {@code java.util.Random}. */
     public static double random() {
         long z = RandomState.state += 0x9E3779B97F4A7C15L;
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
@@ -740,9 +747,8 @@ public final class Math extends Object {
     public static int absExact(int n) {
         if (n == Integer.MIN_VALUE) {
             throw new ArithmeticException("Overflow to represent absolute value of Integer.MIN_VALUE");
-        } else {
-            return abs(n);
         }
+        return abs(n);
     }
 
     public static long abs(long n) {
@@ -752,9 +758,8 @@ public final class Math extends Object {
     public static long absExact(long n) {
         if (n == Long.MIN_VALUE) {
             throw new ArithmeticException("Overflow to represent absolute value of Long.MIN_VALUE");
-        } else {
-            return abs(n);
         }
+        return abs(n);
     }
 
     public static float abs(float n) {
@@ -982,12 +987,8 @@ public final class Math extends Object {
         if (Double.isNaN(max)) {
             return 2;
         }
-        if (min > max || (min == 0.0 && max == 0.0
-                && Double.doubleToRawLongBits(min) == 0L
-                && Double.doubleToRawLongBits(max) == Long.MIN_VALUE)) {
-            return 3;
-        }
-        return 0;
+        // compare puts -0.0 below 0.0, as clamp does.
+        return Double.compare(min, max) > 0 ? 3 : 0;
     }
 
     /**
@@ -1020,6 +1021,6 @@ public final class Math extends Object {
 
     /** Exact in double for every float and every scale in range, then rounded once to float. */
     public static float scalb(float f, int scaleFactor) {
-        return (float) scalb((double) f, Math.max(Math.min(scaleFactor, 278), -278));
+        return (float) scalb((double) f, scaleFactor);
     }
 }

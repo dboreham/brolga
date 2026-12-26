@@ -65,12 +65,6 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
         LinkedHashMapEntry<K, V> chainForward;
         LinkedHashMapEntry<K, V> chainBackward;
 
-        LinkedHashMapEntry(K theKey, V theValue) {
-            super(theKey, theValue);
-            chainForward = null;
-            chainBackward = null;
-        }
-
         LinkedHashMapEntry(K theKey, int hash) {
             super(theKey, hash);
             chainForward = null;
@@ -135,18 +129,14 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
 
     @Override
     HashEntry<K, V> newEntry(K key, int hash) {
-        // A clone starts with the original's chain ends, which an empty map cannot have.
-        if (elementCount == 0) {
-            head = null;
-            tail = null;
-        }
         var entry = new LinkedHashMapEntry<K, V>(key, hash);
-        if (tail != null) {
-            tail.chainForward = entry;
-        } else {
+        // A clone still holds the original's ends when its first entry arrives.
+        if (elementCount == 0) {
             head = entry;
+        } else {
+            tail.chainForward = entry;
+            entry.chainBackward = tail;
         }
-        entry.chainBackward = tail;
         tail = entry;
         return entry;
     }
@@ -154,9 +144,8 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
     /** In access order, moving an entry to the end is a structural modification, as documented. */
     @Override
     void entryUsed(HashEntry<K, V> entry) {
-        if (accessOrder && entry != tail) {
+        if (accessOrder && entry != tail && (indexes == null || holds(entry))) {
             linkEntry((LinkedHashMapEntry<K, V>) entry, false);
-            modCount++;
         }
     }
 
@@ -173,7 +162,52 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
         }
     }
 
+    @Override
+    public void forEach(BiConsumer<? super K, ? super V> action) {
+        Objects.requireNonNull(action);
+        if (elementCount > 0) {
+            int prevModCount = modCount;
+            LinkedHashMapEntry<K, V> entry = head;
+            do {
+                action.accept(entry.key, entry.value);
+                entry = entry.chainForward;
+            } while (entry != null);
+            if (modCount != prevModCount) {
+                throw new ConcurrentModificationException();
+            }
+        }
+    }
+
+    @Override
+    public void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
+        Objects.requireNonNull(function);
+        if (elementCount > 0) {
+            int prevModCount = modCount;
+            LinkedHashMapEntry<K, V> entry = head;
+            do {
+                entry.value = function.apply(entry.key, entry.value);
+                entry = entry.chainForward;
+            } while (entry != null);
+            if (modCount != prevModCount) {
+                throw new ConcurrentModificationException();
+            }
+        }
+    }
+
+    // Moves the entry to an end of the order, which counts as a structural change. An entry is in
+    // the order exactly while its bucket holds it. equals() may have removed this one since it was
+    // found, and linking it again would list a mapping the map does not have.
     private void linkEntry(LinkedHashMapEntry<K, V> entry, boolean first) {
+        // In a map with an index somewhere, the caller has asked holds().
+        if (indexes == null) {
+            HashEntry<K, V> held = elementData[entry.origKeyHash & (elementData.length - 1)];
+            while (held != entry) {
+                if (held == null) {
+                    return;
+                }
+                held = held.next;
+            }
+        }
         if (first) {
             var p = entry.chainBackward;
             if (p == null) {
@@ -211,6 +245,7 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
             entry.chainForward = null;
             tail = entry;
         }
+        modCount++;
     }
 
     @Override
@@ -271,18 +306,6 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
         }
     }
 
-    @Override
-    public void forEach(BiConsumer<? super K, ? super V> action) {
-        Objects.requireNonNull(action);
-        int prevModCount = modCount;
-        for (var entry = head; entry != null; entry = entry.chainForward) {
-            action.accept(entry.key, entry.value);
-        }
-        if (modCount != prevModCount) {
-            throw new ConcurrentModificationException();
-        }
-    }
-
     protected boolean removeEldestEntry(@SuppressWarnings("unused") Entry<K, V> eldest) {
         return false;
     }
@@ -292,18 +315,6 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
         super.clear();
         head = null;
         tail = null;
-    }
-
-    @Override
-    public void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
-        Objects.requireNonNull(function);
-        int prevModCount = modCount;
-        for (var entry = head; entry != null; entry = entry.chainForward) {
-            entry.value = function.apply(entry.key, entry.value);
-        }
-        if (modCount != prevModCount) {
-            throw new ConcurrentModificationException();
-        }
     }
 
     @Override
@@ -319,26 +330,28 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
     // Puts the mapping, then moves its entry to the requested end before offering the eldest.
     @SuppressWarnings("unchecked")
     private V putAtEnd(K k, V v, boolean first) {
-        var oldSize = size();
-        // brolgac: only the requested end decides the position, so access order stands aside.
-        var reorder = accessOrder;
-        accessOrder = false;
-        V existing;
-        try {
-            existing = putImpl(k, v, false);
-        } finally {
-            accessOrder = reorder;
+        ensureTable();
+        int hash = hashOf(k);
+        HashEntry<K, V>[] table = elementData;
+        int changes = modCount;
+        var entry = (LinkedHashMapEntry<K, V>) find(k, hash);
+        // As in putImpl(), a miss counts only if equals() left the map alone.
+        if (entry == null && (table != elementData || changes != modCount)) {
+            entry = (LinkedHashMapEntry<K, V>) findAfterChange(k, hash);
         }
-        var entry = (LinkedHashMapEntry<K, V>) entryByKey(k);
-        // brolgac: moving an entry is a structural modification.
-        if (entry != (first ? head : tail)) {
+        boolean added = entry == null;
+        if (added) {
+            entry = (LinkedHashMapEntry<K, V>) appendAfterMiss(k, hash);
+        }
+        V old = entry.value;
+        entry.value = v;
+        if (entry != (first ? head : tail) && (indexes == null || holds(entry))) {
             linkEntry(entry, first);
-            modCount++;
         }
-        if (size() > oldSize) {
+        if (added) {
             entryAdded();
         }
-        return existing;
+        return old;
     }
 
     @Override

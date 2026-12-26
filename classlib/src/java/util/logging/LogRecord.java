@@ -38,6 +38,8 @@ public class LogRecord extends Object implements Serializable {
     private int nano;
     /** The instant setInstant was given or getInstant made for the time above, or null. */
     private Instant instant;
+    /** The nanoseconds of what an overriding getInstant last answered. */
+    private transient int askedNano;
     private Object[] parameters;
     private long sequenceNumber;
     private String sourceClassName;
@@ -124,14 +126,19 @@ public class LogRecord extends Object implements Serializable {
         return nano;
     }
 
-    /** {@link #__jrtEpochSecond} when a class overrides getInstant, which then decides. */
+    /**
+     * {@link #__jrtEpochSecond} when a class overrides getInstant, which then decides. It is asked
+     * once, here, for the nanoseconds too.
+     */
     long __jrtInstantEpochSecond() {
-        return getInstant().getEpochSecond();
+        Instant asked = getInstant();
+        askedNano = asked.getNano();
+        return asked.getEpochSecond();
     }
 
-    /** {@link #__jrtNano} when a class overrides getInstant. */
+    /** {@link #__jrtNano} when a class overrides getInstant. Call __jrtEpochSecond first. */
     int __jrtInstantNano() {
-        return getInstant().getNano();
+        return askedNano;
     }
 
     public Object[] getParameters() {

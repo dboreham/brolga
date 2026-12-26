@@ -19,28 +19,25 @@ final class DecodedNumber {
         if (nm.isEmpty()) {
             throw new NumberFormatException("Zero length string");
         }
-        int index = 0;
-        boolean negative = false;
-        char first = nm.charAt(0);
-        if (first == '-' || first == '+') {
-            negative = first == '-';
-            index = 1;
-        }
-        int radix = 10;
-        if (nm.startsWith("0x", index) || nm.startsWith("0X", index)) {
-            index += 2;
-            radix = 16;
-        } else if (nm.startsWith("#", index)) {
-            index += 1;
-            radix = 16;
-        } else if (nm.startsWith("0", index) && index + 1 < nm.length()) {
-            index += 1;
+        boolean negative = nm.charAt(0) == '-';
+        String unsigned = negative || nm.charAt(0) == '+' ? nm.substring(1) : nm;
+        int radix = 16;
+        int prefix;
+        if (unsigned.startsWith("0x") || unsigned.startsWith("0X")) {
+            prefix = 2;
+        } else if (unsigned.startsWith("#")) {
+            prefix = 1;
+        } else if (unsigned.length() > 1 && unsigned.charAt(0) == '0') {
+            prefix = 1;
             radix = 8;
+        } else {
+            prefix = 0;
+            radix = 10;
         }
-        if (nm.startsWith("-", index) || nm.startsWith("+", index)) {
+        String digits = unsigned.substring(prefix);
+        if (digits.startsWith("-") || digits.startsWith("+")) {
             throw new NumberFormatException("Sign character in wrong position");
         }
-        String digits = nm.substring(index);
         return new DecodedNumber(negative ? "-" + digits : digits, radix);
     }
 }

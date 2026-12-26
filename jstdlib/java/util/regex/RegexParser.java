@@ -11,8 +11,12 @@ import java.util.Locale;
  */
 final class RegexParser {
     private final String pattern;
-    private final String src;
+    /** The next char to read. It never rests on a quotation mark; see passQuoteMarks. */
     private int pos;
+    /** Whether the char at pos stands inside a quotation, between \Q and \E. */
+    private boolean quoted;
+    /** Whether "\\Q" occurs at all; without it nothing is ever quoted and no mark is looked for. */
+    private final boolean mayQuote;
     private int flags;
     private int groupCount;
     private final HashMap<String, Integer> names = new HashMap<>();
@@ -28,6 +32,11 @@ final class RegexParser {
     private String unsupported;
     /** Whether the last classItem joins the class's shared character set. */
     private boolean classItemIsChar;
+    /**
+     * A UTF-16 unit from a \\u escape that was read to see whether it completes a surrogate pair
+     * and does not, or -1. It is the pattern's next character, and pos is already past it.
+     */
+    private int held = -1;
     /** See widen(). */
     private boolean wideClasses;
     /** How many times widen() has run, so one term can tell whether it widened. */
@@ -45,7 +54,7 @@ final class RegexParser {
         this.pattern = pattern;
         this.flags = flags;
         this.initialFlags = flags;
-        this.src = (flags & Pattern.LITERAL) != 0 ? pattern : expandQuotes(pattern);
+        this.mayQuote = pattern.indexOf("\\Q") >= 0;
         checkCanonEq();
     }
 
@@ -72,8 +81,8 @@ final class RegexParser {
     }
 
     private boolean hasSurrogates(int from) {
-        for (int i = from; i < src.length(); i++) {
-            if (Character.isSurrogate(src.charAt(i))) {
+        for (int i = from; i < pattern.length(); i++) {
+            if (Character.isSurrogate(pattern.charAt(i))) {
                 return true;
             }
         }
@@ -83,8 +92,8 @@ final class RegexParser {
     Rx parse() {
         if ((flags & Pattern.LITERAL) != 0) {
             List<Rx> items = new ArrayList<>();
-            for (int i = 0; i < src.length(); ) {
-                int cp = src.codePointAt(i);
+            for (int i = 0; i < pattern.length(); ) {
+                int cp = pattern.codePointAt(i);
                 items.add(literal(cp));
                 i += Character.charCount(cp);
             }
@@ -93,8 +102,9 @@ final class RegexParser {
             }
             return new Rx.Sequence(items);
         }
+        passQuoteMarks();
         Rx rx = alternation();
-        if (pos < src.length()) {
+        if (pos < pattern.length()) {
             throw syntaxErrorBefore("Unmatched closing ')'", pos);
         }
         if (rx instanceof Rx.Choice) {
@@ -107,46 +117,6 @@ final class RegexParser {
             throw new UnsupportedOperationException(unsupported);
         }
         return rx;
-    }
-
-    /**
-     * Rewrites each \Q...\E span as escaped text, so the rest of the parser sees ordinary escapes.
-     * A span without \E runs to the end of the pattern. Error indices count positions in this text,
-     * so it escapes exactly what the JVM does, including \x3n for a digit that opens a span.
-     */
-    private static String expandQuotes(String pattern) {
-        if (pattern.indexOf("\\Q") < 0) {
-            return pattern;
-        }
-        StringBuilder out = new StringBuilder(pattern.length() + 16);
-        int i = 0;
-        while (i < pattern.length()) {
-            char c = pattern.charAt(i);
-            if (c != '\\' || i + 1 == pattern.length()) {
-                out.append(c);
-                i++;
-                continue;
-            }
-            char next = pattern.charAt(i + 1);
-            if (next != 'Q') {
-                out.append(c).append(next);
-                i += 2;
-                continue;
-            }
-            int end = pattern.indexOf("\\E", i + 2);
-            int stop = end < 0 ? pattern.length() : end;
-            for (int k = i + 2; k < stop; k++) {
-                char q = pattern.charAt(k);
-                if (k == i + 2 && q >= '0' && q <= '9') {
-                    out.append("\\x3");
-                } else if (q < 0x80 && !Character.isLetterOrDigit(q)) {
-                    out.append('\\');
-                }
-                out.append(q);
-            }
-            i = end < 0 ? stop : end + 2;
-        }
-        return out.toString();
     }
 
     /** Notes CANON_EQ in force; it is reported once the whole pattern has parsed. */
@@ -166,18 +136,18 @@ final class RegexParser {
      * reported as unsupported. Returns NAMED_CHARACTER in place of the code point.
      */
     private int characterName() {
-        pos++;
+        advance(1);
         skipFiller();
-        if (atEnd() || current() != '{') {
+        if (syntax() != '{') {
             throw syntaxError("Illegal character name escape sequence", pos);
         }
-        pos++;
-        int close = src.indexOf('}', pos);
+        advance(1);
+        int close = pattern.indexOf('}', pos);
         if (close < 0) {
-            int last = Math.max(src.codePointCount(0, pos), src.codePointCount(0, src.length()) - 1);
+            int last = Math.max(pattern.codePointCount(0, pos), pattern.codePointCount(0, pattern.length()) - 1);
             throw new PatternSyntaxException("Unclosed character name escape sequence", pattern, last);
         }
-        pos = close + 1;
+        advance(close + 1 - pos);
         unsupported("\\N{...}: Unicode character names are not supported");
         return NAMED_CHARACTER;
     }
@@ -190,10 +160,10 @@ final class RegexParser {
         options.add(concatenation());
         while (true) {
             skipFiller();
-            if (atEnd() || current() != '|') {
+            if (syntax() != '|') {
                 break;
             }
-            pos++;
+            advance(1);
             options.add(concatenation());
         }
         depth--;
@@ -210,12 +180,12 @@ final class RegexParser {
             if (atEnd()) {
                 break;
             }
-            char c = current();
+            char c = syntax();
             if (c == '|' || c == ')') {
                 break;
             }
             if (c == '*' || c == '+' || c == '?') {
-                pos++;
+                advance(1);
                 skipFiller();
                 throw syntaxErrorBefore("Dangling meta character '" + c + "'", pos);
             }
@@ -300,54 +270,51 @@ final class RegexParser {
 
     private Rx quantified(Rx unit, boolean group, boolean capture) {
         skipFiller();
-        if (atEnd()) {
-            return unit;
-        }
         int min;
         int max;
         boolean open = false;
-        switch (current()) {
+        switch (syntax()) {
             case '*' -> {
-                pos++;
+                advance(1);
                 min = 0;
                 max = Integer.MAX_VALUE;
                 open = true;
             }
             case '+' -> {
-                pos++;
+                advance(1);
                 min = 1;
                 max = Integer.MAX_VALUE;
                 open = true;
             }
             case '?' -> {
-                pos++;
+                advance(1);
                 min = 0;
                 max = 1;
             }
             case '{' -> {
                 int brace = pos;
-                pos++;
-                if (atEnd() || !isDigit(current())) {
+                advance(1);
+                if (!isDigit(syntax())) {
                     throw syntaxError("Illegal repetition", brace + 1);
                 }
                 min = number();
                 skipFiller();
-                if (!atEnd() && current() == ',') {
-                    pos++;
+                if (syntax() == ',') {
+                    advance(1);
                     skipFiller();
-                    open = atEnd() || !isDigit(current());
+                    open = !isDigit(syntax());
                     max = open ? Integer.MAX_VALUE : number();
                 } else {
                     max = min;
                 }
                 skipFiller();
-                if (atEnd() || current() != '}') {
+                if (syntax() != '}') {
                     throw syntaxError("Unclosed counted closure", pos);
                 }
                 if (max < min) {
                     throw syntaxError("Illegal repetition range", pos);
                 }
-                pos++;
+                advance(1);
             }
             default -> {
                 return unit;
@@ -355,11 +322,11 @@ final class RegexParser {
         }
         int mode = Rx.GREEDY;
         skipFiller();
-        if (!atEnd() && current() == '?') {
-            pos++;
+        if (syntax() == '?') {
+            advance(1);
             mode = Rx.LAZY;
-        } else if (!atEnd() && current() == '+') {
-            pos++;
+        } else if (syntax() == '+') {
+            advance(1);
             mode = Rx.POSSESSIVE;
         }
         // A repeated \R takes \r\n whole, as on the JVM.
@@ -370,49 +337,40 @@ final class RegexParser {
     /** A repetition count; filler between its digits is skipped. */
     private int number() {
         int value = 0;
-        while (true) {
-            if (atEnd() || !isDigit(current())) {
-                int digitsEnd = pos;
-                skipFiller();
-                if (pos == digitsEnd || atEnd() || !isDigit(current())) {
-                    pos = digitsEnd;
-                    return value;
-                }
-            }
+        while (isDigit(syntax())) {
             int digit = current() - '0';
             if (value > (Integer.MAX_VALUE - digit) / 10) {
                 throw syntaxError("Illegal repetition range", pos);
             }
             value = value * 10 + digit;
-            pos++;
+            advance(1);
+            skipFiller();
         }
+        return value;
     }
 
     private Rx term() {
-        char c = current();
-        switch (c) {
+        switch (syntax()) {
             case '(':
                 return group();
             case '[': {
-                pos++;
+                advance(1);
                 int before = widenings;
                 return classOrProperty(charClass(), before);
             }
             case '.':
-                pos++;
+                advance(1);
                 return new Rx.One(dot());
             case '^':
-                pos++;
+                advance(1);
                 return new Rx.Anchor(flagSet(Pattern.MULTILINE) ? lineKind(RegexCode.BEGIN_LINE) : RegexCode.BEGIN);
             case '$':
-                pos++;
+                advance(1);
                 return new Rx.Anchor(lineKind(flagSet(Pattern.MULTILINE) ? RegexCode.END_LINE_MULTI : RegexCode.END_LINE));
             case '\\':
                 return backslash();
             default:
-                int cp = src.codePointAt(pos);
-                pos += Character.charCount(cp);
-                return literal(cp);
+                return literal(nextCodePoint());
         }
     }
 
@@ -441,50 +399,50 @@ final class RegexParser {
     }
 
     private Rx group() {
-        pos++;
+        advance(1);
         int outerFlags = flags;
         skipFiller();
-        if (atEnd() || current() != '?') {
+        if (syntax() != '?') {
             int index = ++groupCount;
             Rx body = alternation();
             close(outerFlags);
             capturedGroup = true;
             return new Rx.Capture(index, body);
         }
-        pos++;
+        advance(1);
         skipFiller();
         if (atEnd()) {
             throw syntaxError("Unknown inline modifier", pos);
         }
-        char kind = current();
+        char kind = syntax();
         switch (kind) {
             case ':': {
-                pos++;
+                advance(1);
                 Rx body = alternation();
                 close(outerFlags);
                 return body;
             }
             case '=':
             case '!': {
-                pos++;
+                advance(1);
                 Rx body = alternation();
                 close(outerFlags);
                 return new Rx.Look(body, RegexCode.AHEAD, kind == '!');
             }
             case '>': {
-                pos++;
+                advance(1);
                 Rx body = alternation();
                 close(outerFlags);
                 return new Rx.Atomic(body);
             }
             case '<': {
-                pos++;
+                advance(1);
                 skipFiller();
-                if (!atEnd() && (current() == '=' || current() == '!')) {
+                if (syntax() == '=' || syntax() == '!') {
                     // The JVM counts lengths in code points for a lookbehind with surrogates at or after it.
                     int direction = hasSurrogates(pos) ? RegexCode.BEHIND_BY_CODE_POINTS : RegexCode.BEHIND;
-                    boolean negative = current() == '!';
-                    pos++;
+                    boolean negative = syntax() == '!';
+                    advance(1);
                     Rx body = alternation();
                     skipFiller();
                     // The body is judged before the closing ')' is looked for.
@@ -496,8 +454,9 @@ final class RegexParser {
                 }
                 String name = groupName();
                 if (names.containsKey(name)) {
-                    throw syntaxError("Named capturing group <" + name + "> is already defined", pos - 1);
+                    throw syntaxError("Named capturing group <" + name + "> is already defined", pos);
                 }
+                advance(1);
                 int index = ++groupCount;
                 names.put(name, index);
                 Rx body = alternation();
@@ -525,8 +484,8 @@ final class RegexParser {
             return true;
         }
         int previous = -1;
-        for (int i = 0; i < src.length(); ) {
-            int cp = src.codePointAt(i);
+        for (int i = 0; i < pattern.length(); ) {
+            int cp = pattern.codePointAt(i);
             if (decomposes(cp) || Character.getType(cp) == Character.NON_SPACING_MARK && rewritesAfter(previous)) {
                 return false;
             }
@@ -551,10 +510,10 @@ final class RegexParser {
 
     private void close(int outerFlags) {
         skipFiller();
-        if (atEnd() || current() != ')') {
-            throw syntaxError("Unclosed group", src.length());
+        if (syntax() != ')') {
+            throw syntaxError("Unclosed group", pattern.length());
         }
-        pos++;
+        advance(1);
         flags = outerFlags;
     }
 
@@ -568,6 +527,9 @@ final class RegexParser {
                 throw syntaxError("Unknown inline modifier", pos);
             }
             char c = current();
+            if (quoted && !CodePointTest.isAsciiLetter(c)) {
+                throw syntaxError("Unknown inline modifier", pos);
+            }
             int bit;
             switch (c) {
                 case 'i' -> bit = Pattern.CASE_INSENSITIVE;
@@ -584,16 +546,16 @@ final class RegexParser {
                         throw syntaxError("Unknown inline modifier", pos);
                     }
                     on = false;
-                    pos++;
+                    advance(1);
                     continue;
                 }
                 case ')' -> {
-                    pos++;
+                    advance(1);
                     checkCanonEq();
                     return null;
                 }
                 case ':' -> {
-                    pos++;
+                    advance(1);
                     checkCanonEq();
                     Rx body = alternation();
                     close(outerFlags);
@@ -602,26 +564,26 @@ final class RegexParser {
                 default -> throw syntaxError("Unknown inline modifier", pos);
             }
             flags = on ? flags | bit : flags & ~bit;
-            pos++;
+            advance(1);
         }
     }
 
-    /** A group name and its closing '>'. Under COMMENTS, filler may come before any of its chars. */
+    /** A group name up to its closing '>', which is left for the caller. Under COMMENTS, filler may come before any of its chars. */
     private String groupName() {
         skipFiller();
         if (atEnd() || !CodePointTest.isAsciiLetter(current())) {
             throw syntaxError("capturing group name does not start with a Latin letter", pos);
         }
         StringBuilder name = new StringBuilder();
-        while (!atEnd() && (CodePointTest.isAsciiLetter(current()) || isDigit(current()))) {
+        // A quoted digit stands for itself and does not continue a name, as on the JVM.
+        while (!atEnd() && (CodePointTest.isAsciiLetter(current()) || isDigit(syntax()))) {
             name.append(current());
-            pos++;
+            advance(1);
             skipFiller();
         }
-        if (atEnd() || current() != '>') {
+        if (syntax() != '>') {
             throw syntaxError("named capturing group is missing trailing '>'", pos);
         }
-        pos++;
         return name.toString();
     }
 
@@ -638,72 +600,79 @@ final class RegexParser {
         if (atEnd()) {
             // Inside a group the JVM reads past the end before it notices the group is open.
             if (depth > 1) {
-                throw new PatternSyntaxException("Unclosed group", pattern, src.codePointCount(0, pos) + 1);
+                throw new PatternSyntaxException("Unclosed group", pattern, pattern.codePointCount(0, pos) + 1);
             }
             throw syntaxError("Unescaped trailing backslash", pos);
         }
+        // Not advance: it would take the second backslash of "\\Q" and the Q for a mark.
         char c = current();
         switch (c) {
             case '1', '2', '3', '4', '5', '6', '7', '8', '9':
                 return backReference();
             case 'k': {
-                pos++;
+                advance(1);
                 skipFiller();
-                if (atEnd() || current() != '<') {
+                if (syntax() != '<') {
                     throw syntaxError("\\k is not followed by '<' for named capturing group", pos);
                 }
-                pos++;
+                advance(1);
                 String name = groupName();
                 Integer index = names.get(name);
                 if (index == null) {
-                    throw syntaxError("named capturing group <" + name + "> does not exist", pos - 1);
+                    throw syntaxError("named capturing group <" + name + "> does not exist", pos);
                 }
+                advance(1);
                 return new Rx.BackReference(index, flagSet(Pattern.CASE_INSENSITIVE), flagSet(Pattern.UNICODE_CASE));
             }
             case 'b': {
-                pos++;
+                advance(1);
                 int afterB = pos;
+                boolean quotedAfterB = quoted;
                 skipFiller();
-                if (src.startsWith("{g", pos)) {
-                    pos += 2;
-                    skipFiller();
-                    if (atEnd() || current() != '}') {
-                        throw syntaxError("Illegal/unsupported escape sequence", pos);
+                if (syntax() == '{') {
+                    advance(1);
+                    if (syntax() == 'g') {
+                        advance(1);
+                        skipFiller();
+                        if (syntax() != '}') {
+                            throw syntaxError("Illegal/unsupported escape sequence", pos);
+                        }
+                        advance(1);
+                        unsupported("\\b{g}: grapheme cluster boundaries are not supported");
+                        return new Rx.Empty();
                     }
-                    pos++;
-                    unsupported("\\b{g}: grapheme cluster boundaries are not supported");
-                    return new Rx.Empty();
                 }
                 pos = afterB;
+                quoted = quotedAfterB;
                 return new Rx.Anchor(wordKind(RegexCode.WORD));
             }
             case 'B':
-                pos++;
+                advance(1);
                 return new Rx.Anchor(wordKind(RegexCode.NOT_WORD));
             case 'A':
-                pos++;
+                advance(1);
                 return new Rx.Anchor(RegexCode.BEGIN);
             case 'G':
-                pos++;
+                advance(1);
                 return new Rx.Anchor(RegexCode.LAST_MATCH);
             case 'Z':
-                pos++;
+                advance(1);
                 return new Rx.Anchor(lineKind(RegexCode.END_LINE));
             case 'z':
-                pos++;
+                advance(1);
                 return new Rx.Anchor(RegexCode.END);
             case 'R':
-                pos++;
+                advance(1);
                 return new Rx.LineBreak();
             case 'X':
-                pos++;
+                advance(1);
                 unsupported("\\X: grapheme clusters are not supported");
                 return new Rx.One(LookBehindLimit.UNMEASURED);
             case 'N':
                 characterName();
                 return new Rx.One(CodePointTest.any());
             case 'd', 'D', 's', 'S', 'w', 'W', 'h', 'H', 'v', 'V': {
-                pos++;
+                advance(1);
                 int before = widenings;
                 return one(predefined(c), before);
             }
@@ -723,14 +692,14 @@ final class RegexParser {
     /** \n: the first digit always counts; later digits join while the number names an existing group. */
     private Rx backReference() {
         int group = current() - '0';
-        pos++;
-        while (!atEnd() && isDigit(current())) {
+        advance(1);
+        while (isDigit(syntax())) {
             int longer = group * 10 + (current() - '0');
             if (longer > groupCount) {
                 break;
             }
             group = longer;
-            pos++;
+            advance(1);
         }
         return new Rx.BackReference(group, flagSet(Pattern.CASE_INSENSITIVE), flagSet(Pattern.UNICODE_CASE));
     }
@@ -748,29 +717,30 @@ final class RegexParser {
     /** \p{name}, \pX and their \P negations; pos is at the p. */
     private CodePointTest property() {
         boolean negate = current() == 'P';
-        pos++;
+        advance(1);
         skipFiller();
         String name;
         int nameEnd;
-        if (!atEnd() && current() == '{') {
-            pos++;
+        if (syntax() == '{') {
+            advance(1);
             // Filler before the name is skipped; after that, filler stays in the name, and a
             // '}' inside a comment does not close it.
             skipFiller();
             int start = pos;
+            boolean quotedAtStart = quoted;
             while (true) {
                 skipFiller();
                 if (atEnd()) {
                     throw syntaxError("Unclosed character family", pos);
                 }
-                if (current() == '}') {
+                if (syntax() == '}') {
                     break;
                 }
-                pos++;
+                advance(1);
             }
-            name = src.substring(start, pos);
+            name = withoutMarks(start, pos, quotedAtStart);
             nameEnd = pos;
-            pos++;
+            advance(1);
             if (name.isEmpty()) {
                 throw syntaxError("Empty character family", nameEnd);
             }
@@ -778,10 +748,8 @@ final class RegexParser {
             name = "\0";
             nameEnd = pos;
         } else {
-            int cp = src.codePointAt(pos);
-            name = new String(Character.toChars(cp));
             nameEnd = pos;
-            pos += Character.charCount(cp);
+            name = new String(Character.toChars(nextCodePoint()));
         }
         CodePointTest test = RegexProperties.named(name, flagSet(Pattern.UNICODE_CHARACTER_CLASS));
         if (test == null) {
@@ -810,22 +778,22 @@ final class RegexParser {
         char c = current();
         switch (c) {
             case 't':
-                pos++;
+                advance(1);
                 return '\t';
             case 'n':
-                pos++;
+                advance(1);
                 return '\n';
             case 'r':
-                pos++;
+                advance(1);
                 return '\r';
             case 'f':
-                pos++;
+                advance(1);
                 return '\f';
             case 'a':
-                pos++;
+                advance(1);
                 return 0x07;
             case 'e':
-                pos++;
+                advance(1);
                 return 0x1B;
             case '0':
                 return octal();
@@ -834,115 +802,116 @@ final class RegexParser {
             case 'u':
                 return unicodeEscape();
             case 'c': {
-                pos++;
+                advance(1);
                 // The control letter can follow filler; filler that runs to the end is an error
                 // the JVM reports as internal.
                 int afterC = pos;
                 skipFiller();
                 if (atEnd()) {
-                    throw pos > afterC ? syntaxError("Unexpected internal error", src.length())
+                    throw pos > afterC ? syntaxError("Unexpected internal error", pattern.length())
                             : syntaxError("Illegal control escape sequence", pos - 1);
                 }
-                int cp = src.codePointAt(pos);
-                pos += Character.charCount(cp);
-                return cp ^ 64;
+                return nextCodePoint() ^ 64;
             }
             default:
                 if (CodePointTest.isAsciiLetter(c)) {
                     throw syntaxError("Illegal/unsupported escape sequence", pos);
                 }
-                int cp = src.codePointAt(pos);
-                pos += Character.charCount(cp);
-                return cp;
+                return nextCodePoint();
         }
     }
 
     private int octal() {
-        pos++;
+        advance(1);
         skipFiller();
-        if (atEnd() || !isOctal(current())) {
+        if (!isOctal(syntax())) {
             throw syntaxError("Illegal octal escape sequence", pos);
         }
         int value = current() - '0';
-        pos++;
+        advance(1);
         skipFiller();
-        if (!atEnd() && isOctal(current())) {
+        if (isOctal(syntax())) {
             value = value * 8 + (current() - '0');
-            pos++;
+            advance(1);
             skipFiller();
-            if (value < 040 && !atEnd() && isOctal(current())) {
+            if (value < 040 && isOctal(syntax())) {
                 value = value * 8 + (current() - '0');
-                pos++;
+                advance(1);
             }
         }
         return value;
     }
 
     private int hex() {
-        pos++;
+        advance(1);
         skipFiller();
-        if (!atEnd() && current() == '{') {
-            pos++;
+        if (syntax() == '{') {
+            advance(1);
             skipFiller();
-            if (atEnd() || hexValue(current()) < 0) {
+            if (hexValue(syntax()) < 0) {
                 throw syntaxErrorBefore("Illegal hexadecimal escape sequence", pos);
             }
             int value = 0;
-            while (!atEnd() && hexValue(current()) >= 0) {
+            while (hexValue(syntax()) >= 0) {
                 value = value * 16 + hexValue(current());
                 if (value > Character.MAX_CODE_POINT) {
                     throw syntaxError("Hexadecimal codepoint is too big", pos);
                 }
-                pos++;
+                advance(1);
                 skipFiller();
             }
-            if (atEnd() || current() != '}') {
+            if (syntax() != '}') {
                 throw syntaxError("Unclosed hexadecimal escape sequence", pos);
             }
-            pos++;
+            advance(1);
             return value;
         }
         return hexDigits(2, "Illegal hexadecimal escape sequence");
     }
 
+    /** \\uhhhh, with pos at the u. */
     private int unicodeEscape() {
-        pos++;
-        int value = hexDigits(4, "Illegal Unicode escape sequence");
-        if (Character.isHighSurrogate((char) value) && src.startsWith("\\u", pos) && pos + 6 <= src.length()) {
-            int save = pos;
-            pos += 2;
-            int low = hexDigitsOrMinus(4);
-            if (low >= 0 && Character.isLowSurrogate((char) low)) {
-                return Character.toCodePoint((char) value, (char) low);
-            }
-            pos = save;
+        advance(1);
+        return withLowSurrogate(unicodeDigits());
+    }
+
+    private int unicodeDigits() {
+        return hexDigits(4, "Illegal Unicode escape sequence");
+    }
+
+    /**
+     * The character that begins with `unit`, the value of a \\u escape. Pattern's documentation
+     * calls two such escapes "of the surrogate pair" one supplementary character, so a high
+     * surrogate takes the low one of a \\u escape that directly follows. Filler and empty
+     * quotations do not part them, and the JVM reports a fault in the second escape before any
+     * about the first (probe tests/probes/RegexEscapePairProbe).
+     */
+    private int withLowSurrogate(int unit) {
+        if (!Character.isHighSurrogate((char) unit)) {
+            return unit;
         }
-        return value;
+        skipFiller();
+        if (syntax() == '\\' && pattern.startsWith("u", pos + 1)) {
+            advance(2);
+            int next = unicodeDigits();
+            if (Character.isLowSurrogate((char) next)) {
+                return Character.toCodePoint((char) unit, (char) next);
+            }
+            held = next;
+        }
+        return unit;
     }
 
     private int hexDigits(int count, String description) {
         int value = 0;
         for (int i = 0; i < count; i++) {
             skipFiller();
-            int digit = atEnd() ? -1 : hexValue(current());
+            int digit = hexValue(syntax());
             if (digit < 0) {
                 throw syntaxError(description, pos);
             }
             value = value * 16 + digit;
-            pos++;
-        }
-        return value;
-    }
-
-    private int hexDigitsOrMinus(int count) {
-        int value = 0;
-        for (int i = 0; i < count; i++) {
-            int digit = atEnd() ? -1 : hexValue(current());
-            if (digit < 0) {
-                return -1;
-            }
-            value = value * 16 + digit;
-            pos++;
+            advance(1);
         }
         return value;
     }
@@ -953,14 +922,14 @@ final class RegexParser {
     private CodePointTest charClass() {
         // Only a '^' right after the '[' negates, even under COMMENTS.
         boolean negate = false;
-        if (!atEnd() && current() == '^') {
+        if (syntax() == '^') {
             negate = true;
             widen();
-            pos++;
+            advance(1);
         }
         skipFiller();
         CodePointTest members = classMembers(true);
-        pos++;
+        advance(1);
         return negate ? CodePointTest.not(members) : members;
     }
 
@@ -986,9 +955,9 @@ final class RegexParser {
         while (true) {
             skipFiller();
             if (atEnd()) {
-                throw syntaxErrorBefore("Unclosed character class", src.length());
+                throw syntaxErrorBefore("Unclosed character class", pattern.length());
             }
-            char c = current();
+            char c = syntax();
             if (c == ']' && !first) {
                 CodePointTest result = classResult(base, chars, withChars);
                 return result == null ? cp -> false : result;
@@ -999,20 +968,22 @@ final class RegexParser {
             if (c == '&') {
                 // Filler after a single & joins it to a following &. Otherwise the & is dropped,
                 // and the member after the filler is read with [ and ] as plain characters.
-                pos++;
+                int ampersand = pos;
+                advance(1);
                 int afterAmpersand = pos;
                 skipFiller();
                 if (atEnd()) {
-                    throw syntaxErrorBefore("Unclosed character class", src.length());
+                    throw syntaxErrorBefore("Unclosed character class", pattern.length());
                 }
-                intersect = current() == '&';
+                intersect = syntax() == '&';
                 dropped = !intersect && pos > afterAmpersand;
                 if (!intersect && !dropped) {
-                    pos = afterAmpersand - 1;
+                    pos = ampersand;
+                    quoted = false;
                 }
             }
             if (intersect) {
-                pos++;
+                advance(1);
                 int after = pos;
                 CodePointTest result = classResult(base, chars, withChars);
                 CodePointTest right = intersectionOperand();
@@ -1035,7 +1006,7 @@ final class RegexParser {
             }
             boolean empty = base == null && !withChars;
             if (c == '[' && !dropped) {
-                pos++;
+                advance(1);
                 last = charClass();
                 lastIsChars = false;
             } else {
@@ -1069,15 +1040,15 @@ final class RegexParser {
         while (true) {
             skipFiller();
             if (atEnd()) {
-                throw syntaxErrorBefore("Unclosed character class", src.length());
+                throw syntaxErrorBefore("Unclosed character class", pattern.length());
             }
-            char c = current();
+            char c = syntax();
             if (c == ']' || c == '&') {
                 return right;
             }
             CodePointTest part;
             if (c == '[') {
-                pos++;
+                advance(1);
                 part = charClass();
             } else {
                 part = classMembers(false);
@@ -1087,81 +1058,121 @@ final class RegexParser {
     }
 
     /**
-     * One member of a class: a code point, a range, or an escape standing for a set. Sets
-     * classItemIsChar to whether it joins the shared character set.
+     * One member of a class: an escape that stands for a set, one character, or a range between
+     * two characters. Only a character can start a range, so after a set a '-' is the next member
+     * ([\d--z] holds the range from '-' to 'z'). Sets classItemIsChar to whether the member joins
+     * the shared character set. The probe for all of this is tests/probes/RegexClassItemProbe.
      */
     private CodePointTest classItem() {
         classItemIsChar = false;
+        char letter = escapeLetter();
         int low;
-        if (current() == '\\') {
+        if (letter == 'v') {
             pos++;
-            if (atEnd()) {
-                throw syntaxError("Unclosed character class", pos);
+            advance(1);
+            // The vertical-tab rule: \v is the one character U+000B when a '-' follows with no
+            // filler between, even a '-' that then stands for itself. Probe: [\v-] holds U+000B
+            // and '-', while (?x)[\v -z] holds vertical whitespace, '-' and 'z'.
+            if (syntax() != '-') {
+                return predefined(letter);
             }
-            char c = current();
-            if (c == 'v' && src.startsWith("-", pos + 1)) {
-                // Right before a '-', \v is the one character U+000B.
-                pos++;
-                low = 0x0B;
-            } else if (isSetEscape(c)) {
-                return classSetEscape(c);
-            } else {
-                low = classCodePointEscape();
-            }
+            low = 0x0B;
+        } else if (isSetEscape(letter)) {
+            pos++;
+            return classSetEscape(letter);
         } else {
-            low = src.codePointAt(pos);
-            pos += Character.charCount(low);
+            low = classCharacter(0);
         }
         skipFiller();
-        if (atEnd() || current() != '-') {
-            classItemIsChar = sharesCharSet(low);
-            return classSingle(low);
+        if (syntax() == '-') {
+            int dash = pos;
+            advance(1);
+            // The adjacent-bracket rule: only a '[' or ']' right after the '-' leaves it to be the
+            // next member. Probe: (?x)[a -] holds 'a' and '-', while (?x)[a - ]] is a reversed
+            // range.
+            if (syntax() != '[' && syntax() != ']') {
+                return classRange(low);
+            }
+            pos = dash;
+            quoted = false;
         }
-        int dash = pos;
-        if (dash + 1 >= src.length()) {
-            throw syntaxError("Illegal character range", dash + 1);
-        }
-        char after = src.charAt(dash + 1);
-        if (after == ']' || after == '[') {
-            classItemIsChar = sharesCharSet(low);
-            return classSingle(low);
-        }
-        pos++;
+        classItemIsChar = sharesCharSet(low);
+        return classSingle(low);
+    }
+
+    /** The rest of a range that starts at `low`, with pos just past its '-'. */
+    private CodePointTest classRange(int low) {
+        skipFiller();
+        boolean escaped = syntax() == '\\';
         int high;
-        if (current() == '\\') {
+        // The index a reversed range is reported from.
+        int end;
+        if (escapeLetter() == 'u') {
             pos++;
-            if (atEnd()) {
-                // The missing escape reads as code point 0.
-                throw syntaxError(low > 0 ? "Illegal character range" : "Unclosed character class", pos);
-            }
-            char c = current();
-            if (c == 'p' || c == 'P') {
-                throw syntaxError("Illegal/unsupported escape sequence", pos);
-            }
-            if (c == 'v') {
-                pos++;
-                high = 0x0B;
-            } else if (isSetEscape(c)) {
-                throw syntaxError("Illegal character range", pos);
-            } else {
-                high = classCodePointEscape();
-            }
+            advance(1);
+            int unit = unicodeDigits();
+            int afterUnit = pos;
+            high = withLowSurrogate(unit);
+            // The lone-half rule: a high surrogate that no low one joins is reported at its own
+            // escape, whatever was read ahead. Probe: the index for [\\ue000-\\ud800\\u0041].
+            end = high == unit ? afterUnit : pos;
         } else {
-            high = src.codePointAt(pos);
-            pos += Character.charCount(high);
+            high = classCharacter(low);
+            // The trailing-filler rule: the report follows the filler after an end written as
+            // itself, but not after an escape. Probe: (?x)[z - a ] reports the last blank and
+            // (?x)[z - \x41 ] the '1'.
+            if (!escaped) {
+                skipFiller();
+            }
+            end = pos;
         }
-        if (low == NAMED_CHARACTER || high == NAMED_CHARACTER) {
-            return CodePointTest.any();
+        if (high < low && high != NAMED_CHARACTER) {
+            // The trailing-mark rule: quotation marks after the range do not move the index.
+            // Probe: [z-a\Q\E] reports the 'a'.
+            while (pattern.startsWith("\\E", end - 2) || pattern.startsWith("\\Q", end - 2)) {
+                end -= 2;
+            }
+            throw syntaxErrorBefore("Illegal character range", end);
         }
-        if (high < low) {
-            skipFiller();
-            throw syntaxErrorBefore("Illegal character range", pos);
-        }
-        if (flagSet(Pattern.CASE_INSENSITIVE) || outsideBmpChars(low, high)) {
+        boolean ignoreCase = flagSet(Pattern.CASE_INSENSITIVE);
+        // The caseless-range rule: without case every range is wide, even [0-1]. Probe: (?i).
+        if (ignoreCase || outsideBmpChars(low, high)) {
             widen();
         }
         CodePointTest range = CodePointTest.between(low, high);
-        return flagSet(Pattern.CASE_INSENSITIVE) ? CodePointTest.caseless(range, flagSet(Pattern.UNICODE_CASE)) : range;
+        return ignoreCase ? CodePointTest.caseless(range, flagSet(Pattern.UNICODE_CASE)) : range;
+    }
+
+    /**
+     * One character of a class, written as itself or as an escape. `low` is the start of the range
+     * this character ends, or 0. The missing-end rule: a pattern that stops here reads as U+0000,
+     * so [a- is a reversed range and [\00- is an unclosed class, both reported at the very end.
+     */
+    private int classCharacter(int low) {
+        char letter = escapeLetter();
+        if (letter == 'v') {
+            // As the end of a range \v is always U+000B: [\00-\v] stops there.
+            pos++;
+            advance(1);
+            return 0x0B;
+        }
+        // Reached only for a range's end; the JVM names these sets a bad range, but not \p.
+        if (isSetEscape(letter) && letter != 'p' && letter != 'P') {
+            throw syntaxError("Illegal character range", pos + 1);
+        }
+        boolean escape = syntax() == '\\';
+        if (escape) {
+            pos++;
+        }
+        if (atEnd()) {
+            throw syntaxError(low > 0 ? "Illegal character range" : "Unclosed character class", pos);
+        }
+        return escape ? classCodePointEscape() : nextCodePoint();
+    }
+
+    /** The char after a backslash that starts an escape at pos, or 0 when none does. */
+    private char escapeLetter() {
+        return syntax() == '\\' && pos + 1 < pattern.length() ? pattern.charAt(pos + 1) : 0;
     }
 
     /**
@@ -1193,7 +1204,7 @@ final class RegexParser {
         if (c == 'p' || c == 'P') {
             return property();
         }
-        pos++;
+        advance(1);
         return predefined(c);
     }
 
@@ -1216,11 +1227,68 @@ final class RegexParser {
     }
 
     private boolean atEnd() {
-        return pos >= src.length();
+        return held < 0 && pos >= pattern.length();
     }
 
     private char current() {
-        return src.charAt(pos);
+        assert held < 0 : "a held unit comes before the char at pos";
+        return pattern.charAt(pos);
+    }
+
+    /**
+     * The next char where it can mean more than itself: 0, which means nothing anywhere, at the
+     * end, inside a quotation, and while a unit is held, which is only ever a character.
+     */
+    private char syntax() {
+        return held >= 0 || quoted || pos >= pattern.length() ? 0 : pattern.charAt(pos);
+    }
+
+    /** Moves past `chars` chars that have been read, and past any quotation marks after them. */
+    private void advance(int chars) {
+        pos += chars;
+        if (mayQuote) {
+            passQuoteMarks();
+        }
+    }
+
+    /** The text from `from` to `to` without its quotation marks; `inQuote` is the state at `from`. */
+    private String withoutMarks(int from, int to, boolean inQuote) {
+        StringBuilder text = new StringBuilder();
+        boolean inside = inQuote;
+        for (int i = from; i < to; i++) {
+            if (pattern.startsWith(inside ? "\\E" : "\\Q", i)) {
+                inside = !inside;
+                i++;
+            } else {
+                text.append(pattern.charAt(i));
+            }
+        }
+        return text.toString();
+    }
+
+    private int nextCodePoint() {
+        if (held >= 0) {
+            int unit = held;
+            held = -1;
+            return withLowSurrogate(unit);
+        }
+        int cp = pattern.codePointAt(pos);
+        advance(Character.charCount(cp));
+        return cp;
+    }
+
+    /**
+     * Pattern's documentation: \Q quotes all characters until \E. So \Q is a mark outside a
+     * quotation and only \E is one inside; a \E outside is left to be refused as an escape. A
+     * mark is no part of what is read around it: on the JVM a quantifier, a '^' or a range's
+     * '-' reaches across an empty quotation (probe tests/probes/RegexQuoteProbe).
+     */
+    private void passQuoteMarks() {
+        while (pos + 1 < pattern.length() && pattern.charAt(pos) == '\\'
+                && pattern.charAt(pos + 1) == (quoted ? 'E' : 'Q')) {
+            quoted = !quoted;
+            pos += 2;
+        }
     }
 
     /** The value of an ASCII hex digit, or -1; the JVM accepts no other digits in escapes. */
@@ -1245,11 +1313,14 @@ final class RegexParser {
         if (!flagSet(Pattern.COMMENTS)) {
             return;
         }
-        while (!atEnd()) {
+        // Whitespace and '#' in a quotation stand for themselves. A held unit comes before
+        // whatever is at pos.
+        while (held < 0 && !atEnd() && !quoted) {
             char c = current();
             if (isFillerSpace(c)) {
-                pos++;
+                advance(1);
             } else if (c == '#') {
+                // A comment is ignored to its end, quotation marks included.
                 while (!atEnd() && !isCommentEnd(current())) {
                     pos++;
                 }
@@ -1263,13 +1334,13 @@ final class RegexParser {
         return flagSet(Pattern.UNIX_LINES) ? c == '\n' : RegexCode.isLineTerminator(c);
     }
 
-    /** A syntax error reported one code point before a char index into the expanded pattern. */
+    /** A syntax error reported one code point before a char index into the pattern. */
     private PatternSyntaxException syntaxErrorBefore(String description, int index) {
-        return new PatternSyntaxException(description, pattern, src.codePointCount(0, index) - 1);
+        return new PatternSyntaxException(description, pattern, pattern.codePointCount(0, index) - 1);
     }
 
-    /** A syntax error at a char index into the expanded pattern, reported as a code point index. */
+    /** A syntax error at a char index into the pattern, reported as a code point index. */
     private PatternSyntaxException syntaxError(String description, int index) {
-        return new PatternSyntaxException(description, pattern, src.codePointCount(0, index));
+        return new PatternSyntaxException(description, pattern, pattern.codePointCount(0, index));
     }
 }

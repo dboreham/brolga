@@ -4,8 +4,8 @@
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use super::{
-    Clock, HookId, HookStart, InitKey, InitStart, LockWord, Nanos, Next, NotOwner, ObjRef, Outcome,
-    Scheduler, ShutdownCause, TaskRef, Timeout, WaitFor, Wake,
+    Clock, HookId, HookStart, InitKey, InitStart, IoWait, LockWord, Nanos, Next, NotOwner, ObjRef,
+    Outcome, Scheduler, ShutdownCause, TaskRef, Timeout, WaitFor, Wake,
 };
 
 #[derive(Clone, Default)]
@@ -211,6 +211,14 @@ impl Harness {
 
     pub(super) fn terminate(&mut self) {
         self.op(|s, _| s.terminate(false));
+    }
+
+    pub(super) fn io_block(&mut self, wait: IoWait, timeout: Timeout) -> Outcome {
+        self.op(|s, _| s.io_block(wait, timeout))
+    }
+
+    pub(super) fn io_ready(&mut self, task: TaskRef) {
+        self.op(|s, _| s.io_ready(task));
     }
 
     pub(super) fn enter(&mut self, obj: usize) -> Outcome {

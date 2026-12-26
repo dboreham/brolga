@@ -246,11 +246,14 @@ public abstract class CharBuffer extends Buffer implements Comparable<CharBuffer
 
     @Override
     public int hashCode() {
-        int h = 1;
-        for (int i = limit - 1; i >= position; --i) {
-            h = 31 * h + getChar(i);
+        // 31^n plus the sum of 31^i times element i of the n remaining: probe LibraryRewrite.
+        int hash = 0;
+        int weight = 1;
+        for (int i = position; i < limit; ++i) {
+            hash += weight * getChar(i);
+            weight *= 31;
         }
-        return h;
+        return hash + weight;
     }
 
     @Override

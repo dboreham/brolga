@@ -53,6 +53,26 @@ public class BigDecimalExtremeScales {
                 run(p + " compareTo one", () -> a.compareTo(BigDecimal.ONE));
             }
         }
+        // Scales an int cannot hold the distance between, or only just: add and subtract still answer
+        // when the operand with the smaller scale is zero.
+        int[] apart = {Integer.MIN_VALUE, -10, 0, 10, Integer.MAX_VALUE};
+        for (String u : new String[] {"0", "1"}) {
+            for (String v : new String[] {"0", "2"}) {
+                for (int s : apart) {
+                    for (int t : apart) {
+                        long distance = (long) s - t;
+                        if (distance > Integer.MIN_VALUE && distance <= Integer.MAX_VALUE) {
+                            continue;
+                        }
+                        BigDecimal a = new BigDecimal(new BigInteger(u), s);
+                        BigDecimal b = new BigDecimal(new BigInteger(v), t);
+                        run(u + "@" + s + " add " + v + "@" + t, () -> a.add(b).scale() + " " + a.add(b).unscaledValue());
+                        run(u + "@" + s + " minus " + v + "@" + t,
+                                () -> a.subtract(b).scale() + " " + a.subtract(b).unscaledValue());
+                    }
+                }
+            }
+        }
         for (String u : unscaled) {
             run(u + "@MAX divide", () -> new BigDecimal(new BigInteger(u), Integer.MAX_VALUE).divide(BigDecimal.TEN).scale());
         }

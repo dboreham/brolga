@@ -24,6 +24,7 @@ public class DigestOutputStream extends FilterOutputStream {
 
     @Override
     public void write(int b) throws IOException {
+        // By probe, the JVM writes first, and a failed write leaves the digest as it was.
         out.write(b);
         if (on) {
             digest.update((byte) b);

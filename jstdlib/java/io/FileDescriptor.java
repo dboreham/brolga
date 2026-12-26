@@ -1,5 +1,7 @@
 package java.io;
 
+import brolga.internal.StandardDescriptors;
+
 /** A shared operating-system file descriptor. */
 public final class FileDescriptor {
     public static final FileDescriptor in = new FileDescriptor(0);
@@ -20,13 +22,17 @@ public final class FileDescriptor {
         return number;
     }
 
+    /** Takes the number for closing: -1 when there is nothing left to close. */
     int take() {
-        int value = number;
+        int value = valid() ? number : -1;
         number = -1;
+        if (value >= 0) {
+            StandardDescriptors.markClosed(value);
+        }
         return value;
     }
 
     public boolean valid() {
-        return number >= 0;
+        return number >= 0 && !StandardDescriptors.isClosed(number);
     }
 }

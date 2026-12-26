@@ -603,10 +603,10 @@ fn a_default_locale_without_data_throws_with_its_source_and_both_ways_out() {
         "explicit | number formatting data for locale de_DE"
     );
     assert_eq!(
-        lines[6],
+        lines[7],
         "set by the program | number formatting data for locale de_DE"
     );
-    assert_eq!(lines[7], "US | 3");
+    assert_eq!(lines[8], "US | 3");
 
     // A localized offset reports the missing data itself, never a parse error. The default
     // locale is blamed on the environment, and a locale the program passed is not, even when
@@ -642,6 +642,37 @@ fn a_default_locale_without_data_throws_with_its_source_and_both_ways_out() {
         run("LC_ALL=fr_FR.UTF-8 LC_CTYPE=de_DE.UTF-8")
             .contains("comes from the environment (LC_ALL=fr_FR.UTF-8)")
     );
+    // The language of the macOS settings is not the environment's, and `LC_ALL` doesn't change it.
+    for [languages, formats] in LANGUAGE_SETTINGS {
+        let language = languages.trim_matches(['(', ')']);
+        let language = language.split(',').next().expect("a language");
+        if !language.starts_with("de") && language != "zh-Hans" {
+            continue;
+        }
+        let run = |options: Option<&str>| {
+            let output = Command::new(&exe_path)
+                .args(["-AppleLanguages", languages, "-AppleLocale", formats])
+                .env("LC_ALL", "C.UTF-8")
+                .envs(options.map(|options| ("JAVA_TOOL_OPTIONS", options)))
+                .test_output("DefaultLocaleMessage");
+            assert!(output.status.success(), "{languages}");
+            String::from_utf8(output.stdout).expect("UTF-8 output")
+        };
+        let said = run(None);
+        let first = said.lines().next().expect("a line");
+        assert!(
+            first.contains(&format!(
+                " comes from the system settings (AppleLanguages={language}). Run the program with \
+                 JAVA_TOOL_OPTIONS=\"-Duser.language=en -Duser.country=US -Duser.script=\", or call \
+                 Locale.setDefault(Locale.US) in it."
+            )),
+            "{first}"
+        );
+        // The advice is enough for a month's name too, which a script that stays would not have.
+        let english = run(Some("-Duser.language=en -Duser.country=US -Duser.script="));
+        assert!(english.starts_with("format | 3\n"), "{english}");
+        assert!(english.contains("\nmonth | false\n"), "{english}");
+    }
     // A locale the machine lacks gives US English, which has data.
     if locales_take_effect("LANG=it_IT.UTF-8") {
         assert!(run("LANG=it_IT.UTF-8").starts_with("format | 3\n"));

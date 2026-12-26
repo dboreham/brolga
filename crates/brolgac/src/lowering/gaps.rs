@@ -26,6 +26,7 @@ use super::{
 use crate::{
     layout::{Layouts, ProgramLayout},
     opt::domtree::Cfg,
+    platform::Platform,
 };
 
 /// What an op may name.
@@ -34,6 +35,8 @@ pub(super) struct Names<'a> {
     pub layout: Layouts<'a>,
     pub funcs: CallableFuncs<'a>,
     pub globals: &'a FxHashSet<String>,
+    /// The system the program is built for, when it has no sockets.
+    pub no_sockets: Option<&'static str>,
 }
 
 /// The finding for a class, or the element class of an array type, that the program lacks.
@@ -70,6 +73,7 @@ pub(crate) fn find(
     program: &LiftedProgram,
     layout: Layouts<'_>,
     reached: &FxHashSet<String>,
+    platform: &dyn Platform,
 ) -> Vec<Finding> {
     let top_ops: Vec<_> = program
         .module
@@ -93,6 +97,7 @@ pub(crate) fn find(
             removed: &unreached,
         },
         globals: &defined_globals,
+        no_sockets: platform.without_sockets(),
     };
     let mut findings = Vec::new();
     for op_ptr in top_ops {

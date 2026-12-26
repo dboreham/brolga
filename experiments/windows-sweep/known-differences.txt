@@ -8,13 +8,19 @@ DefaultLocale                    the default locale is en_US here and en on the 
 DirectoryStream412               the fixture reads /proc itself
 ExplanationReplacements          the fixture reads /dev/urandom itself
 ?FileAttributes548               makes a symbolic link, which Windows allows only when elevated or in developer mode
+FileDifferences548               Windows keeps a file time in units of 100 ns
 FileStore412                     the fixture reads /proc itself
-ForeignPaths                     prints a fact of the host
+FileTimeRandom412                a file time before 1970 reads back as it was set, where the Linux JVM gives 1970
+FileTimesSet548                  Windows keeps a file time in units of 100 ns, and one before 1970 as it was set
+?FilesCopyStream                 makes a symbolic link, which Windows allows only when elevated or in developer mode
+?FilesWalkGone                   makes a symbolic link, which Windows allows only when elevated or in developer mode
 ?FilesWalkTree                   walks links and devices; the same on a Windows runner and from WSL 2 so far
+ForeignPaths                     prints a fact of the host
 HostFacts547                     prints a fact of the host
 JavaToolOptions                  prints a fact of the host
 LocaleSetCategoryFirst           the default locale is en_US here and en on the Linux JVM
 PrintFileConstructors            not examined
+?RealNames548                    makes a symbolic link, which Windows allows only when elevated or in developer mode
 ?Rewrite464Callbacks             makes a symbolic link, which Windows allows only when elevated or in developer mode
 ScannerFind                      the default locale is en_US here and en on the Linux JVM
 ScannerMatch                     the default locale is en_US here and en on the Linux JVM
@@ -28,3 +34,4 @@ SecureDirectoryStream466         the fixture reads /proc itself
 SecureDirectorySwap466           the fixture reads /proc itself
 SystemProperties                 prints a fact of the host
 TimeLocalizedBy                  the default locale is en_US here and en on the Linux JVM
+?UriConversions                  /x names the drive X:, which is a folder on a machine that has one

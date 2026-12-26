@@ -223,6 +223,7 @@ public final class Scanner implements Iterator<String>, Closeable {
         try {
             return Charset.forName(name);
         } catch (IllegalArgumentException e) {
+            // By probe, an illegal name and an unsupported one are both reported by the name alone.
             throw new IllegalArgumentException(name);
         }
     }
@@ -385,20 +386,18 @@ public final class Scanner implements Iterator<String>, Closeable {
      * source throws, sets {@link #endOfInput}; the exception is kept for {@link #ioException}.
      */
     private void readMore() {
-        if (buf.length - end < buf.length / 4) {
+        if (end == buf.length) {
             makeRoom();
         }
-        int n;
+        // What the source put here counts, whatever it returns and even if it then fails.
+        CharBuffer space = CharBuffer.wrap(buf, end, buf.length - end);
         try {
-            n = source.read(CharBuffer.wrap(buf, end, buf.length - end));
+            endOfInput = source.read(space) == -1;
         } catch (IOException e) {
             lastException = e;
-            n = -1;
-        }
-        if (n < 0) {
             endOfInput = true;
-        } else {
-            end += n;
+        } finally {
+            end = Math.max(end, space.position());
         }
     }
 
@@ -409,7 +408,12 @@ public final class Scanner implements Iterator<String>, Closeable {
     private void makeRoom() {
         forget();
         if (start <= buf.length / 4) {
-            buf = Arrays.copyOf(buf, buf.length * 2);
+            int twice = buf.length * 2;
+            // By probe the JVM's scanner gives up where doubling leaves int, with these words.
+            if (twice < 0) {
+                throw new IllegalArgumentException("capacity < 0: (" + twice + " < 0)");
+            }
+            buf = Arrays.copyOf(buf, twice);
             return;
         }
         int gone = start - 1;

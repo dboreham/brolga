@@ -51,6 +51,7 @@ pub enum CliOption {
     Timings,
     VerifyEachPass,
     VerifyCodegen,
+    Jobs,
     Project,
     NoProject,
     Help,
@@ -111,7 +112,7 @@ impl ValueKind {
 }
 
 impl CliOption {
-    pub const ALL: [CliOption; 38] = [
+    pub const ALL: [CliOption; 39] = [
         CliOption::Classpath,
         CliOption::Main,
         CliOption::Stdlib,
@@ -141,6 +142,7 @@ impl CliOption {
         CliOption::Timings,
         CliOption::VerifyEachPass,
         CliOption::VerifyCodegen,
+        CliOption::Jobs,
         CliOption::Project,
         CliOption::NoProject,
         CliOption::Help,
@@ -184,6 +186,7 @@ impl CliOption {
             CliOption::Timings => &["--timings"],
             CliOption::VerifyEachPass => &["--verify-each-pass"],
             CliOption::VerifyCodegen => &["--verify-codegen"],
+            CliOption::Jobs => &["-j", "--jobs"],
             CliOption::Project => &["--project"],
             CliOption::NoProject => &["--no-project"],
             CliOption::Help => &["-h", "--help"],
@@ -203,7 +206,8 @@ impl CliOption {
             | CliOption::MaxHeap
             | CliOption::StackSize
             | CliOption::Throws
-            | CliOption::Why => ValueKind::Free,
+            | CliOption::Why
+            | CliOption::Jobs => ValueKind::Free,
             CliOption::SizeDrivers => ValueKind::InlineCount,
             CliOption::Classpath
             | CliOption::Stdlib
@@ -443,19 +447,20 @@ impl<'a> ArgParser<'a> {
 
     fn read(&mut self, arg: &'a OsStr) -> Result<Arg, ArgError> {
         let bytes = arg.as_bytes();
-        // Only `--name=value` has an inline value; `=` in a single-dash option or an input
-        // belongs to the text.
+        // Only `--name=value` and `-j<value>`, as `make` takes it, have an inline value; `=` in
+        // another single-dash option or an input belongs to the text.
         let split = bytes
             .starts_with(b"--")
             .then(|| bytes.iter().position(|b| *b == b'='))
             .flatten();
         let (name, inline) = match split {
-            Some(at) => (
-                OsStr::from_bytes(&bytes[..at]),
-                Some(OsStr::from_bytes(&bytes[at + 1..])),
-            ),
-            None => (arg, None),
+            Some(at) => (&bytes[..at], Some(&bytes[at + 1..])),
+            None if bytes.starts_with(b"-j") && bytes.get(2).is_some_and(|b| *b != b'=') => {
+                (&bytes[..2], Some(&bytes[2..]))
+            }
+            None => (bytes, None),
         };
+        let (name, inline) = (OsStr::from_bytes(name), inline.map(OsStr::from_bytes));
         let Some(option) = name.to_str().and_then(CliOption::lookup) else {
             if bytes.starts_with(b"-") {
                 return Err(ArgError::UnknownOption(arg.to_string_lossy().into_owned()));
@@ -590,6 +595,17 @@ mod tests {
 
     /// Not valid UTF-8: a lone continuation byte after ASCII.
     const BAD: &[u8] = b"a\xFFb";
+
+    #[test]
+    fn jobs_takes_its_value_attached_separate_or_after_an_equals_sign() {
+        let jobs = |spelling| arg(CliOption::Jobs, spelling, Value::Text("4".to_owned()));
+        assert_eq!(read(&["-j4"]).unwrap(), [jobs("-j")]);
+        assert_eq!(read(&["-j", "4"]).unwrap(), [jobs("-j")]);
+        assert_eq!(read(&["--jobs=4"]).unwrap(), [jobs("--jobs")]);
+        assert_eq!(read(&["--jobs", "4"]).unwrap(), [jobs("--jobs")]);
+        assert!(read(&["-j4", "--jobs=2"]).is_err(), "given twice");
+        assert!(read(&["-j"]).is_err(), "no value");
+    }
 
     fn arg(option: CliOption, spelling: &str, value: Value) -> Arg {
         Arg::Option(Parsed {

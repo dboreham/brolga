@@ -11,10 +11,11 @@
 //! - `enum_constants_table`, which initializes an enum and so may wait for another task. The
 //!   compiler counts that wait through the enum's initialization, for the entries the test names.
 //!
-//! A call through the scheduler's table, `JRT_TASK_PATHS`, leaves no reference to its target.
-//! For each field whose function reaches the switch, the walk adds the functions whose source
-//! calls through that field. A program that can register a hook has `JRT_HOOK_TASK_PATHS`
-//! instead, so its walk is a second one, and finds the waits that switch only there.
+//! A call through the scheduler's table, `JRT_TASK_PATHS`, or the poller's, `JRT_IO_PATHS`,
+//! leaves no reference to its target. For each field whose function reaches the switch, the walk
+//! adds the functions whose source calls through that field. A program that can register a hook
+//! has `JRT_HOOK_TASK_PATHS` instead of the first, so its walk is a second one, and finds the
+//! waits that switch only there.
 //!
 //! The walk cannot see any other indirect call, a switch compiled in only without debug
 //! assertions, or Java code the runtime calls back into, which `VIRTUAL_CALLBACKS` and
@@ -23,7 +24,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -145,19 +146,30 @@ impl Archive {
     }
 
     /// The nodes of the function or static `name`: an exported one, or one at the top of
-    /// `module`, the crate's root when `None`.
+    /// `module`, a path such as `net::entries`, or of the crate's root when `None`.
     fn item(&self, module: Option<&str>, name: &str) -> Vec<usize> {
         if name.starts_with("jrt_") {
             return self.find(name, |symbol| symbol == name);
         }
         // Both of rustc's manglings spell a path as its parts, each behind its length. The
         // older one follows the path with a hash.
-        let module = module.map_or_else(String::new, |m| format!("{}{m}", m.len()));
+        let module: String = module
+            .into_iter()
+            .flat_map(|path| path.split("::"))
+            .map(|part| format!("{}{part}", part.len()))
+            .collect();
         let path = format!("9brolga_rt{module}{}{name}", name.len());
+        // The newer one puts the types of a generic function behind its path.
+        let is_generic = |head: &str| {
+            head.strip_prefix("_RINv").is_some_and(|scopes| {
+                let root = scopes.trim_start_matches("Nt");
+                root.starts_with("Cs") && root.find('_') == Some(root.len() - 1)
+            })
+        };
         self.find(name, |symbol| {
-            symbol
-                .split_once(&path)
-                .is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with("17h"))
+            symbol.split_once(&path).is_some_and(|(head, rest)| {
+                rest.is_empty() || rest.starts_with("17h") || is_generic(head)
+            })
         })
     }
 
@@ -207,19 +219,49 @@ fn unoptimized_runtime() -> PathBuf {
     target.join("debug").join("libbrolga_rt.a")
 }
 
-/// Each of the runtime's source files, by module name, without its unit tests.
+/// Every `.rs` file in `folder` and the folders in it.
+fn source_files(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).expect("the runtime's sources are a folder") {
+        let path = entry.expect("a folder entry reads").path();
+        if path.is_dir() {
+            source_files(&path, found);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+/// The files that a `path` attribute compiles as a module of another name, with that name.
+fn renamed_modules(files: &[(PathBuf, String)]) -> BTreeMap<PathBuf, &str> {
+    let mut renamed = BTreeMap::new();
+    for (file, code) in files {
+        let folder = file.parent().expect("a source file is in a folder");
+        let mut paths = Vec::new();
+        for line in code.lines() {
+            if let Some((_, rest)) = line.split_once("path = \"") {
+                let (path, _) = rest.split_once('"').expect("the path ends");
+                paths.push(folder.join(path));
+            } else if !line.starts_with("#[") {
+                if let Some((_, name)) = line.split_once("mod ") {
+                    let name = name.trim_end_matches([';', '{', ' ']);
+                    renamed.extend(paths.drain(..).map(|path| (path, name)));
+                }
+                paths.clear();
+            }
+        }
+    }
+    renamed
+}
+
+/// Each of the runtime's source files, by module path, such as `net::entries`, without its unit
+/// tests. The crate's root is `lib`.
 fn sources() -> BTreeMap<String, String> {
     let folder = workspace_root().join("crates/brolga-rt/src");
-    fs::read_dir(folder)
-        .expect("the runtime's sources are a folder")
-        .map(|entry| entry.expect("a folder entry reads").path())
-        .filter(|path| path.extension().is_some_and(|e| e == "rs"))
+    let mut paths = Vec::new();
+    source_files(&folder, &mut paths);
+    let files: Vec<(PathBuf, String)> = paths
+        .into_iter()
         .map(|path| {
-            let module = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .expect("a source file has a UTF-8 name")
-                .to_owned();
             let text = fs::read_to_string(&path).expect("a source file reads");
             let code = text
                 .split("\n#[cfg(test)]\nmod tests {")
@@ -229,9 +271,32 @@ fn sources() -> BTreeMap<String, String> {
                 .filter(|line| !line.trim_start().starts_with("//"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            (module, code)
+            (path, code)
         })
-        .collect()
+        .collect();
+    let renamed = renamed_modules(&files);
+    let mut modules: BTreeMap<String, String> = BTreeMap::new();
+    for (path, code) in &files {
+        let relative = path
+            .strip_prefix(&folder)
+            .expect("a source file is in the sources")
+            .with_extension("");
+        let mut parts: Vec<&str> = relative
+            .iter()
+            .map(|part| part.to_str().expect("a source file has a UTF-8 name"))
+            .collect();
+        if parts.last() == Some(&"mod") {
+            parts.pop();
+        }
+        if let Some(&name) = renamed.get(path) {
+            *parts.last_mut().expect("a module has a name") = name;
+        }
+        // Files that one name stands for on different systems are read together.
+        let module = modules.entry(parts.join("::")).or_default();
+        module.push('\n');
+        module.push_str(code);
+    }
+    modules
 }
 
 /// The name of the function a top-level line declares.
@@ -244,21 +309,23 @@ fn declared(line: &str) -> Option<&str> {
         .next()
 }
 
-/// The fields of the table `name`, each with the function of `tasks.rs` it holds. A field that
-/// holds none is left out.
-fn table<'a>(tasks: &'a str, name: &str) -> Vec<(&'a str, &'a str)> {
-    let (_, rest) = tasks
-        .split_once(&format!(
-            "pub static {name}: Cooperative = Cooperative {{\n"
-        ))
-        .expect("tasks.rs defines the table");
+/// The fields of the table `name`, a `kind` that `code` defines, each with the function it
+/// holds. A field that holds none is left out, and a table held in a field gives its own.
+fn table<'a>(code: &'a str, name: &str, kind: &str) -> Vec<(&'a str, &'a str)> {
+    let (_, rest) = code
+        .split_once(&format!("pub static {name}: {kind} = {kind} {{\n"))
+        .expect("the module defines the table");
     let (body, _) = rest.split_once("\n};").expect("the table ends");
     body.lines()
-        .map(|line| {
+        .flat_map(|line| {
             let entry = line.trim().trim_end_matches(',');
-            entry.split_once(": ").unwrap_or((entry, entry))
+            match entry.split_once(" { ") {
+                Some((_, inner)) => inner.trim_end_matches(" }").split(", ").collect(),
+                None => vec![entry],
+            }
         })
-        .filter(|&(_, value)| value != "None")
+        .map(|entry| entry.split_once(": ").unwrap_or((entry, entry)))
+        .filter(|&(field, value)| value != "None" && field != "reserved")
         .map(|(field, value)| {
             let some = value
                 .strip_prefix("Some(")
@@ -279,7 +346,12 @@ fn callers<'a>(sources: &'a BTreeMap<String, String>, field: &str) -> Vec<(&'a s
             function = declared(line).or(function);
             for (at, _) in line.match_indices(&access) {
                 let after = &line[at + access.len()..];
-                if after.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+                // A field of `self` is that struct's own, not a table's, and a name with type
+                // arguments is a method's.
+                if line[..at].ends_with("self")
+                    || after.starts_with("::<")
+                    || after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                {
                     continue;
                 }
                 // An optional field is called as `tasks.field.expect("…")(…)`.
@@ -289,7 +361,7 @@ fn callers<'a>(sources: &'a BTreeMap<String, String>, field: &str) -> Vec<(&'a s
                 } else {
                     assert!(
                         after.starts_with('('),
-                        "{module}.rs reads the table's `{field}` without calling it: {line}"
+                        "{module} reads the table's `{field}` without calling it: {line}"
                     );
                 }
             }
@@ -407,24 +479,33 @@ fn reaching_the_switch(
     let mut reached = vec![false; archive.referrers.len()];
     let switch = archive.find("stack switch", |symbol| symbol.contains("switch_stacks"));
     archive.reach(switch, ends, &mut reached);
+    let tables = [
+        ("tasks", paths, "Cooperative"),
+        ("poller::paths", "JRT_IO_PATHS", "IoPaths"),
+    ];
     let mut followed = BTreeSet::new();
     loop {
-        let switching: Vec<&str> = table(&sources["tasks"], paths)
+        let switching: Vec<(&str, &str)> = tables
             .into_iter()
-            .filter(|&(field, function)| {
-                !followed.contains(field)
+            .flat_map(|(module, name, kind)| {
+                table(&sources[module], name, kind)
+                    .into_iter()
+                    .map(move |(field, function)| (module, field, function))
+            })
+            .filter(|&(module, field, function)| {
+                !followed.contains(&(module, field))
                     && archive
-                        .item(Some("tasks"), function)
+                        .item(Some(module), function)
                         .iter()
                         .any(|&node| reached[node])
             })
-            .map(|(field, _)| field)
+            .map(|(module, field, _)| (module, field))
             .collect();
         if switching.is_empty() {
             break;
         }
-        for field in switching {
-            followed.insert(field);
+        for (table, field) in switching {
+            followed.insert((table, field));
             for (module, function) in callers(sources, field) {
                 // `lib.rs` is the crate's root.
                 let module = (module != "lib").then_some(module);

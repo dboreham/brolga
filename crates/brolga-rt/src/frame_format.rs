@@ -7,6 +7,11 @@
 //!   index the strings, and its flags
 //! - the frame count, then each frame as its method, line + 1 (0 for none) and caller frame
 //!   + 1 (0 for none)
+//! - the message count, then each distinct null message as what the instruction was doing (a
+//!   `NULL_*`), the string it names, a `SOURCE_*` and, unless that is `SOURCE_NONE`, the string
+//!   naming where the null came from
+//! - the report count, then for each frame that reports a null reference, in frame order, its
+//!   distance from the previous one (from 0 for the first) and its message
 //! - the function count, then each function's site count and its sites, each as the distance
 //!   of its return offset from the previous site's (from 0 for the first) and its frame
 //!
@@ -19,6 +24,22 @@ pub const METHOD_LIBRARY: u32 = 1;
 pub const METHOD_HIDDEN: u32 = 2;
 /// Method flag: the class is a `System.Logger`, so a log record's source is never its frame.
 pub const METHOD_LOGGER: u32 = 4;
+
+/// `Cannot invoke "<name>"`.
+pub const NULL_INVOKE: u32 = 0;
+/// `Cannot read field "<name>"`.
+pub const NULL_READ_FIELD: u32 = 1;
+/// `Cannot assign field "<name>"`.
+pub const NULL_ASSIGN_FIELD: u32 = 2;
+/// The name is the whole text of the action.
+pub const NULL_FIXED: u32 = 3;
+
+/// The message does not say where the null came from.
+pub const SOURCE_NONE: u32 = 0;
+/// `because "<source>" is null`.
+pub const SOURCE_EXPRESSION: u32 = 1;
+/// `because the return value of "<source>" is null`.
+pub const SOURCE_RESULT: u32 = 2;
 
 /// The frame table a compiled program registers. Field layout is part of the ABI contract with
 /// `brolgac/src/codegen/frame_table.rs`.

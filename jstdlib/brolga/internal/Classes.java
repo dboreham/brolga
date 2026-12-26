@@ -12,8 +12,20 @@ public final class Classes {
     /** The simple name of a class that is not an array: its declared name, empty if anonymous. */
     private static native String declaredSimpleName(Class<?> cls);
 
+    private static native String nameOfClassOf(Object object);
+
     /** The canonical name of a class that is not an array, or null if it has none. */
     private static native String declaredCanonicalName(Class<?> cls);
+
+    /**
+     * {@code object.getClass().getSimpleName()}, for the message of an exception. A program that
+     * compiles this and neither method below carries no declared names, only how long each
+     * nested class's simple name is, which takes no space. Codegen looks for this method, which
+     * is why the native behind it is not called directly.
+     */
+    public static String simpleNameOf(Object object) {
+        return nameOfClassOf(object);
+    }
 
     /** {@code cls.getSimpleName()}: an array's is its element's followed by {@code []} per rank. */
     public static String getSimpleName(Class<?> cls) {

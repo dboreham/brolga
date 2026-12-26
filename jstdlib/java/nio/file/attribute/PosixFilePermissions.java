@@ -45,21 +45,26 @@ public final class PosixFilePermissions {
 
     /** An attribute named {@code posix:permissions} that holds a copy of {@code perms}. */
     public static FileAttribute<Set<PosixFilePermission>> asFileAttribute(Set<PosixFilePermission> perms) {
-        Set<PosixFilePermission> copy = new HashSet<>(perms);
-        for (PosixFilePermission permission : copy) {
-            Objects.requireNonNull(permission);
-        }
-        Set<PosixFilePermission> fixed = Collections.unmodifiableSet(copy);
-        return new FileAttribute<>() {
-            @Override
-            public String name() {
-                return "posix:permissions";
-            }
+        return new PermissionsAttribute(perms);
+    }
 
-            @Override
-            public Set<PosixFilePermission> value() {
-                return fixed;
-            }
-        };
+    private static final class PermissionsAttribute implements FileAttribute<Set<PosixFilePermission>> {
+        private final Set<PosixFilePermission> held;
+
+        PermissionsAttribute(Set<PosixFilePermission> source) {
+            held = new HashSet<>(source);
+            // The lambda's parameter type refuses an element of another class.
+            held.forEach((PosixFilePermission permission) -> Objects.requireNonNull(permission));
+        }
+
+        @Override
+        public String name() {
+            return "posix:permissions";
+        }
+
+        @Override
+        public Set<PosixFilePermission> value() {
+            return Collections.unmodifiableSet(held);
+        }
     }
 }

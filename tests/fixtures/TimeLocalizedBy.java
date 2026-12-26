@@ -43,6 +43,28 @@ public class TimeLocalizedBy {
         }
         DateTimeFormatter us = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US);
         show("same locale returns this", () -> us.localizedBy(Locale.US) == us);
+        DateTimeFormatter iso = us.withChronology(IsoChronology.INSTANCE);
+        Locale copy = new Locale("en", "US");
+        show("equal locale returns this", () -> iso.localizedBy(copy) == iso);
+        show("equal locale, zone kept, returns this", () -> {
+            DateTimeFormatter zoned = iso.withZone(ZoneId.of("Asia/Tokyo"));
+            return zoned.localizedBy(copy) == zoned;
+        });
+        show("equal decimal style returns this", () -> {
+            DecimalStyle equal = DecimalStyle.STANDARD.withZeroDigit('1').withZeroDigit('0');
+            DateTimeFormatter styled = iso.withDecimalStyle(equal);
+            return styled.localizedBy(copy) == styled;
+        });
+        show("equal locale with nu key returns this", () -> {
+            DateTimeFormatter keyed = iso.withLocale(Locale.forLanguageTag("en-US-u-nu-latn"));
+            return keyed.localizedBy(Locale.forLanguageTag("en-US-u-nu-latn")) == keyed;
+        });
+        show("new chronology holds the locale passed", () -> us.localizedBy(copy).getLocale() == copy);
+        show("new decimal style holds the locale passed", () -> {
+            DateTimeFormatter localized = iso.withDecimalStyle(DecimalStyle.STANDARD.withZeroDigit('1'))
+                    .localizedBy(copy);
+            return (localized.getLocale() == copy) + " " + localized.getDecimalStyle();
+        });
         show("null", () -> us.localizedBy(null));
         show("keeps resolver style", () -> us.withResolverStyle(java.time.format.ResolverStyle.STRICT)
                 .localizedBy(Locale.ENGLISH).getResolverStyle());

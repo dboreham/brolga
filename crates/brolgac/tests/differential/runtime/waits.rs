@@ -258,6 +258,80 @@ fn signal_just_before_waits(program: &WaitWindow, waits: &[(&str, &str)]) {
     });
 }
 
+/// What a peer does between the try of a socket call and its wait is not lost, and neither is a
+/// stop signal that lands there. The shim is the peer in the compiled runs; on the JVM the
+/// program is its own.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: sockets are supported on Linux only"
+)]
+fn what_reaches_a_socket_between_a_try_and_a_wait_is_not_lost() {
+    let program = WaitWindow::of("SocketWindow");
+    for (mode, call, times) in [
+        ("read", "recv", 3),
+        ("accept", "accept4", 2),
+        ("write", "send", 1),
+    ] {
+        let mut jvm = program.fixture.command(None, mode, &[]);
+        jvm.env("PEER", "1");
+        let jvm = jvm.output().expect("the JVM runs");
+        assert!(jvm.status.success(), "{mode}: {jvm:?}");
+        for how in program.fixture.compiled(true) {
+            let what = program.fixture.what(how, mode);
+            let run = program.run(how, mode, &[], &[("WAIT_WINDOW_FEED", call)]);
+            assert_eq!(
+                run.events,
+                vec![format!("fed {call}"); times],
+                "{what}: {:?}",
+                run.output
+            );
+            assert_same_output(&what, &run.output, &jvm);
+        }
+    }
+    for signal in STOP_SIGNALS {
+        let jvm = program.jvm("signal", signal);
+        let number = signal.to_string();
+        let raise = format!("raise {signal}");
+        for how in builds(&program.fixture, signal) {
+            let what = format!("{} signal {signal}", program.fixture.what(how, "signal"));
+            let mut env = vec![
+                ("WAIT_WINDOW_SIGNAL", number.as_str()),
+                ("WAIT_WINDOW_RAISE", "before"),
+            ];
+            let run = program.run(how, "signal", &[], &env);
+            // The descriptor waited for is the poller's.
+            let [wait, rest @ ..] = run.events.as_slice() else {
+                panic!("{what}: no wait: {:?}", run.output);
+            };
+            assert!(
+                wait.starts_with("wait fd ") && wait.ends_with(" in"),
+                "{what}: {wait}"
+            );
+            assert_eq!(
+                rest,
+                [raise.as_str(), "interrupted"],
+                "{what}: {:?}",
+                run.output
+            );
+            assert_same_output(&what, &run.output, &jvm);
+
+            let site = run.site.expect("the shim says where the wait blocked");
+            env.pop();
+            env.extend([("WAIT_WINDOW_RAISE", "block"), ("WAIT_WINDOW_SITE", &site)]);
+            let what = format!("{what} before the block");
+            let run = program.run(how, "signal", &[], &env);
+            assert_eq!(
+                run.events,
+                [&raise, "unblocked"],
+                "{what}: {:?}",
+                run.output
+            );
+            assert_same_output(&what, &run.output, &jvm);
+        }
+    }
+}
+
 /// A signal that lands as a wait ends by itself still begins the shutdown, in the wait. A sleep
 /// that ran out has no later look for it, so the wait has to look once more, also when the
 /// sleep's time was up before the wait began. A read that became ready is looked at again by the
@@ -342,7 +416,7 @@ fn read_of_a_closed_descriptor(program: &WaitWindow) {
                 String::from_utf8_lossy(&run.output.stderr).as_ref(),
                 run.output.status.code()
             ),
-            ("ready\nfailed: Read error\nhook\n", "", Some(0)),
+            ("ready\nfailed: Bad file descriptor\nhook\n", "", Some(0)),
             "{what}"
         );
     }
@@ -861,19 +935,13 @@ fn a_read_that_cannot_block_fails_as_on_openjdk() {
                 dies_with_test(&mut java);
                 let mut java = oracle::Java::wrap(java);
                 java.stdin(input);
-                let mut jvm = java.output().expect("failed to run java");
+                let jvm = java.output().expect("failed to run java");
                 let stderr = String::from_utf8_lossy(&jvm.stderr).into_owned();
                 assert_eq!(
                     stderr.contains("Resource temporarily unavailable"),
                     !closed,
                     "{case} on the JVM: {stderr}"
                 );
-                // `System.in` reports every read that fails with one message of its own.
-                if matches!(mode, "stream" | "reader" | "scanner") {
-                    jvm.stderr = stderr
-                        .replace("Resource temporarily unavailable", "Read error")
-                        .into_bytes();
-                }
                 for how in fixture.compiled(mode == "file") {
                     let what = format!("{} {case}", fixture.what(how, mode));
                     let (input, _writer) = non_blocking_input(text, closed);
@@ -886,6 +954,293 @@ fn a_read_that_cannot_block_fails_as_on_openjdk() {
             join_rethrowing(run);
         }
     });
+}
+
+/// Makes a standard input, and the end that keeps it open.
+type Input<'a> = dyn Fn() -> (OwnedFd, Option<PipeWriter>) + 'a;
+
+/// A read of `System.in` that fails gives the system's message, in every way a program reads it,
+/// with and without a shutdown hook: of a folder, and of an empty pipe that does not block. The
+/// JVM does not leave a closed standard input closed, so a closed one is compared with what the
+/// JVM says of a folder, with the system's message for a closed descriptor in its place.
+#[test]
+fn a_failed_read_of_system_in_gives_the_systems_message_as_on_openjdk() {
+    let fixture = ModalFixture::new("SystemInFailures");
+    let folder = TempDir::new().expect("a folder");
+    let as_input = || {
+        (
+            OwnedFd::from(fs::File::open(folder.path()).expect("open")),
+            None,
+        )
+    };
+    let empty_pipe = || non_blocking_input("", false);
+    let inputs: [(&str, &str, &Input); 2] = [
+        ("folder", "Is a directory", &as_input),
+        (
+            "empty pipe",
+            "Resource temporarily unavailable",
+            &empty_pipe,
+        ),
+    ];
+    for hook in ["set", "none"] {
+        let command = |how| {
+            let mut cmd = fixture.command(how, "", &[]);
+            cmd.env("HOOK", hook);
+            cmd
+        };
+        for (name, message, input) in inputs {
+            let (stdin, _writer) = input();
+            let mut java = command(None);
+            dies_with_test(&mut java);
+            let mut java = oracle::Java::wrap(java);
+            java.stdin(stdin);
+            let jvm = java.output().expect("failed to run java");
+            let said = String::from_utf8_lossy(&jvm.stdout).into_owned();
+            assert!(said.contains(message), "{name} on the JVM: {said}");
+            for how in fixture.compiled(true) {
+                let what = format!("{} {name}, hook {hook}", fixture.what(how, ""));
+                let (stdin, _writer) = input();
+                let native = command(Some(how)).test_output_with_input(&what, stdin.into());
+                assert_same_output(&what, &native, &jvm);
+            }
+            if name != "folder" {
+                continue;
+            }
+            // The JIT's process gets `/dev/null` in a closed stream's place.
+            for (label, exe) in &fixture.exes {
+                let what = format!("{label} closed, hook {hook}");
+                let mut closed = Command::new("sh");
+                closed
+                    .args(["-c", "exec \"$0\" \"$@\" <&-"])
+                    .arg(exe)
+                    .env("HOOK", hook);
+                let run = closed.test_output(&what);
+                assert_eq!(
+                    String::from_utf8_lossy(&run.stdout),
+                    said.replace(message, "Bad file descriptor"),
+                    "{what}"
+                );
+                assert_eq!(run.status.code(), jvm.status.code(), "{what}");
+            }
+        }
+    }
+}
+
+/// Makes the terminal pass on bytes as they are typed.
+fn set_raw(terminal: &impl AsRawFd) {
+    let fd = terminal.as_raw_fd();
+    // SAFETY: A zeroed `termios` is a valid value for `tcgetattr` to overwrite, and the calls
+    // read and set the settings of a descriptor the caller holds open.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(fd, &mut settings), 0);
+        libc::cfmakeraw(&mut settings);
+        assert_eq!(libc::tcsetattr(fd, libc::TCSANOW, &settings), 0);
+    }
+}
+
+/// Waits until `terminal` has `count` bytes to read.
+fn await_typed(terminal: &impl AsRawFd, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut ready: libc::c_int = 0;
+        // SAFETY: `FIONREAD` writes one `int` through the pointer.
+        let rc = unsafe { libc::ioctl(terminal.as_raw_fd(), libc::FIONREAD, &mut ready) };
+        assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+        if usize::try_from(ready).expect("a count") >= count {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the input did not arrive");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Runs `ConsoleFailedReads` on a terminal that does not block. `typed[i]` arrives before call
+/// `i`, and the calls after the last find nothing new. Returns what the program reports.
+fn console_reads(
+    mut command: Command,
+    jvm: bool,
+    raw: bool,
+    calls: &str,
+    typed: &[&[u8]],
+) -> (Option<i32>, String) {
+    let (controller, terminal) = open_terminal();
+    let mut controller = fs::File::from(controller);
+    if raw {
+        set_raw(&terminal);
+    }
+    stop_blocking(&terminal);
+    let go = TempDir::new().expect("a folder");
+    let errors = tempfile::NamedTempFile::new().expect("a file for standard error");
+    let shared = |file: &OwnedFd| Stdio::from(file.try_clone().expect("share the terminal"));
+    command
+        .args(calls.split(' '))
+        .env("GO", go.path())
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(shared(&terminal))
+        .stdout(shared(&terminal))
+        .stderr(Stdio::from(errors.reopen().expect("write the file")));
+    dies_with_test(&mut command);
+    let report = || fs::read_to_string(errors.path()).expect("standard error");
+    let mut feed = || {
+        for step in 0..calls.split(' ').count() {
+            if let Some(bytes) = typed.get(step).filter(|bytes| !bytes.is_empty()) {
+                controller.write_all(bytes).expect("type");
+                // A cooked terminal gives nothing before a newline or an end-of-file mark, and
+                // does not give the mark.
+                let ready = if raw {
+                    bytes.len()
+                } else {
+                    bytes
+                        .iter()
+                        .rposition(|&b| b == b'\n' || b == 4)
+                        .map_or(0, |at| at + 1)
+                };
+                let marks = bytes[..ready].iter().filter(|&&b| !raw && b == 4).count();
+                await_typed(&terminal, ready - marks);
+            }
+            fs::write(go.path().join(format!("go{step}")), "").expect("go on");
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while report().lines().count() <= step {
+                assert!(Instant::now() < deadline, "call {step}: {}", report());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    };
+    let status = if jvm {
+        let mut command = oracle::Java::wrap(command);
+        let child = command.spawn().expect("failed to run java");
+        feed();
+        match child.wait_or_hang().expect("java") {
+            Ok(status) => status,
+            Err(hang) => panic!("{hang}"),
+        }
+    } else {
+        let mut child = command.spawn().expect("failed to run the program");
+        feed();
+        child.wait().expect("the program ends")
+    };
+    (status.code(), report())
+}
+
+/// Console calls on a terminal that does not block give what they give on the JVM: line ends and
+/// failed reads in lines and bulk reads, closing, marks, and input after an end of input. The
+/// rows of `kept` are the exception: chars that an earlier read left stay after a failure, where
+/// the JVM drops them.
+#[test]
+fn a_console_line_cut_by_a_failed_read_is_returned_as_on_openjdk() {
+    let fixture = ModalFixture::new("ConsoleFailedReads");
+    // Calls, what is typed, and a line that the JVM and a compiled program report differently.
+    let kept: &[(&str, &[&[u8]], &str, &str)] = &[
+        (
+            "line line line",
+            &[b"ab\ncd", b"", b"ef\n"],
+            r#"line "ef""#,
+            r#"line "cdef""#,
+        ),
+        (
+            "line line line",
+            &[b"ab\ncd", b"\xc3", b"\xa9\n"],
+            r#"line "<233>""#,
+            r#"line "cd<233>""#,
+        ),
+        (
+            "password line line",
+            &[b"ab\ncd", b"", b"ef\n"],
+            r#"line "ef""#,
+            r#"line "cdef""#,
+        ),
+        (
+            "read line line",
+            &[b"abc", b"", b"de\n"],
+            r#"line "de""#,
+            r#"line "bcde""#,
+        ),
+        (
+            "chars chars chars",
+            &[b"ab\ncd", b"", b"\n"],
+            r#"chars failed Resource temporarily unavailable"#,
+            r#"chars "cd""#,
+        ),
+        (
+            "two two two two",
+            &[b"abc\nd"],
+            r#"two failed Resource temporarily unavailable"#,
+            r#"two "d""#,
+        ),
+    ];
+    for &(calls, typed, on_the_jvm, here) in kept {
+        let case = format!("{calls}, {typed:?}");
+        let jvm = console_reads(fixture.command(None, "", &[]), true, true, calls, typed);
+        assert!(jvm.1.contains(on_the_jvm), "{case} on the JVM: {}", jvm.1);
+        let expected = jvm.1.replacen(on_the_jvm, here, 1);
+        for how in fixture.compiled(false) {
+            let what = format!("{} {case}", fixture.what(how, ""));
+            let command = fixture.command(Some(how), "", &[]);
+            let native = console_reads(command, false, true, calls, typed);
+            assert_eq!(native, (jvm.0, expected.clone()), "{what}");
+        }
+    }
+    let cases: &[(bool, &str, &[&[u8]])] = &[
+        (true, "line line line", &[b"ab"]),
+        (true, "line line line line", &[b"ab", b"", b"cd\n"]),
+        (true, "line line line line", &[b"ab", b"cd", b"ef\n"]),
+        (true, "line line line line", &[b"ab\r", b"", b"\ncd\n"]),
+        (true, "line line line line", &[b"ab\xc3", b"", b"\xa9\n"]),
+        (true, "line line line line", &[b"ab\xc3", b"\xa9cd"]),
+        (true, "line line line line", &[b"\xc3", b"", b"\xa9"]),
+        (true, "line line line line", &[b"ab\xe2\x82", b"\xac", b"x"]),
+        (true, "line line line", &[b"ab\xc3", b"\n"]),
+        (true, "password line line", &[b"ab", b"", b"cd\n"]),
+        (true, "line password line", &[b"ab", b"", b"cd\n"]),
+        (true, "chars chars", &[b"ab"]),
+        (true, "read read read read", &[b"ab"]),
+        (true, "line line line line", &[b"ab\ncd", b"ef"]),
+        (true, "line line line line", &[b"ab\ncd", b"\n"]),
+        (true, "read line line", &[b"abc", b"de\n"]),
+        (true, "line close line password", &[b"ab\ncd\n"]),
+        (true, "close line password line", &[]),
+        (true, "close read chars", &[]),
+        (true, "read close line line", &[b"ab\n"]),
+        (true, "mark read reset read line line", &[b"abc"]),
+        (true, "mark line reset line", &[b"", b"", b"", b"ab\n"]),
+        (true, "read mark line reset read", &[b"a"]),
+        (true, "chars chars chars", &[b"a\xc3", b"", b"\xa9\n"]),
+        (true, "chars chars chars chars", &[b"a\rb\r\nc\n"]),
+        (true, "two two two two", &[b"a\r\nb\n"]),
+        (true, "chars line line line", &[b"ab\ncd\nef\n"]),
+        (true, "line chars chars", &[b"x\r", b"", b"\ncd\n"]),
+        (true, "line read read line line", &[b"x\r", b"\ncd"]),
+        (true, "line line line line", &[b"x\r", b"\ncd\n"]),
+        (true, "wclose print line", &[]),
+        // Input after an end of input is read.
+        (false, "line line line", &[b"\x04cd\n"]),
+        (false, "read read read read read", &[b"\x04c\n"]),
+        (false, "chars chars chars", &[b"\x04cd\n"]),
+        (false, "line line line", &[b"ab"]),
+        (false, "line line line line", &[b"ab\x04", b"", b"cd\n"]),
+    ];
+    for &(raw, calls, typed) in cases {
+        let case = format!("raw {raw}, {calls}, {typed:?}");
+        for hook in ["none", "set"] {
+            let command = |how| {
+                let mut cmd = fixture.command(how, "", &[]);
+                cmd.env("HOOK", hook);
+                cmd
+            };
+            let jvm = console_reads(command(None), true, raw, calls, typed);
+            assert!(
+                jvm.1.contains("Resource temporarily unavailable"),
+                "{case} on the JVM: {}",
+                jvm.1
+            );
+            for how in fixture.compiled(false) {
+                let what = format!("{} {case}, hook {hook}", fixture.what(how, ""));
+                let native = console_reads(command(Some(how)), false, raw, calls, typed);
+                assert_eq!(native, jvm, "{what}");
+            }
+        }
+    }
 }
 
 /// Waits for a `NonBlockingRead` to be done with its terminal, after sending it `signal` once it

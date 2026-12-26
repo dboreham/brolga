@@ -1,5 +1,9 @@
 import java.io.*;
+import java.util.concurrent.Callable;
 import java.nio.charset.*;
+import java.util.Arrays;
+import java.util.Formatter;
+import java.util.UnknownFormatConversionException;
 
 /** PrintStream, PrintWriter, OutputStreamWriter and BufferedWriter as seen by recording streams. */
 public class IoText {
@@ -11,6 +15,77 @@ public class IoText {
         P11.main(args);
         P12.main(args);
         Lines.main(args);
+        PrintWhileClosing.main(args);
+        NullTexts.main(args);
+        FormatCalls.main(args);
+    }
+
+    /** Which prints made during a PrintStream's close throw, and which only set the error flag. */
+    static class PrintWhileClosing {
+        static final StringBuilder log = new StringBuilder();
+        static PrintStream stream;
+        static String at;
+        static Runnable action;
+
+        static void hook(String here) {
+            if (here.equals(at)) {
+                at = "";
+                log.append(" {");
+                action.run();
+                log.append(" }");
+            }
+        }
+
+        static class Target extends OutputStream {
+            public void write(int b) { log.append(" w(" + b + ")"); }
+            public void write(byte[] b, int off, int len) { log.append(" wa" + len); hook("write"); }
+            public void flush() { log.append(" F"); hook("flush"); }
+            public void close() { log.append(" C"); hook("close"); }
+        }
+
+        static class Overriding extends PrintStream {
+            int closes;
+            Overriding() { super(new Target()); }
+            @Override public void close() {
+                if (++closes == 2) hook("second close");
+                super.close();
+            }
+        }
+
+        static void attempt(String label, Runnable run) {
+            String result = "ok";
+            try {
+                run.run();
+            } catch (IllegalStateException e) {
+                result = e.getMessage();
+            }
+            System.out.println(label + " " + result + ":" + log);
+            log.setLength(0);
+        }
+
+        public static void main(String[] args) {
+            for (String where : new String[] {"write", "flush", "second close", "close"}) {
+                for (String what : new String[] {"print", "println", "empty", "byte"}) {
+                    stream = new Overriding();
+                    // The close writes the replacement for the lone surrogate.
+                    stream.print("a\ud800");
+                    log.setLength(0);
+                    action = switch (what) {
+                        case "print" -> () -> stream.print("y");
+                        case "println" -> () -> stream.println("");
+                        case "empty" -> () -> stream.print("");
+                        default -> () -> stream.write('y');
+                    };
+                    at = where;
+                    attempt(where + " " + what, stream::close);
+                    at = "";
+                    System.out.println("  checkError " + stream.checkError());
+                    log.setLength(0);
+                    attempt("  print after", () -> stream.print("z"));
+                    attempt("  close again", stream::close);
+                }
+            }
+        }
     }
 
     /** lines() reads as the stream is consumed, and LineNumberReader counts an unterminated last line. */
@@ -94,9 +169,118 @@ public class IoText {
             }
         }
 
+        /** When the end of input ends a line, around a mark at the last char of the text or past it. */
+        static void endsAfterMarks() throws IOException {
+            String[][] cases = {
+                {"ab", "r,r,m,r,x,r"}, {"ab", "b2,m,r,x,r"}, {"ab", "b2,m,b1,x,b1,r"}, {"ab", "b2,m,l,x,l"},
+                {"ab", "b2,r,m,r,x,r"}, {"ab", "b2,m,x,r"}, {"ab", "r,m,r,r,x,r,r"}, {"ab", "m,l,x,l,l"},
+                {"ab", "b2,m,s9,x,r"}, {"ab\n", "b3,m,r,x,r"}, {"ab\r", "b3,m,l,x,l"}, {"a\r\n", "b3,m,r,x,r"},
+                {"", "m,r,x,r"},
+            };
+            for (String[] c : cases) {
+                count(c[0], c[1]);
+            }
+        }
+
+        /** Gives the parts in turn. A null part is an end that isn't the last one, or an exception. */
+        static Reader pausing(boolean throwing, String... parts) {
+            return new Reader() {
+                int next;
+
+                @Override
+                public int read(char[] b, int off, int len) throws IOException {
+                    if (next == parts.length) {
+                        return -1;
+                    }
+                    String s = parts[next];
+                    if (s == null) {
+                        next++;
+                        if (throwing) {
+                            throw new IOException("paused");
+                        }
+                        return -1;
+                    }
+                    int n = Math.min(len, s.length());
+                    s.getChars(0, n, b, off);
+                    if (n < s.length()) {
+                        parts[next] = s.substring(n);
+                    } else {
+                        next++;
+                    }
+                    return n;
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+        }
+
+        /** One of r (read), a (array read), s (skip 1) or l (readLine), with what it gave. */
+        static String step(BufferedReader in, char op) {
+            char[] b = new char[9];
+            String out;
+            try {
+                out = switch (op) {
+                    case 'r' -> String.valueOf(in.read());
+                    case 'a' -> {
+                        int n = in.read(b, 0, 9);
+                        yield n < 0 ? "-1" : "[" + new String(b, 0, n) + "]";
+                    }
+                    case 's' -> String.valueOf(in.skip(1));
+                    default -> String.valueOf(in.readLine());
+                };
+            } catch (IOException e) {
+                out = e.getMessage();
+            }
+            String line = " " + op + " " + out.replace("\n", "N").replace("\r", "R");
+            return in instanceof LineNumberReader numbered ? line + " @" + numbered.getLineNumber() : line;
+        }
+
+        /**
+         * A '\n' that arrives after an end or an exception that followed its '\r': which read
+         * consumed the '\r' and which met the interruption both matter to a LineNumberReader.
+         */
+        static void returnAcrossAnEnd() {
+            String[][] texts = {{"x\r"}, {"x\r\n"}, {"x\r", "ab"}};
+            for (boolean throwing : new boolean[] {false, true}) {
+                for (boolean numbered : new boolean[] {false, true}) {
+                    for (String[] text : texts) {
+                        String[] parts = Arrays.copyOf(text, text.length + 2);
+                        parts[text.length + 1] = "\nz\n";
+                        for (String first : new String[] {"rr", "l", "a", "ss"}) {
+                            for (String middle : new String[] {"", "r", "a", "s", "l", "rr", "lr", "al"}) {
+                                for (char last : "rasl".toCharArray()) {
+                                    Reader source = pausing(throwing, parts.clone());
+                                    BufferedReader in = numbered ? new LineNumberReader(source) : new BufferedReader(source);
+                                    StringBuilder out = new StringBuilder(numbered ? "numbered:" : "buffered:");
+                                    for (char op : first.toCharArray()) {
+                                        out.append(step(in, op));
+                                    }
+                                    out.append(" |");
+                                    for (char op : middle.toCharArray()) {
+                                        out.append(step(in, op));
+                                    }
+                                    out.append(" |").append(step(in, last)).append(step(in, 'l')).append(step(in, 'l'));
+                                    System.out.println(out);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         public static void main(String[] args) throws IOException {
             lines();
             readyAfterReturn();
+            endsAfterMarks();
+            returnAcrossAnEnd();
+            try {
+                new BufferedReader(new StringReader("ab")).read(null, 0, 0);
+            } catch (NullPointerException e) {
+                System.out.println("read into no array refused");
+            }
             String[][] cases = {
                 {"abc", "r,r,r,l,r"}, {"abc", "r,l,r"}, {"ab", "b2,l"}, {"ab", "b2,b2,l"}, {"a\r", "r,r,l"}, {"", "r,l"},
                 {"abc", "r,s2,r"}, {"abc", "r,s2,l"}, {"abc", "s2,s1,s1,r"}, {"abc", "b2,s1,r"}, {"abc", "b3,s1,r"},
@@ -398,6 +582,94 @@ public class IoText {
             w = new PrintWriter(new Rec(), false); fail = 1; w.print("ab"); w.flush(); System.out.println(w.checkError()); show("pw fail");
             StringWriter sw = new StringWriter(); w = new PrintWriter(sw); w.print(1.5f); w.println(true); w.write("xyz", 1, 1); w.append(null); w.println((Object) null); w.flush(); System.out.println("[" + sw + "]");
             Writer ow = new OutputStreamWriter(new Rec()); ow.close(); try { ow.write("a"); } catch (IOException e) { System.out.println(e); } try { ow.flush(); } catch (IOException e) { System.out.println(e); } ow.close(); show("osw closed");
+        }
+    }
+
+    /** A null string in StringWriter's ranged write, and a null array given to a buffered reader. */
+    static final class NullTexts {
+        static void show(String label, Callable<?> action) {
+            try {
+                System.out.println(label + ": " + action.call());
+            } catch (Exception e) {
+                System.out.println(label + ": " + e.getClass().getSimpleName()
+                        + (e instanceof NullPointerException ? " " + e.getMessage() : ""));
+            }
+        }
+
+        public static void main(String[] args) {
+            StringWriter w = new StringWriter();
+            int[][] ranges = {{0, 0}, {0, 1}, {1, 3}, {4, 0}, {-1, 0}, {5, 0}, {0, 5}, {2, -1}};
+            for (int[] r : ranges) {
+                show("null string " + r[0] + " " + r[1], () -> {
+                    w.write((String) null, r[0], r[1]);
+                    return w;
+                });
+            }
+            char[] none = null;
+            show("buffered read of null", () -> new BufferedReader(new StringReader("a")).read(none, 0, 0));
+            show("line number read of null", () -> new LineNumberReader(new StringReader("a")).read(none, 0, 1));
+        }
+    }
+
+    /** What format asks of its target: literal text comes as a range of the format string. */
+    static final class FormatCalls {
+        static final class Told implements Appendable {
+            public Appendable append(CharSequence text) {
+                System.out.println("  append [" + text + "]");
+                return this;
+            }
+
+            public Appendable append(CharSequence text, int from, int to) {
+                System.out.println("  append [" + text + "] " + from + " " + to);
+                return this;
+            }
+
+            public Appendable append(char c) {
+                System.out.println("  append char [" + c + "]");
+                return this;
+            }
+        }
+
+        static final class Stream extends PrintStream {
+            Stream() {
+                super(new ByteArrayOutputStream());
+            }
+
+            @Override
+            public PrintStream append(CharSequence text) {
+                System.out.println("  append [" + text + "]");
+                return super.append(text);
+            }
+
+            @Override
+            public PrintStream append(CharSequence text, int from, int to) {
+                System.out.println("  append " + from + " " + to);
+                return super.append(text, from, to);
+            }
+        }
+
+        public static void main(String[] args) {
+            for (String format : new String[] {"ab", "a%sb", "x%%y%nz", "%s|%3s|", "%1$s %<s.", "ab%q"}) {
+                System.out.println("format [" + format + "]");
+                try {
+                    new Formatter((Appendable) new Told()).format(format, "q", "r");
+                    new Stream().format(format, "q", "r");
+                } catch (UnknownFormatConversionException e) {
+                    System.out.println("  unknown conversion");
+                }
+            }
+            Object loud = new Object() {
+                @Override
+                public String toString() {
+                    System.out.println("  toString");
+                    return "t";
+                }
+            };
+            Stream closed = new Stream();
+            closed.close();
+            System.out.println("closed " + closed.checkError());
+            closed.format("a%s", loud).printf("%q").format((String) null);
+            System.out.println("closed after format " + closed.checkError());
         }
     }
 }

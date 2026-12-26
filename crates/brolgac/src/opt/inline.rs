@@ -1,9 +1,15 @@
 //! `java`-dialect inlining for small non-recursive static, constructor, and devirtualized calls.
+//!
+//! The first two rounds go by size: a callee that calls nothing may be larger at a site that
+//! runs often ([`Often`]). The last takes only the calls to library methods annotated
+//! `@brolga.internal.Inline`, whatever their size and whether or not the call still checks its
+//! receiver. It has its own bounds, so those bodies take nothing from the other calls' budget,
+//! and it does nothing in a program that compiles no such method.
 
 use brolga_frontend::{
     BytecodeSite, ProgramMetadata, is_library_class,
     java_dialect::{
-        JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp, JavaBrOp,
+        JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp, JavaBrOp, JavaCCallOp,
         JavaCastProofCheckOp, JavaCatchExceptionOp, JavaCheckCastOp, JavaCheckExceptionOp,
         JavaCheckReceiverOp, JavaClearExceptionOp, JavaCondBrOp, JavaConstClassOp,
         JavaConstDoubleOp, JavaConstFloatOp, JavaConstIntOp, JavaConstLongOp, JavaConstNullOp,
@@ -11,11 +17,13 @@ use brolga_frontend::{
         JavaFieldFactCheckOp, JavaFieldValueFactCheckOp, JavaGetFieldOp, JavaGetStaticOp,
         JavaICmpOp, JavaInitClassCheckOp, JavaInitClassOp, JavaInstanceOfFoldCheckOp,
         JavaInstanceOfOp, JavaInvokeInterfaceOp, JavaInvokeSpecialOp, JavaInvokeStaticOp,
-        JavaInvokeVirtualOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaMonitorEnterOp,
-        JavaMonitorExitOp, JavaMultiNewArrayOp, JavaNewArrayOp, JavaNewOp, JavaNonnullFoldCheckOp,
+        JavaInvokeVirtualOp, JavaLoadCheckOp, JavaLocalLoadOp, JavaLocalStoreOp,
+        JavaMonitorEnterOp, JavaMonitorExitOp, JavaMultiNewArrayOp, JavaNativeLoadOp,
+        JavaNativeStoreOp, JavaNewArrayOp, JavaNewOp, JavaNonnullFoldCheckOp,
         JavaNonnullReturnCheckOp, JavaNullCheckOp, JavaParamFactCheckOp, JavaProgramEntryOp,
         JavaPutFieldOp, JavaPutStaticOp, JavaRefCmpOp, JavaRefType, JavaReturnOp, JavaSwitchOp,
-        JavaThrowOp, JavaUnaryOp, JavaUnwindReturnOp, JavaUpcastOp,
+        JavaThrowOp, JavaUnaryOp, JavaUnwindReturnOp, JavaUpcastOp, JavaViewLoadOp,
+        JavaViewStoreOp, inline_requested,
     },
 };
 use pliron::{
@@ -28,7 +36,7 @@ use pliron::{
         ops::{FuncOp, ModuleOp},
     },
     context::{Context, Ptr},
-    linked_list::ContainsLinkedList,
+    linked_list::{ContainsLinkedList, LinkedList},
     op::Op,
     operation::Operation,
     r#type::Typed,
@@ -41,24 +49,56 @@ use crate::opt::{
     decisions::{DecisionLog, InlineBlocker},
     domtree::DomTree,
     field_facts::FieldFacts,
+    often::{Often, Sites},
 };
 
 const MAX_CALLEE_OPS: usize = 45;
 const MAX_CALLEE_BLOCKS: usize = 8;
+/// The callee limits for a method that calls nothing, at a site that runs often.
+const MAX_OFTEN_LEAF_OPS: usize = 50;
+const MAX_OFTEN_LEAF_BLOCKS: usize = 20;
 const MAX_CHECKED_CALLEE_OPS: usize = 16;
 const MAX_CALLER_OPS: usize = 400;
 const MAX_INLINES_PER_CALLER: usize = 16;
+/// The size a caller may reach, and the calls it may take, in the round for requested callees.
+const MAX_REQUESTED_CALLER_OPS: usize = 4000;
+const MAX_REQUESTED_INLINES_PER_CALLER: usize = 128;
+
+/// Which calls a round of inlining takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Round {
+    /// Calls to small callees that need no receiver check.
+    Direct,
+    /// Those, and calls to small leaf methods that do.
+    Checked,
+    /// Calls to callees that ask to be inlined.
+    Requested,
+}
 
 struct CalleeSummary {
     func: FuncOp,
     op_count: usize,
-    /// Small enough to inline even when the receiver check must remain.
+    /// Small enough to inline even when the receiver check must remain, or asked for.
     inline_with_check: bool,
+    /// The method is annotated `@brolga.internal.Inline`.
+    requested: bool,
     /// Why no call to this callee is inlined, or `None` when calls to it can be.
     blocker: Option<InlineBlocker>,
+    /// The same for a call at a site that runs often.
+    often_blocker: Option<InlineBlocker>,
     /// For an inlinable callee, the calls it would inline compiled alone. Like `op_count`, it
     /// describes the body at the start of the round.
     own_inlines: OwnInlines,
+}
+
+impl CalleeSummary {
+    fn blocker_at(&self, often: bool) -> Option<&InlineBlocker> {
+        if often {
+            self.often_blocker.as_ref()
+        } else {
+            self.blocker.as_ref()
+        }
+    }
 }
 
 /// The calls a callee would inline compiled alone.
@@ -91,13 +131,14 @@ pub fn run_java_inlining(
         provenance,
         log,
         param_facts,
+        Round::Direct,
         false,
-        false,
+        &Often::default(),
     )
 }
 
-/// Allow small methods with a receiver check only in the final round. In the first
-/// round they can displace calls that expose a lambda for scalar replacement.
+/// Allow small methods with a receiver check only from the second round on. In the first
+/// they can displace calls that expose a lambda for scalar replacement.
 /// With `marks_entries`, each inlined call from library code into program code gets a
 /// `java.program_entry` (see [`inline_call_site`]).
 #[allow(
@@ -111,10 +152,15 @@ pub(super) fn inline_round(
     provenance: &mut OpProvenance<'_>,
     log: &mut DecisionLog,
     param_facts: Option<&FieldFacts<'_>>,
-    allow_checked: bool,
+    round: Round,
     marks_entries: bool,
+    often: &Often,
 ) -> usize {
-    log.begin_inline();
+    // The last round adds to what the one before it recorded about the calls it left.
+    let requested = round == Round::Requested;
+    if !requested {
+        log.begin_inline();
+    }
     let traps = param_facts.is_some();
     let top_ops: Vec<Ptr<Operation>> = module.get_body(ctx, 0).deref(ctx).iter(ctx).collect();
     let mut func_list: Vec<(String, FuncOp)> = Vec::new();
@@ -129,14 +175,27 @@ pub(super) fn inline_round(
     for (sym, func) in &func_list {
         summaries.insert(
             sym.clone(),
-            summarize_callee(ctx, sym, *func, metadata, traps, allow_checked),
+            summarize_callee(ctx, sym, *func, metadata, traps, round),
         );
+    }
+    if requested && !summaries.values().any(|summary| summary.requested) {
+        return 0;
     }
     let calls: FxHashMap<String, Vec<String>> = summaries
         .iter()
-        .filter(|(_, summary)| summary.blocker.is_none())
+        // A requested callee's calls are taken after it, within that round's own bounds.
+        .filter(|(_, summary)| {
+            !requested && (summary.blocker.is_none() || summary.often_blocker.is_none())
+        })
         .map(|(sym, summary)| {
-            let calls = inlinable_calls(ctx, sym, summary.func, metadata, &summaries);
+            let calls = inlinable_calls(
+                ctx,
+                sym,
+                summary.func,
+                metadata,
+                &summaries,
+                often.sites(provenance, sym),
+            );
             (sym.clone(), calls)
         })
         .collect();
@@ -173,14 +232,28 @@ pub(super) fn inline_round(
         // the blocks it adds the call's depth plus their depth in the callee, so the budget goes
         // to the deepest call first. Without depths every block counts as depth 0.
         let mut depths: Option<Depths> = None;
+        // A site in a loop may run often, which needs the depths before the first choice.
+        let sites = often.sites(provenance, &caller_sym);
+        if !requested && sites.needs_depths(ctx, caller_func, metadata) {
+            depths = Some(Depths::of(ctx, caller_func));
+        }
+        let runs_often = |depths: &Option<Depths>, bb| {
+            sites.runs_often(depths.as_ref().map_or(0, |d| d.of[&bb]))
+        };
+        let (max_ops, max_inlines) = if requested {
+            (MAX_REQUESTED_CALLER_OPS, MAX_REQUESTED_INLINES_PER_CALLER)
+        } else {
+            (MAX_CALLER_OPS, MAX_INLINES_PER_CALLER)
+        };
 
-        while caller_ops < MAX_CALLER_OPS && per_caller_inlines < MAX_INLINES_PER_CALLER {
+        while caller_ops < max_ops && per_caller_inlines < max_inlines {
             let site = SiteContext {
                 caller_sym: &caller_sym,
                 caller_ops,
                 caller_slots,
                 metadata,
                 summaries: &summaries,
+                round,
             };
             let max_depth = depths.as_ref().map_or(0, |d| d.max);
             // The deepest inlinable call, and among those the first in block order.
@@ -190,9 +263,9 @@ pub(super) fn inline_round(
                 if best.as_ref().is_some_and(|&(found, ..)| found >= depth) {
                     continue;
                 }
-                let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-                for (idx, &op_ptr) in ops.iter().enumerate() {
-                    match site.decide(ctx, &ops, idx, &mut resolved) {
+                let often_here = runs_often(&depths, bb);
+                for op_ptr in bb.deref(ctx).iter(ctx) {
+                    match site.decide(ctx, op_ptr, often_here, &mut resolved) {
                         None => {}
                         Some(Err(blocker)) => log.inline(op_ptr, blocker),
                         Some(Ok(sym)) => {
@@ -225,6 +298,7 @@ pub(super) fn inline_round(
             let slot_offset =
                 u16::try_from(caller_slots).expect("`decide` keeps every slot number within `u16`");
             resolved.remove(&op_ptr);
+            log.forget_inline(op_ptr);
             let added = inline_call_site(
                 ctx,
                 caller_func,
@@ -249,18 +323,18 @@ pub(super) fn inline_round(
         }
 
         // The loop above stops at the caller's limits without visiting every call again.
-        if log.is_on() {
+        if log.is_on() && !requested {
             let site = SiteContext {
                 caller_sym: &caller_sym,
                 caller_ops,
                 caller_slots,
                 metadata,
                 summaries: &summaries,
+                round,
             };
             for bb in caller_func.get_region(ctx).deref(ctx).iter(ctx) {
-                let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-                for (idx, &op_ptr) in ops.iter().enumerate() {
-                    match site.decide(ctx, &ops, idx, &mut resolved) {
+                for op_ptr in bb.deref(ctx).iter(ctx) {
+                    match site.decide(ctx, op_ptr, runs_often(&depths, bb), &mut resolved) {
                         None => {}
                         Some(Err(blocker)) => log.inline(op_ptr, blocker),
                         Some(Ok(_)) => {
@@ -313,41 +387,54 @@ struct SiteContext<'a> {
     caller_slots: usize,
     metadata: &'a ProgramMetadata,
     summaries: &'a FxHashMap<String, CalleeSummary>,
+    round: Round,
 }
 
 impl SiteContext<'_> {
-    /// The callee to inline at `ops[idx]`, why it cannot be inlined, or `None` when the op is
-    /// not a call to a compiled method.
+    /// The callee to inline at `op`, why it cannot be inlined, or `None` when the op is
+    /// not a call to a compiled method. `often` says that the site runs often.
     fn decide(
         &self,
         ctx: &Context,
-        ops: &[Ptr<Operation>],
-        idx: usize,
+        op: Ptr<Operation>,
+        often: bool,
         resolved: &mut Resolved,
     ) -> Option<Result<String, InlineBlocker>> {
+        if !is_direct_call(ctx, op) {
+            return None;
+        }
         let target = resolved
-            .entry(ops[idx])
-            .or_insert_with(|| {
-                resolve_inlinable_target(ctx, ops[idx], self.metadata, self.summaries)
-            })
+            .entry(op)
+            .or_insert_with(|| resolve_inlinable_target(ctx, op, self.metadata, self.summaries))
             .clone()?;
+        // The requested round says nothing about other calls: the round before has.
+        if self.round == Round::Requested
+            && !target
+                .as_ref()
+                .is_ok_and(|sym| self.summaries.get(sym).is_some_and(|s| s.requested))
+        {
+            return None;
+        }
         let callee_sym = match target {
             Ok(sym) => sym,
             Err(blocker) => return Some(Err(blocker)),
         };
         // Never inline at a call site immediately guarded by a local exception check.
-        let next_is_exc_check = ops
-            .get(idx + 1)
-            .is_some_and(|&next| Operation::is_op::<JavaCheckExceptionOp>(next, ctx));
-        if next_is_exc_check {
+        if is_in_try(ctx, op) {
             return Some(Err(InlineBlocker::InsideTryBlock));
         }
         if callee_sym == self.caller_sym {
             return Some(Err(InlineBlocker::Recursive));
         }
         let summary = self.summaries.get(&callee_sym)?;
-        if let Some(blocker) = &summary.blocker {
+        if let Some(blocker) = summary.blocker_at(often) {
             return Some(Err(blocker.clone()));
+        }
+        if self.round == Round::Requested {
+            let fits = self.caller_ops + summary.op_count <= MAX_REQUESTED_CALLER_OPS
+                && self.caller_slots + super::locals_end(ctx, summary.func)
+                    <= usize::from(u16::MAX);
+            return fits.then_some(Ok(callee_sym));
         }
         if self.caller_ops + summary.op_count > MAX_CALLER_OPS {
             return Some(Err(InlineBlocker::CallerTooLarge {
@@ -378,26 +465,44 @@ impl SiteContext<'_> {
     }
 }
 
-/// The inlinable callees `func`, named `sym`, calls directly, once per call.
+/// Whether `op` is a static or special call, the only ops the inliner considers.
+fn is_direct_call(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<JavaInvokeStaticOp>(op, ctx)
+        || Operation::is_op::<JavaInvokeSpecialOp>(op, ctx)
+}
+
+/// Whether a local exception check guards `op`.
+fn is_in_try(ctx: &Context, op: Ptr<Operation>) -> bool {
+    op.deref(ctx)
+        .get_next()
+        .is_some_and(|next| Operation::is_op::<JavaCheckExceptionOp>(next, ctx))
+}
+
+/// The inlinable callees `func`, named `sym`, calls directly, once per call. `sites` says which
+/// of its call sites run often, as when `func` is compiled alone.
 fn inlinable_calls(
     ctx: &Context,
     sym: &str,
     func: FuncOp,
     metadata: &ProgramMetadata,
     summaries: &FxHashMap<String, CalleeSummary>,
+    sites: Sites,
 ) -> Vec<String> {
     let mut calls = Vec::new();
+    let depths = sites
+        .needs_depths(ctx, func, metadata)
+        .then(|| Depths::of(ctx, func));
     for bb in func.get_region(ctx).deref(ctx).iter(ctx) {
-        let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-        for (idx, &op_ptr) in ops.iter().enumerate() {
+        let often = sites.runs_often(depths.as_ref().map_or(0, |d| d.of[&bb]));
+        for op_ptr in bb.deref(ctx).iter(ctx) {
             let Some(Ok(target)) = resolve_inlinable_target(ctx, op_ptr, metadata, summaries)
             else {
                 continue;
             };
-            let in_try = ops
-                .get(idx + 1)
-                .is_some_and(|&next| Operation::is_op::<JavaCheckExceptionOp>(next, ctx));
-            if in_try || target == sym || summaries[&target].blocker.is_some() {
+            if is_in_try(ctx, op_ptr)
+                || target == sym
+                || summaries[&target].blocker_at(often).is_some()
+            {
                 continue;
             }
             calls.push(target);
@@ -441,8 +546,9 @@ fn summarize_callee(
     func: FuncOp,
     metadata: &ProgramMetadata,
     traps: bool,
-    allow_checked: bool,
+    round: Round,
 ) -> CalleeSummary {
+    let requested = round == Round::Requested && inline_requested(ctx, func);
     let blocks: Vec<Ptr<BasicBlock>> = func.get_region(ctx).deref(ctx).iter(ctx).collect();
     let block_count = blocks.len();
     let mut op_count = 0usize;
@@ -452,17 +558,14 @@ fn summarize_callee(
     let mut has_exc_handlers = false;
     let mut returns = false;
     let mut is_self_recursive = false;
+    let mut calls_nothing = true;
     // An entry branch and one block of work. Exclude wrappers whose bodies
     // could grow during this round as their own calls are inlined.
-    let mut checked_leaf = allow_checked && block_count <= 2;
+    let mut checked_leaf = round != Round::Direct && block_count <= 2;
 
     for bb in blocks {
-        let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-        op_count += ops
-            .iter()
-            .filter(|&&op| counts_as_work(ctx, op, traps))
-            .count();
-        for op_ptr in ops {
+        for op_ptr in bb.deref(ctx).iter(ctx) {
+            op_count += usize::from(counts_as_work(ctx, op_ptr, traps));
             if Operation::is_op::<JavaCheckExceptionOp>(op_ptr, ctx)
                 || Operation::is_op::<JavaCatchExceptionOp>(op_ptr, ctx)
                 || Operation::is_op::<JavaClearExceptionOp>(op_ptr, ctx)
@@ -475,17 +578,33 @@ fn summarize_callee(
             if let Some(target) = call_target(ctx, op_ptr, metadata) {
                 is_self_recursive |= target == sym;
                 checked_leaf = false;
-            } else if checked_leaf
-                && (Operation::is_op::<JavaInvokeVirtualOp>(op_ptr, ctx)
-                    || Operation::is_op::<JavaInvokeInterfaceOp>(op_ptr, ctx))
+                calls_nothing = false;
+            } else if Operation::is_op::<JavaInvokeVirtualOp>(op_ptr, ctx)
+                || Operation::is_op::<JavaInvokeInterfaceOp>(op_ptr, ctx)
             {
                 checked_leaf = false;
+                calls_nothing = false;
             }
         }
     }
 
     let is_clinit = metadata.clinit_symbols.iter().any(|c| c == sym);
     let is_entry = sym == metadata.entry_symbol;
+    // Why the callee is over `max_ops` or `max_blocks`, if it is.
+    let oversize = |max_ops: usize, max_blocks: usize| {
+        if op_count > max_ops {
+            Some(InlineBlocker::CalleeTooLarge {
+                operations: op_count,
+                limit: max_ops,
+            })
+        } else {
+            (block_count > max_blocks).then_some(InlineBlocker::CalleeTooManyBlocks {
+                blocks: block_count,
+                limit: max_blocks,
+            })
+        }
+    };
+    let size_blocker = oversize(MAX_CALLEE_OPS, MAX_CALLEE_BLOCKS);
     let blocker = if is_clinit || is_entry {
         Some(InlineBlocker::SpecialCallee)
     } else if has_exc_handlers {
@@ -495,25 +614,24 @@ fn summarize_callee(
         Some(InlineBlocker::CalleeNeverReturns)
     } else if is_self_recursive {
         Some(InlineBlocker::Recursive)
-    } else if op_count > MAX_CALLEE_OPS {
-        Some(InlineBlocker::CalleeTooLarge {
-            operations: op_count,
-            limit: MAX_CALLEE_OPS,
-        })
-    } else if block_count > MAX_CALLEE_BLOCKS {
-        Some(InlineBlocker::CalleeTooManyBlocks {
-            blocks: block_count,
-            limit: MAX_CALLEE_BLOCKS,
-        })
-    } else {
+    } else if requested {
         None
+    } else {
+        size_blocker.clone()
+    };
+    let often_blocker = if calls_nothing && blocker.is_some() && blocker == size_blocker {
+        oversize(MAX_OFTEN_LEAF_OPS, MAX_OFTEN_LEAF_BLOCKS)
+    } else {
+        blocker.clone()
     };
 
     CalleeSummary {
         func,
         op_count,
-        inline_with_check: checked_leaf && op_count <= MAX_CHECKED_CALLEE_OPS,
+        inline_with_check: requested || (checked_leaf && op_count <= MAX_CHECKED_CALLEE_OPS),
+        requested,
         blocker,
+        often_blocker,
         own_inlines: OwnInlines::default(),
     }
 }
@@ -561,7 +679,7 @@ fn resolve_inlinable_target(
 }
 
 /// Symbol of the compiled method a static or special call invokes, through the shared resolver.
-fn call_target(
+pub(super) fn call_target(
     ctx: &Context,
     op_ptr: Ptr<Operation>,
     metadata: &ProgramMetadata,
@@ -593,7 +711,7 @@ fn count_func_ops(ctx: &Context, func: FuncOp, traps: bool) -> usize {
 /// Nor does a program entry, so a program that can register a hook inlines the same calls.
 /// Nor does a receiver check, which is part of the call after it.
 /// Fact checks exist only when `traps` is set, so other builds skip testing for them.
-fn counts_as_work(ctx: &Context, op: Ptr<Operation>, traps: bool) -> bool {
+pub(super) fn counts_as_work(ctx: &Context, op: Ptr<Operation>, traps: bool) -> bool {
     !Operation::is_op::<JavaDispatchCheckOp>(op, ctx)
         && !Operation::is_op::<JavaProgramEntryOp>(op, ctx)
         && !Operation::is_op::<JavaCheckReceiverOp>(op, ctx)
@@ -602,6 +720,7 @@ fn counts_as_work(ctx: &Context, op: Ptr<Operation>, traps: bool) -> bool {
         && !Operation::is_op::<JavaCastProofCheckOp>(op, ctx)
         && !Operation::is_op::<JavaInstanceOfFoldCheckOp>(op, ctx)
         && !Operation::is_op::<JavaInitClassCheckOp>(op, ctx)
+        && !Operation::is_op::<JavaLoadCheckOp>(op, ctx)
         && !(traps
             && (Operation::is_op::<JavaParamFactCheckOp>(op, ctx)
                 || Operation::is_op::<JavaFieldFactCheckOp>(op, ctx)
@@ -911,6 +1030,19 @@ fn clone_java_op(
         JavaBinOp::new(ctx, op.kind(ctx), opds[0], opds[1], declared_type()).get_operation()
     } else if let Some(op) = Operation::get_op::<JavaUnaryOp>(src_op, ctx) {
         JavaUnaryOp::new(ctx, op.kind(ctx), opds[0], declared_type()).get_operation()
+    } else if let Some(op) = Operation::get_op::<JavaViewLoadOp>(src_op, ctx) {
+        let (kind, order) = (op.elem_kind(ctx), op.order(ctx));
+        JavaViewLoadOp::new(ctx, kind, order, opds[0], opds[1], declared_type()).get_operation()
+    } else if let Some(op) = Operation::get_op::<JavaViewStoreOp>(src_op, ctx) {
+        let (kind, order) = (op.elem_kind(ctx), op.order(ctx));
+        JavaViewStoreOp::new(ctx, kind, order, opds[0], opds[1], opds[2]).get_operation()
+    } else if let Some(op) = Operation::get_op::<JavaNativeLoadOp>(src_op, ctx) {
+        JavaNativeLoadOp::new(ctx, op.kind(ctx), opds[0], declared_type()).get_operation()
+    } else if let Some(op) = Operation::get_op::<JavaNativeStoreOp>(src_op, ctx) {
+        JavaNativeStoreOp::new(ctx, op.kind(ctx), opds[0], opds[1]).get_operation()
+    } else if let Some(op) = Operation::get_op::<JavaCCallOp>(src_op, ctx) {
+        JavaCCallOp::new(ctx, &op.signature(ctx), opds[0], opds[1..].to_vec(), res_ty)
+            .get_operation()
     } else if let Some(op) = Operation::get_op::<JavaICmpOp>(src_op, ctx) {
         JavaICmpOp::new(ctx, op.pred(ctx), opds[0], opds[1]).get_operation()
     } else if let Some(op) = Operation::get_op::<JavaRefCmpOp>(src_op, ctx) {
@@ -1108,8 +1240,13 @@ fn clone_java_op(
             .get_operation()
     } else if let Some(op) = Operation::get_op::<JavaInitClassCheckOp>(src_op, ctx) {
         JavaInitClassCheckOp::new(ctx, op.class_name(ctx)).get_operation()
-    } else if Operation::is_op::<JavaNullCheckOp>(src_op, ctx) {
-        JavaNullCheckOp::new(ctx, opds[0]).get_operation()
+    } else if let Some(op) = Operation::get_op::<JavaNullCheckOp>(src_op, ctx) {
+        let nonnull = op.is_nonnull(ctx);
+        let cloned = JavaNullCheckOp::new(ctx, opds[0]);
+        if nonnull {
+            cloned.set_nonnull(ctx, true);
+        }
+        cloned.get_operation()
     } else if Operation::is_op::<JavaProgramEntryOp>(src_op, ctx) {
         JavaProgramEntryOp::new(ctx).get_operation()
     } else if Operation::is_op::<JavaMonitorEnterOp>(src_op, ctx) {
@@ -1117,7 +1254,11 @@ fn clone_java_op(
     } else if Operation::is_op::<JavaMonitorExitOp>(src_op, ctx) {
         JavaMonitorExitOp::new(ctx, opds[0]).get_operation()
     } else if Operation::is_op::<JavaThrowOp>(src_op, ctx) {
-        JavaThrowOp::new(ctx, opds[0]).get_operation()
+        let throw = JavaThrowOp::new(ctx, opds[0]);
+        if Operation::get_op::<JavaThrowOp>(src_op, ctx).is_some_and(|op| op.is_nonnull(ctx)) {
+            throw.set_nonnull(ctx);
+        }
+        throw.get_operation()
     } else if Operation::is_op::<JavaUnwindReturnOp>(src_op, ctx) {
         JavaUnwindReturnOp::new(ctx).get_operation()
     } else if Operation::is_op::<JavaBrOp>(src_op, ctx) {
@@ -1224,6 +1365,7 @@ mod tests {
                 method: caller,
                 line: Some(1),
                 caller: None,
+                message: None,
             })
         });
         let mut provenance = OpProvenance {

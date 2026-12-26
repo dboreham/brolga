@@ -108,51 +108,36 @@ public final class Pattern implements Serializable {
      * the input does not produce an empty leading piece.
      */
     private List<String> pieces(CharSequence input, int limit, boolean delimiters) {
-        List<String> out = new ArrayList<>();
-        Matcher m = matcher(input);
-        int pieceStart = 0;
-        int pieces = 0;
-        boolean matched = false;
-        while ((limit <= 0 || pieces < limit - 1) && m.find()) {
-            if (m.end() == 0) {
+        Matcher matches = matcher(input);
+        ArrayList<String> pieces = new ArrayList<>();
+        int rest = 0;
+        for (int cuts = 0; (limit <= 0 || cuts < limit - 1) && matches.find();) {
+            int end = matches.end();
+            if (end == 0) {
                 continue;
             }
-            matched = true;
-            out.add(input.subSequence(pieceStart, m.start()).toString());
+            int start = matches.start();
+            pieces.add(input.subSequence(rest, start).toString());
             if (delimiters) {
-                out.add(input.subSequence(m.start(), m.end()).toString());
+                pieces.add(input.subSequence(start, end).toString());
             }
-            pieceStart = m.end();
-            pieces++;
+            rest = end;
+            cuts++;
         }
-        if (!matched) {
-            out.clear();
-            out.add(input.toString());
-            return out;
-        }
-        out.add(input.subSequence(pieceStart, input.length()).toString());
-        if (limit == 0) {
-            int size = out.size();
-            while (size > 0 && out.get(size - 1).isEmpty()) {
-                size--;
+        pieces.add(input.subSequence(rest, input.length()).toString());
+        // Every cut moves rest past 0; without one the input stays whole, even when empty.
+        if (limit == 0 && rest > 0) {
+            int size = pieces.size();
+            while (size > 0 && pieces.get(size - 1).isEmpty()) {
+                pieces.remove(--size);
             }
-            return out.subList(0, size);
         }
-        return out;
+        return pieces;
     }
 
     public static String quote(String s) {
-        if (s.indexOf("\\E") < 0) {
-            return "\\Q" + s + "\\E";
-        }
-        StringBuilder sb = new StringBuilder(s.length() + 16).append("\\Q");
-        int from = 0;
-        int at;
-        while ((at = s.indexOf("\\E", from)) >= 0) {
-            sb.append(s, from, at).append("\\E\\\\E\\Q");
-            from = at + 2;
-        }
-        return sb.append(s, from, s.length()).append("\\E").toString();
+        // \E would end the quoted run: leave the run, match one \ and an E, and quote again.
+        return "\\Q" + s.replace("\\E", "\\E\\\\E\\Q") + "\\E";
     }
 
     public Predicate<String> asPredicate() {

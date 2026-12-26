@@ -10,10 +10,10 @@ use brolgac::OptConfig;
 use tempfile::TempDir;
 
 use super::common::{
-    CachedJavac, assert_fixture_parity_all_modes, collect_files_with_ext,
-    compile_and_run_classpath, compile_program_to_executable_with_opts, java_classpath,
-    javac_command, run_tool, runtime_staticlib, stdin_file, stdlib_classes, under_asan,
-    under_gc_stress, workspace_root,
+    CachedJavac, assert_fixture_parity_all_modes, assert_fixture_parity_with_stdin,
+    collect_files_with_ext, compile_and_run_classpath, compile_program_to_executable_with_opts,
+    java_classpath, javac_command, run_fixture_natively, run_tool, runtime_staticlib, stdin_file,
+    stdlib_classes, under_asan, under_gc_stress, workspace_root,
 };
 use crate::{oracle, regex_battery, test_program};
 
@@ -76,9 +76,30 @@ fn string_intern_returns_the_first_string_as_on_the_jvm() {
     assert_fixture_parity_all_modes("StringInternIdentity", &[("JRT_GC_STRESS", "1")]);
 }
 
+/// A string from every source hashes as on the JVM, before and after a collection. Under stress
+/// each collection computes every stored hash again.
+#[test]
+fn a_string_from_every_source_hashes_as_on_the_jvm() {
+    for stress in ["0", "1"] {
+        assert_fixture_parity_with_stdin(
+            "StringStoredHash",
+            &[
+                ("STORED_HASH", "from the environment"),
+                ("JRT_GC_STRESS", stress),
+            ],
+            Some(b"a line\nanother line\n\nf5a5a608\n"),
+        );
+    }
+}
+
 #[test]
 fn string_builder_members_match_openjdk() {
     assert_fixture_parity_all_modes("StringBuilderMembers", &[]);
+}
+
+#[test]
+fn documented_library_methods_match_openjdk() {
+    assert_fixture_parity_all_modes("DocumentedMethods", &[]);
 }
 
 #[test]
@@ -94,6 +115,7 @@ fn float_parsing_matches_openjdk() {
 #[test]
 fn character_properties_match_openjdk_for_every_code_point() {
     assert_fixture_parity_all_modes("CharacterChecksum", &[]);
+    assert_fixture_parity_all_modes("CharacterAscii", &[]);
 }
 
 #[test]
@@ -155,6 +177,30 @@ fn regex_semantics_match_openjdk() {
 }
 
 #[test]
+fn regex_lookbehind_over_supplementary_characters_matches_openjdk() {
+    assert_fixture_parity_all_modes("RegexLookbehindSupplementary", &[]);
+}
+
+/// Where the JVM's lookbehind contradicts the documentation, the answer is checked against the
+/// same body matched forward, within one program.
+#[test]
+fn regex_lookbehind_agrees_with_a_forward_match() {
+    let out = run_fixture_natively("RegexLookbehindDocumented", &[], &[]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        matches!(lines.as_slice(), ["captured 2 at 2", checked] if checked.starts_with("checked ")),
+        "{out}"
+    );
+}
+
+/// The group lookups by name refuse a null name, a name that no group has and a result with no
+/// match as the JVM does.
+#[test]
+fn match_result_group_names_match_the_jvm() {
+    assert_fixture_parity_all_modes("MatchResultNames", &[]);
+}
+
+#[test]
 fn enum_value_of_names_match_openjdk() {
     assert_fixture_parity_all_modes("EnumValueOfNames", &[]);
 }
@@ -165,6 +211,11 @@ fn big_numbers_match_openjdk() {
 }
 
 #[test]
+fn big_number_edges_match_openjdk() {
+    assert_fixture_parity_all_modes("BigNumberEdges", &[]);
+}
+
+#[test]
 fn format_specifiers_match_openjdk() {
     assert_fixture_parity_all_modes("FormatSpecifiers", &[]);
 }
@@ -172,6 +223,58 @@ fn format_specifiers_match_openjdk() {
 #[test]
 fn text_formats_match_openjdk() {
     assert_fixture_parity_all_modes("TextFormats", &[]);
+}
+
+#[test]
+fn a_message_formats_to_pattern_reads_back_as_the_same_format() {
+    // All of the generated cases, or one in two hundred under GC stress and ASan.
+    let step = if under_gc_stress() || under_asan() {
+        "200"
+    } else {
+        "1"
+    };
+    assert_fixture_parity_all_modes("MessagePatterns", &[("MESSAGE_STEP", step)]);
+}
+
+#[test]
+fn quoted_message_patterns_match_openjdk() {
+    assert_fixture_parity_all_modes("MessageQuoting", &[]);
+}
+
+#[test]
+fn message_patterns_keep_the_affixes_of_a_decimal_format() {
+    assert_fixture_parity_all_modes("MessageAffixes", &[]);
+}
+
+/// The JVM writes some subformats so that they read back otherwise: an empty date pattern as
+/// `{0,date,}`, a suffix starting with `E` bare, and two quoted specials in a row with their
+/// apostrophe doubled twice. Here the empty pattern is left unnamed, as `MessageFormat.toPattern`
+/// documents, and the others are written to read back.
+#[test]
+fn message_patterns_the_jvm_cannot_read_back_differ_from_openjdk_where_intended() {
+    let expected = [
+        "<{0}> | <> | false",
+        "<{0,date,'  '}> | <  > | true",
+        "<{0,number,#0'E';-#0}> | <12E> | true",
+        "<{0,number,#0;-#0'E'}> | <-12E> | true",
+        "<{0,number,#0'E''';-#0}> | <12E'> | true",
+        "<{0,number,#0;-#0'E'''}> | <-12E'> | true",
+        "<{0,number,#0'E{';-#0}> | <12E{> | true",
+        "<{0,number,#0;-#0'E{'}> | <-12E{> | true",
+        "<{0,number,#0'E'}> | <12E> | true",
+        "<{0,number,'#''#'#0}> | <#'#12> | true",
+        "<{0,number,#0'#''#'}> | <-12#'#> | true",
+        "<{0,number,#0'%''-'}> | <-12%'-> | true",
+    ];
+    assert_eq!(
+        run_fixture_natively("MessageUnwritable", &[], &[]).trim_end(),
+        expected.join("\n")
+    );
+}
+
+#[test]
+fn a_decimal_format_subclass_sees_the_calls_it_sees_on_openjdk() {
+    assert_fixture_parity_all_modes("DecimalFormatCalls", &[]);
 }
 
 #[test]
@@ -395,6 +498,11 @@ fn a_number_parse_ends_and_fails_where_openjdks_does() {
     assert_fixture_parity_all_modes("DecimalFormatPositions", &[]);
 }
 
+#[test]
+fn decimal_formats_are_equal_where_openjdks_are() {
+    assert_fixture_parity_all_modes("DecimalFormatEquals", &[]);
+}
+
 /// A malformed number's message keeps an unpaired surrogate of the input, as the JVM's does.
 #[test]
 fn number_format_messages_keep_unpaired_surrogates() {
@@ -460,4 +568,29 @@ fn only_programs_that_report_class_names_carry_declared_names() {
 #[test]
 fn number_format_messages_cap_a_long_input_like_openjdk() {
     assert_fixture_parity_all_modes("NumberFormatMessageCap", &[]);
+}
+
+#[test]
+fn every_index_of_form_matches_openjdk() {
+    assert_fixture_parity_all_modes("TextSearch", &[]);
+}
+
+#[test]
+fn string_natives_reached_through_char_sequence_run() {
+    assert_fixture_parity_all_modes("NativeThroughCharSequence", &[]);
+}
+
+#[test]
+fn natives_reached_through_object_run() {
+    assert_fixture_parity_all_modes("NativeThroughObject", &[]);
+}
+
+#[test]
+fn string_natives_reached_through_method_references_run() {
+    assert_fixture_parity_all_modes("NativeThroughMethodRef", &[]);
+}
+
+#[test]
+fn primality_answers_hold_for_numbers_built_to_pass_fixed_bases() {
+    assert_fixture_parity_all_modes("PrimeChecks", &[]);
 }

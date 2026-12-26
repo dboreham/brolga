@@ -960,4 +960,80 @@ mod tests {
             );
         }
     }
+
+    /// The list of public and protected JDK members our library lacks, which the lookups of method handles
+    /// answer from, is what the probe prints now. `UPDATE_JDK_MEMBERS=1` writes it.
+    #[test]
+    fn jdk_members_list_is_current() {
+        use ristretto_classfile::{ClassFile, FieldAccessFlags, MethodAccessFlags};
+        use std::collections::BTreeSet;
+        use std::io::Write;
+
+        const HEADER: &str = "# The members of JDK classes that our library lacks: class, name, descriptor, kind, visibility.\n\
+                              # Made by crates/brolgac/tests/jdk_members/JdkMembers.java; do not edit.\n\
+                              # To rewrite: UPDATE_JDK_MEMBERS=1 cargo test -p brolgac jdk_members_list_is_current\n";
+        let root = workspace_root();
+        let out = tempfile::TempDir::new().expect("temp dir");
+        let mut ours: BTreeSet<String> = brolga_frontend::handles::builtin_members();
+        for path in compile(&root, out.path()).unwrap_or_else(|e| panic!("{e}")) {
+            let bytes = fs::read(&path).expect("read class file");
+            let cf = ClassFile::from_bytes(&bytes).expect("parse class file");
+            let cp = &cf.constant_pool;
+            let class = cf.class_name().expect("class name").to_rust_string();
+            if !class.starts_with("java/") {
+                continue;
+            }
+            for method in &cf.methods {
+                let visible = method
+                    .access_flags
+                    .intersects(MethodAccessFlags::PUBLIC | MethodAccessFlags::PROTECTED);
+                if visible {
+                    let name = cp.try_get_utf8(method.name_index).expect("name");
+                    let descriptor = cp
+                        .try_get_utf8(method.descriptor_index)
+                        .expect("descriptor");
+                    ours.insert(format!("{class} {name} {descriptor}"));
+                }
+            }
+            for field in &cf.fields {
+                let visible = field
+                    .access_flags
+                    .intersects(FieldAccessFlags::PUBLIC | FieldAccessFlags::PROTECTED);
+                if visible {
+                    let name = cp.try_get_utf8(field.name_index).expect("name");
+                    let descriptor = cp.try_get_utf8(field.descriptor_index).expect("descriptor");
+                    ours.insert(format!("{class} {name} {descriptor}"));
+                }
+            }
+            ours.insert(class);
+        }
+
+        let probe = root.join("crates/brolgac/tests/jdk_members/JdkMembers.java");
+        let mut java = std::process::Command::new("java")
+            .arg(probe)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("run java");
+        let mut stdin = java.stdin.take().expect("piped");
+        for line in &ours {
+            writeln!(stdin, "{line}").expect("write to the probe");
+        }
+        drop(stdin);
+        let output = java.wait_with_output().expect("the probe ends");
+        assert!(output.status.success(), "the probe failed");
+        let printed = String::from_utf8(output.stdout).expect("the probe prints UTF-8");
+
+        let list = root.join("crates/brolga-frontend/src/jdk_members.txt");
+        let expected = format!("{HEADER}{printed}");
+        if std::env::var_os("UPDATE_JDK_MEMBERS").is_some() {
+            fs::write(&list, &expected).expect("write the list");
+        }
+        let held = fs::read_to_string(&list).expect("read the list");
+        assert!(
+            held == expected,
+            "{} is stale; run UPDATE_JDK_MEMBERS=1 cargo test -p brolgac jdk_members_list_is_current",
+            list.display()
+        );
+    }
 }

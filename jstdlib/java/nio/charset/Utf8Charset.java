@@ -102,31 +102,15 @@ final class Utf8Charset extends Charset {
 
         @Override
         protected CoderResult encodeLoop(CharBuffer in, ByteBuffer out) {
-            while (in.hasRemaining()) {
-                int pos = in.position();
-                char c = in.get(pos);
-                if (c < 0x80) {
-                    if (!out.hasRemaining()) {
-                        return CoderResult.OVERFLOW;
+            // The loop asks for positions and limits, not hasRemaining, which stays a call.
+            int pos;
+            while ((pos = in.position()) < in.limit()) {
+                int codePoint = in.get(pos);
+                int used = 1;
+                if (Character.isSurrogate((char) codePoint)) {
+                    if (Character.isLowSurrogate((char) codePoint)) {
+                        return CoderResult.malformedForLength(1);
                     }
-                    out.put((byte) c);
-                    in.position(pos + 1);
-                } else if (c < 0x800) {
-                    if (out.remaining() < 2) {
-                        return CoderResult.OVERFLOW;
-                    }
-                    out.put((byte) (0xC0 | c >> 6));
-                    out.put((byte) (0x80 | c & 0x3F));
-                    in.position(pos + 1);
-                } else if (!Character.isSurrogate(c)) {
-                    if (out.remaining() < 3) {
-                        return CoderResult.OVERFLOW;
-                    }
-                    out.put((byte) (0xE0 | c >> 12));
-                    out.put((byte) (0x80 | c >> 6 & 0x3F));
-                    out.put((byte) (0x80 | c & 0x3F));
-                    in.position(pos + 1);
-                } else if (Character.isHighSurrogate(c)) {
                     if (in.remaining() < 2) {
                         return CoderResult.UNDERFLOW;
                     }
@@ -134,18 +118,27 @@ final class Utf8Charset extends Charset {
                     if (!Character.isLowSurrogate(low)) {
                         return CoderResult.malformedForLength(1);
                     }
-                    if (out.remaining() < 4) {
-                        return CoderResult.OVERFLOW;
-                    }
-                    int codePoint = Character.toCodePoint(c, low);
-                    out.put((byte) (0xF0 | codePoint >> 18));
-                    out.put((byte) (0x80 | codePoint >> 12 & 0x3F));
-                    out.put((byte) (0x80 | codePoint >> 6 & 0x3F));
-                    out.put((byte) (0x80 | codePoint & 0x3F));
-                    in.position(pos + 2);
-                } else {
-                    return CoderResult.malformedForLength(1);
+                    codePoint = Character.toCodePoint((char) codePoint, low);
+                    used = 2;
                 }
+                int size = codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+                if (out.remaining() < size) {
+                    return CoderResult.OVERFLOW;
+                }
+                if (size == 1) {
+                    out.put((byte) codePoint);
+                } else {
+                    // The first byte has the top bits under 'size' ones; the rest take six each.
+                    out.put((byte) (0xF00 >> size | codePoint >> 6 * (size - 1)));
+                    if (size == 4) {
+                        out.put((byte) (0x80 | codePoint >> 12 & 0x3F));
+                    }
+                    if (size >= 3) {
+                        out.put((byte) (0x80 | codePoint >> 6 & 0x3F));
+                    }
+                    out.put((byte) (0x80 | codePoint & 0x3F));
+                }
+                in.position(pos + used);
             }
             return CoderResult.UNDERFLOW;
         }

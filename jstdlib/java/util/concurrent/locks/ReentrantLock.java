@@ -262,7 +262,9 @@ public class ReentrantLock implements Lock, Serializable {
 
     @Override
     public String toString() {
-        return super.toString()
-                + (owner == null ? "[Unlocked]" : "[Locked by thread " + owner.getName() + "]");
+        // super.toString calls hashCode, so it runs before the owner is read.
+        String identity = super.toString();
+        Thread holder = owner;
+        return identity + (holder == null ? "[Unlocked]" : "[Locked by thread " + holder.getName() + "]");
     }
 }

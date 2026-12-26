@@ -3,10 +3,10 @@
 use std::{ops::Range, sync::Arc};
 
 use brolga_frontend::java_dialect::{
-    DispatchCall, DispatchCallAttr, ElemKind, JavaBinOpKind, JavaCmpPred, JavaStringAttr,
-    JavaUnaryOpKind, ReceiverRule,
+    ByteOrder, CSignature, DispatchCall, DispatchCallAttr, ElemKind, JavaBinOpKind, JavaCmpPred,
+    JavaStringAttr, JavaUnaryOpKind, NativeKind, ReceiverRule,
 };
-use brolga_frontend::mangle_field_symbol;
+use brolga_frontend::{mangle_class_meta_symbol, mangle_field_symbol};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
@@ -21,6 +21,7 @@ use pliron::{
     context::{Context, Ptr},
     derive::{op_interface_impl, pliron_attr, pliron_op, pliron_type},
     irfmt::{parsers::quoted_string_parser, printers::quoted},
+    location::Location,
     op::Op,
     operation::Operation,
     parsable::{Parsable, ParseResult, StateStream},
@@ -269,6 +270,31 @@ impl JrtConstNullOp {
     }
 }
 
+/// Loads the running task's `Thread`, null before the thread first asks for one. A call may
+/// switch tasks, so the load is never carried over one (see `emit_current_thread`).
+#[pliron_op(
+    name = "jrt.current_thread",
+    format = "`:` type($0)",
+    interfaces = [NOpdsInterface<0>, OneResultInterface],
+    verifier = "succ",
+)]
+pub struct JrtCurrentThreadOp;
+
+impl JrtCurrentThreadOp {
+    pub fn new(ctx: &mut Context) -> Self {
+        let ptr_ty = JrtPtrType::get(ctx).into();
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![ptr_ty],
+            vec![],
+            vec![],
+            0,
+        );
+        Self { op }
+    }
+}
+
 /// Loads from a function-local variable slot.
 #[pliron_op(
     name = "jrt.local_load",
@@ -419,6 +445,221 @@ impl JrtUnaryOp {
             .get_attr_jrt_unary_kind(ctx)
             .expect("jrt.unaryop must carry jrt_unary_kind");
         JavaUnaryOpKind::parse(s.as_str())
+    }
+}
+
+/// `java.view_load`: a number from the bytes of an array, unchecked and unaligned.
+#[pliron_op(
+    name = "jrt.view_load",
+    format = "$jrt_view_load_kind $jrt_view_load_order $0 `[` $1 `]` `:` type($0)",
+    interfaces = [NOpdsInterface<2>, OneResultInterface],
+    attributes = (jrt_view_load_kind: StringAttr, jrt_view_load_order: StringAttr),
+    verifier = "succ",
+)]
+pub struct JrtViewLoadOp;
+
+impl JrtViewLoadOp {
+    pub fn new(
+        ctx: &mut Context,
+        kind: ElemKind,
+        order: ByteOrder,
+        array: Value,
+        index: Value,
+        result_ty: TypeHandle,
+    ) -> Self {
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![result_ty],
+            vec![array, index],
+            vec![],
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_view_load_kind(ctx, StringAttr::new(kind.as_str().to_owned()));
+        op.set_attr_jrt_view_load_order(ctx, StringAttr::new(order.as_str().to_owned()));
+        op
+    }
+
+    pub fn elem_kind(&self, ctx: &Context) -> ElemKind {
+        let s = self
+            .get_attr_jrt_view_load_kind(ctx)
+            .expect("jrt.view_load must carry jrt_view_load_kind");
+        ElemKind::parse(s.as_str())
+    }
+
+    pub fn order(&self, ctx: &Context) -> ByteOrder {
+        let s = self
+            .get_attr_jrt_view_load_order(ctx)
+            .expect("jrt.view_load must carry jrt_view_load_order");
+        ByteOrder::parse(s.as_str())
+    }
+}
+
+/// `java.view_store`: a number over the bytes of an array, unchecked and unaligned.
+#[pliron_op(
+    name = "jrt.view_store",
+    format = "$jrt_view_store_kind $jrt_view_store_order $0 `[` $1 `]` `,` $2",
+    interfaces = [NOpdsInterface<3>, NResultsInterface<0>],
+    attributes = (jrt_view_store_kind: StringAttr, jrt_view_store_order: StringAttr),
+    verifier = "succ",
+)]
+pub struct JrtViewStoreOp;
+
+impl JrtViewStoreOp {
+    pub fn new(
+        ctx: &mut Context,
+        kind: ElemKind,
+        order: ByteOrder,
+        array: Value,
+        index: Value,
+        value: Value,
+    ) -> Self {
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![],
+            vec![array, index, value],
+            vec![],
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_view_store_kind(ctx, StringAttr::new(kind.as_str().to_owned()));
+        op.set_attr_jrt_view_store_order(ctx, StringAttr::new(order.as_str().to_owned()));
+        op
+    }
+
+    pub fn elem_kind(&self, ctx: &Context) -> ElemKind {
+        let s = self
+            .get_attr_jrt_view_store_kind(ctx)
+            .expect("jrt.view_store must carry jrt_view_store_kind");
+        ElemKind::parse(s.as_str())
+    }
+
+    pub fn order(&self, ctx: &Context) -> ByteOrder {
+        let s = self
+            .get_attr_jrt_view_store_order(ctx)
+            .expect("jrt.view_store must carry jrt_view_store_order");
+        ByteOrder::parse(s.as_str())
+    }
+}
+
+/// Loads from an address outside the heap, which need not be aligned.
+#[pliron_op(
+    name = "jrt.native_load",
+    format = "$jrt_native_load_kind $0 `:` type($0)",
+    interfaces = [NOpdsInterface<1>, OneResultInterface],
+    attributes = (jrt_native_load_kind: StringAttr),
+    verifier = "succ",
+)]
+pub struct JrtNativeLoadOp;
+
+impl JrtNativeLoadOp {
+    pub fn new(ctx: &mut Context, kind: NativeKind, address: Value, result_ty: TypeHandle) -> Self {
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![result_ty],
+            vec![address],
+            vec![],
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_native_load_kind(ctx, StringAttr::new(kind.as_str().to_owned()));
+        op
+    }
+
+    pub fn kind(&self, ctx: &Context) -> NativeKind {
+        let s = self
+            .get_attr_jrt_native_load_kind(ctx)
+            .expect("jrt.native_load must carry jrt_native_load_kind");
+        NativeKind::parse(s.as_str())
+    }
+}
+
+/// Stores to an address outside the heap, which need not be aligned.
+#[pliron_op(
+    name = "jrt.native_store",
+    format = "$jrt_native_store_kind $0 `,` $1",
+    interfaces = [NOpdsInterface<2>, NResultsInterface<0>],
+    attributes = (jrt_native_store_kind: StringAttr),
+    verifier = "succ",
+)]
+pub struct JrtNativeStoreOp;
+
+impl JrtNativeStoreOp {
+    pub fn new(ctx: &mut Context, kind: NativeKind, address: Value, value: Value) -> Self {
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![],
+            vec![address, value],
+            vec![],
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_native_store_kind(ctx, StringAttr::new(kind.as_str().to_owned()));
+        op
+    }
+
+    pub fn kind(&self, ctx: &Context) -> NativeKind {
+        let s = self
+            .get_attr_jrt_native_store_kind(ctx)
+            .expect("jrt.native_store must carry jrt_native_store_kind");
+        NativeKind::parse(s.as_str())
+    }
+}
+
+/// Calls the C function at the address in operand 0 with the other operands, under the
+/// platform's C calling convention. It may read and write any memory outside the heap and has
+/// effects. It can call Java back and is a safepoint of the collector's: see `java.c_call`.
+#[pliron_op(
+    name = "jrt.c_call",
+    format = "$jrt_c_call_signature `(` operands(CharSpace(`,`)) `)`",
+    attributes = (jrt_c_call_signature: StringAttr),
+)]
+pub struct JrtCCallOp;
+
+impl Verify for JrtCCallOp {
+    fn verify(&self, ctx: &Context) -> PlironResult<()> {
+        let signature = self.get_attr_jrt_c_call_signature(ctx);
+        let signature = signature.and_then(|s| CSignature::parse(s.as_str()));
+        if !signature.is_some_and(|s| s.describes(ctx, self.get_operation())) {
+            return verify_err!(
+                self.loc(ctx),
+                "jrt.c_call takes an address and arguments, and gives a result, as its signature says"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl JrtCCallOp {
+    pub fn new(
+        ctx: &mut Context,
+        signature: &CSignature,
+        operands: Vec<Value>,
+        result_ty: Option<TypeHandle>,
+    ) -> Self {
+        let results = result_ty.into_iter().collect();
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            results,
+            operands,
+            vec![],
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_c_call_signature(ctx, StringAttr::new(signature.text()));
+        op
+    }
+
+    pub fn signature(&self, ctx: &Context) -> CSignature {
+        let text = self
+            .get_attr_jrt_c_call_signature(ctx)
+            .expect("jrt.c_call must carry jrt_c_call_signature");
+        CSignature::parse(text.as_str()).expect("jrt.c_call verifies its signature")
     }
 }
 
@@ -616,15 +857,36 @@ impl JrtMultiNewArrayOp {
     }
 }
 
+/// Whether `meta` is the `ClassMeta` symbol of an array of a primitive type. No other class is
+/// assignable to such a type, so comparing the header's class pointer with it decides a type test.
+pub fn is_primitive_array_meta(meta: &str) -> bool {
+    ["[Z", "[B", "[C", "[S", "[I", "[J", "[F", "[D"]
+        .iter()
+        .any(|descriptor| mangle_class_meta_symbol(descriptor) == meta)
+}
+
+/// Fails unless `meta` is the `ClassMeta` symbol of an array type.
+fn verify_array_meta(loc: Location, meta: &str) -> PlironResult<()> {
+    if !meta.starts_with(&mangle_class_meta_symbol("[")) {
+        return verify_err!(loc, "an array type test names a class that is not an array");
+    }
+    Ok(())
+}
+
 /// `instanceof` against an array type, named by its `ClassMeta` symbol.
 #[pliron_op(
     name = "jrt.instanceof_array",
     format = "$0 `is` $jrt_ioa_meta",
     interfaces = [NOpdsInterface<1>, OneResultInterface],
     attributes = (jrt_ioa_meta: StringAttr),
-    verifier = "succ",
 )]
 pub struct JrtInstanceOfArrayOp;
+
+impl Verify for JrtInstanceOfArrayOp {
+    fn verify(&self, ctx: &Context) -> PlironResult<()> {
+        verify_array_meta(self.loc(ctx), &self.meta(ctx))
+    }
+}
 
 impl JrtInstanceOfArrayOp {
     pub fn new(ctx: &mut Context, object: Value, meta: impl Into<String>) -> Self {
@@ -656,9 +918,14 @@ impl JrtInstanceOfArrayOp {
     format = "$0 `to` $jrt_cca_meta",
     interfaces = [NOpdsInterface<1>, OneResultInterface],
     attributes = (jrt_cca_meta: StringAttr),
-    verifier = "succ",
 )]
 pub struct JrtCheckCastArrayOp;
+
+impl Verify for JrtCheckCastArrayOp {
+    fn verify(&self, ctx: &Context) -> PlironResult<()> {
+        verify_array_meta(self.loc(ctx), &self.meta(ctx))
+    }
+}
 
 impl JrtCheckCastArrayOp {
     pub fn new(ctx: &mut Context, object: Value, meta: impl Into<String>) -> Self {
@@ -684,11 +951,13 @@ impl JrtCheckCastArrayOp {
     }
 }
 
-/// Throws `NullPointerException` when the operand is null.
+/// Throws `NullPointerException` when the operand is null. One whose operand the optimizer
+/// proved non-null is checked only where removed checks trap.
 #[pliron_op(
     name = "jrt.null_check",
-    format = "$0",
+    format = "$0 $jrt_null_check_check",
     interfaces = [NOpdsInterface<1>, NResultsInterface<0>],
+    attributes = (jrt_null_check_check: StringAttr),
     verifier = "succ",
 )]
 pub struct JrtNullCheckOp;
@@ -703,7 +972,21 @@ impl JrtNullCheckOp {
             vec![],
             0,
         );
-        Self { op }
+        let op = Self { op };
+        op.set_attr_jrt_null_check_check(ctx, StringAttr::new("checked".to_owned()));
+        op
+    }
+
+    pub fn is_nonnull(&self, ctx: &Context) -> bool {
+        self.get_attr_jrt_null_check_check(ctx)
+            .is_some_and(|s| s.as_str() == "nonnull")
+    }
+
+    pub fn set_nonnull(&self, ctx: &mut Context, nonnull: bool) {
+        self.set_attr_jrt_null_check_check(
+            ctx,
+            StringAttr::new(if nonnull { "nonnull" } else { "checked" }.to_owned()),
+        );
     }
 }
 
@@ -1047,6 +1330,41 @@ impl JrtNonnullResultCheckOp {
     pub fn method(&self, ctx: &Context) -> String {
         self.get_attr_jrt_method(ctx)
             .expect("jrt.nonnull_result_check names its method")
+            .as_str()
+            .to_owned()
+    }
+}
+
+/// Compares a value just loaded with the one the optimizer used in the load's place
+/// (`java.load_check`). Codegen aborts if their bits differ.
+#[pliron_op(
+    name = "jrt.load_check",
+    format = "$jrt_loaded `(` operands(CharSpace(`,`)) `)`",
+    interfaces = [NOpdsInterface<2>, NResultsInterface<0>],
+    attributes = (jrt_loaded: StringAttr),
+    verifier = "succ",
+)]
+pub struct JrtLoadCheckOp;
+
+impl JrtLoadCheckOp {
+    pub fn new(ctx: &mut Context, loaded: Value, used: Value, what: String) -> Self {
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![],
+            vec![loaded, used],
+            vec![],
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_loaded(ctx, StringAttr::new(what));
+        op
+    }
+
+    /// What was loaded, as the trap names it.
+    pub fn what(&self, ctx: &Context) -> String {
+        self.get_attr_jrt_loaded(ctx)
+            .expect("jrt.load_check names what it reads")
             .as_str()
             .to_owned()
     }
@@ -1472,6 +1790,121 @@ impl BranchOpInterface for JrtSwitchOp {
     }
 }
 
+/// The most cases a `jrt.class_switch` has.
+pub const CLASS_SWITCH_MAX_CASES: usize = 256;
+
+/// Branches to the first case whose class id interval holds the class of an object. Successor 0
+/// is the default, taken for null and for a class no interval holds; successor `1 + i` belongs
+/// to interval `i`. The intervals are in case order and may overlap.
+///
+/// Code generation loads the id once and compares it with each interval in turn, so the verifier
+/// requires one non-empty interval for each case, and successors that take no arguments.
+#[pliron_op(
+    name = "jrt.class_switch",
+    format = "$0 `classes` $jrt_class_switch_intervals",
+    interfaces = [IsTerminatorInterface],
+    attributes = (jrt_class_switch_intervals: StringAttr),
+)]
+pub struct JrtClassSwitchOp;
+
+impl Verify for JrtClassSwitchOp {
+    fn verify(&self, ctx: &Context) -> PlironResult<()> {
+        let op = self.get_operation().deref(ctx);
+        let cases = op.get_num_successors().saturating_sub(1);
+        if op.get_num_operands() != 1
+            || !op
+                .get_operand(0)
+                .get_type(ctx)
+                .deref(ctx)
+                .is::<JrtPtrType>()
+            || !(1..=CLASS_SWITCH_MAX_CASES).contains(&cases)
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "jrt.class_switch takes a jrt.ptr and has cases"
+            );
+        }
+        if op
+            .successors()
+            .any(|bb| bb.deref(ctx).get_num_arguments() != 0)
+        {
+            return verify_err!(self.loc(ctx), "jrt.class_switch passes no block arguments");
+        }
+        let intervals = self.intervals(ctx);
+        if intervals.len() != cases || intervals.iter().any(|(low, high)| low > high) {
+            return verify_err!(
+                self.loc(ctx),
+                "jrt.class_switch needs one id interval for each case"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl JrtClassSwitchOp {
+    /// Each case is its `(low, high)` id interval and its target.
+    pub fn new(
+        ctx: &mut Context,
+        object: Value,
+        default_target: Ptr<BasicBlock>,
+        cases: &[((u32, u32), Ptr<BasicBlock>)],
+    ) -> Self {
+        let mut successors = vec![default_target];
+        successors.extend(cases.iter().map(|&(_, target)| target));
+        let text: Vec<String> = cases
+            .iter()
+            .map(|((low, high), _)| format!("{low}-{high}"))
+            .collect();
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![],
+            vec![object],
+            successors,
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_class_switch_intervals(ctx, StringAttr::new(text.join(",")));
+        op
+    }
+
+    pub fn intervals(&self, ctx: &Context) -> Vec<(u32, u32)> {
+        let text = self
+            .get_attr_jrt_class_switch_intervals(ctx)
+            .expect("jrt.class_switch must carry its intervals");
+        let number = |s: &str| s.parse::<u32>().expect("a class interval holds numbers");
+        text.as_str()
+            .split(',')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let (low, high) = part.split_once('-').expect("a class interval has two ends");
+                (number(low), number(high))
+            })
+            .collect()
+    }
+}
+
+#[op_interface_impl]
+impl BranchOpInterface for JrtClassSwitchOp {
+    fn verify_successor_operand_layout(&self, _ctx: &Context) -> PlironResult<()> {
+        Ok(())
+    }
+
+    fn successor_operand_range(&self, ctx: &Context, succ_idx: usize) -> Range<usize> {
+        let num_succs = self.get_operation().deref(ctx).get_num_successors();
+        assert!(succ_idx < num_succs, "successor index out of bounds");
+        1..1
+    }
+
+    fn add_successor_operand(&self, _ctx: &mut Context, _succ_idx: usize, _: Value) -> usize {
+        panic!("jrt.class_switch passes no block arguments")
+    }
+
+    fn remove_successor_operand(&self, _ctx: &mut Context, _: usize, _: usize) -> Value {
+        panic!("jrt.class_switch passes no block arguments")
+    }
+}
+
 /// Allocates a heap object initialized with the given `ClassMeta` symbol and byte size.
 #[pliron_op(
     name = "jrt.alloc_object",
@@ -1613,6 +2046,64 @@ impl JrtMainArgsOp {
             .expect("jrt.main_args must carry jrt_main_args_meta")
             .as_str()
             .to_owned()
+    }
+}
+
+/// Loads the `Class` object of a primitive type or `void`, which C `main` fetches once before
+/// any Java code runs.
+#[pliron_op(
+    name = "jrt.const_primitive_class",
+    format = "$jrt_primitive_class_descriptor",
+    interfaces = [NOpdsInterface<0>, OneResultInterface],
+    attributes = (jrt_primitive_class_descriptor: StringAttr),
+)]
+pub struct JrtConstPrimitiveClassOp;
+
+impl Verify for JrtConstPrimitiveClassOp {
+    fn verify(&self, ctx: &Context) -> PlironResult<()> {
+        let letter = self
+            .get_attr_jrt_primitive_class_descriptor(ctx)
+            .expect("jrt.const_primitive_class must carry jrt_primitive_class_descriptor");
+        let mut chars = letter.as_str().chars();
+        if !matches!(
+            (chars.next(), chars.next()),
+            (
+                Some('Z' | 'B' | 'C' | 'S' | 'I' | 'J' | 'F' | 'D' | 'V'),
+                None
+            )
+        ) {
+            return verify_err!(
+                self.loc(ctx),
+                "jrt.const_primitive_class names no primitive type"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl JrtConstPrimitiveClassOp {
+    pub fn new(ctx: &mut Context, descriptor: char) -> Self {
+        let ptr_ty = JrtPtrType::get(ctx).into();
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![ptr_ty],
+            vec![],
+            vec![],
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_primitive_class_descriptor(ctx, StringAttr::new(descriptor.to_string()));
+        op
+    }
+
+    pub fn descriptor(&self, ctx: &Context) -> char {
+        self.get_attr_jrt_primitive_class_descriptor(ctx)
+            .expect("jrt.const_primitive_class must carry jrt_primitive_class_descriptor")
+            .as_str()
+            .chars()
+            .next()
+            .expect("a verified descriptor is one letter")
     }
 }
 
@@ -1905,6 +2396,46 @@ impl JrtArrayLengthOp {
 
     pub fn set_nonnull(&self, ctx: &mut Context, nonnull: bool) {
         self.set_attr_jrt_array_length_check(
+            ctx,
+            StringAttr::new(if nonnull { "nonnull" } else { "checked" }.to_owned()),
+        );
+    }
+}
+
+/// `String.hashCode()` (`checked` or `nonnull`): loads the string's stored hash, and calls
+/// `jrt_string_hash_code` when it is 0 or the receiver is null. May throw.
+#[pliron_op(
+    name = "jrt.string_hash_code",
+    format = "$0 $jrt_string_hash_code_check",
+    interfaces = [NOpdsInterface<1>, OneResultInterface],
+    attributes = (jrt_string_hash_code_check: StringAttr),
+    verifier = "succ",
+)]
+pub struct JrtStringHashCodeOp;
+
+impl JrtStringHashCodeOp {
+    pub fn new(ctx: &mut Context, string: Value) -> Self {
+        let i32_ty = IntegerType::get(ctx, 32, Signedness::Signed);
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![i32_ty.into()],
+            vec![string],
+            vec![],
+            0,
+        );
+        let op = Self { op };
+        op.set_attr_jrt_string_hash_code_check(ctx, StringAttr::new("checked".to_owned()));
+        op
+    }
+
+    pub fn is_nonnull(&self, ctx: &Context) -> bool {
+        self.get_attr_jrt_string_hash_code_check(ctx)
+            .is_some_and(|s| s.as_str() == "nonnull")
+    }
+
+    pub fn set_nonnull(&self, ctx: &mut Context, nonnull: bool) {
+        self.set_attr_jrt_string_hash_code_check(
             ctx,
             StringAttr::new(if nonnull { "nonnull" } else { "checked" }.to_owned()),
         );
@@ -3081,5 +3612,39 @@ impl JrtReturnOp {
             0,
         );
         Self { op }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_arrays_of_primitives_are_decided_by_their_class_record() {
+        let meta = mangle_class_meta_symbol;
+        for descriptor in ["[Z", "[B", "[C", "[S", "[I", "[J", "[F", "[D"] {
+            assert!(is_primitive_array_meta(&meta(descriptor)), "{descriptor}");
+        }
+        for descriptor in ["[[I", "[Ljava/lang/Object;", "[LZ;", "Z", "I"] {
+            assert!(!is_primitive_array_meta(&meta(descriptor)), "{descriptor}");
+        }
+    }
+
+    #[test]
+    fn type_tests_and_primitive_classes_verify_what_they_name() {
+        let ctx = &mut Context::new();
+        let null = JrtConstNullOp::new(ctx);
+        let value = null.get_result(ctx);
+        for (name, valid) in [("[I", true), ("java/lang/Object", false)] {
+            let meta = mangle_class_meta_symbol(name);
+            let test = JrtInstanceOfArrayOp::new(ctx, value, meta.clone());
+            let cast = JrtCheckCastArrayOp::new(ctx, value, meta);
+            assert_eq!(test.verify(ctx).is_ok(), valid, "{name}");
+            assert_eq!(cast.verify(ctx).is_ok(), valid, "{name}");
+        }
+        for (descriptor, valid) in [('F', true), ('V', true), ('L', false), ('[', false)] {
+            let literal = JrtConstPrimitiveClassOp::new(ctx, descriptor);
+            assert_eq!(literal.verify(ctx).is_ok(), valid, "{descriptor}");
+        }
     }
 }

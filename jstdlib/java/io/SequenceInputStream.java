@@ -57,17 +57,18 @@ public class SequenceInputStream extends InputStream {
 
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
-        if (in == null) {
-            return -1;
-        }
-        Objects.checkFromIndexSize(off, len, b.length);
-        if (len == 0) {
-            return 0;
+        // After the last stream, every read is the end, whatever its arguments.
+        if (in != null) {
+            Objects.checkFromIndexSize(off, len, Objects.requireNonNull(b).length);
+            if (len == 0) {
+                return 0;
+            }
         }
         while (in != null) {
-            int n = in.read(b, off, len);
-            if (n > 0) {
-                return n;
+            int count = in.read(b, off, len);
+            // As on the JVM, a stream that reads nothing has ended.
+            if (count > 0) {
+                return count;
             }
             closeAndNext();
         }
@@ -85,6 +86,7 @@ public class SequenceInputStream extends InputStream {
         return total;
     }
 
+    /** Closes every remaining stream. The first failure is thrown, holding the later ones. */
     @Override
     public void close() throws IOException {
         IOException failure = null;

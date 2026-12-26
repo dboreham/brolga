@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Prints the nightly toolchain pinned in nightly-toolchain.toml, which the Miri and
-AddressSanitizer suites run on. The justfile and scripts/verify.py both read the pin here.
+AddressSanitizer suites run on. The justfile and scripts/guards/verify.py both read the pin here.
 """
 
 import dataclasses

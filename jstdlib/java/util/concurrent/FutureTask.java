@@ -2,17 +2,31 @@ package java.util.concurrent;
 
 import java.util.Objects;
 
-/** A {@code Callable} or {@code Runnable} run once, whose outcome threads can wait for. */
+/**
+ * A {@code Callable} or {@code Runnable} run once, whose outcome threads can wait for.
+ *
+ * <p>The state leaves {@code RUNNING} once, in {@link #set}, {@link #setException} or
+ * {@link #cancel}, with the result or the failure already in place. Then the callable is let go,
+ * the waiting threads are readied and {@link #done} is called. {@code run} leaves its thread's
+ * interrupt status alone, so what {@code cancel(true)} sets stays after it returns. What a
+ * program sees of these steps is the JVM's, by the probe
+ * tests/probes/rewrite/FutureTaskProbe.java, but for the callable: the JVM lets go of it only
+ * after {@code done}.
+ *
+ * <p>The class reads its own state and never asks {@code isDone}, {@code isCancelled} or
+ * {@code state}, which a subclass can override. By probe
+ * (tests/probes/rewrite/ThreeBodiesProbe.java) such an override changes neither when
+ * {@code get} returns nor what it gives.
+ */
 public class FutureTask<V> implements RunnableFuture<V> {
-    private static final int PENDING = 0;
-    private static final int NORMAL = 1;
-    private static final int EXCEPTIONAL = 2;
-    private static final int CANCELLED = 3;
-
-    private int status;
-    private Object outcome;
+    private State state = State.RUNNING;
+    /** Of a task in state {@code SUCCESS}. */
+    private V result;
+    /** Of a task in state {@code FAILED}. */
+    private Throwable failure;
     /** Null once the task is done. */
     private Callable<V> callable;
+    /** The thread inside {@link #execute}, which is what {@code cancel(true)} interrupts. */
     private Thread runner;
     /** Made by the first thread that waits. */
     private Completions waiters;
@@ -27,26 +41,30 @@ public class FutureTask<V> implements RunnableFuture<V> {
 
     @Override
     public boolean isCancelled() {
-        return status == CANCELLED;
+        return state == State.CANCELLED;
     }
 
     @Override
     public boolean isDone() {
-        return status != PENDING;
+        return state != State.RUNNING;
     }
 
+    /**
+     * The task is cancelled before its thread is interrupted, so the thread's class sees it so.
+     * What that class throws reaches the caller, after the waiting threads and {@code done} have
+     * had their turn.
+     */
     @Override
     public boolean cancel(boolean mayInterruptIfRunning) {
-        if (status != PENDING) {
+        if (state != State.RUNNING) {
             return false;
         }
-        status = CANCELLED;
+        state = State.CANCELLED;
         try {
             if (mayInterruptIfRunning && runner != null) {
                 runner.interrupt();
             }
         } finally {
-            // The thread's class may override interrupt and throw.
             finish();
         }
         return true;
@@ -54,112 +72,111 @@ public class FutureTask<V> implements RunnableFuture<V> {
 
     @Override
     public V get() throws InterruptedException, ExecutionException {
-        if (status == PENDING) {
+        if (state == State.RUNNING) {
             waiters().await(this, false, 0);
         }
-        return report();
+        return outcome();
     }
 
+    /** The unit is used before the state is looked at, so a null one throws on a done task too. */
     @Override
     public V get(long timeout, TimeUnit unit)
             throws InterruptedException, ExecutionException, TimeoutException {
-        Objects.requireNonNull(unit);
-        if (status == PENDING) {
-            if (!waiters().await(this, true, unit.toNanos(timeout))) {
+        long nanos = unit.toNanos(timeout);
+        if (state == State.RUNNING) {
+            waiters().await(this, true, nanos);
+            if (state == State.RUNNING) {
                 throw new TimeoutException();
             }
         }
-        return report();
+        return outcome();
+    }
+
+    /**
+     * What a task that is done gives, as {@link Future} documents for each state. By the same
+     * probe every call throws a new exception, a cancellation has no message and no cause, and a
+     * failure set as null is an {@code ExecutionException} without a cause.
+     */
+    private V outcome() throws ExecutionException {
+        return switch (state) {
+            case SUCCESS -> result;
+            case FAILED -> throw new ExecutionException(failure);
+            case CANCELLED -> throw new CancellationException();
+            case RUNNING -> throw new AssertionError("a task that is running has no outcome");
+        };
     }
 
     @Override
     public State state() {
-        switch (status) {
-            case NORMAL:
-                return State.SUCCESS;
-            case EXCEPTIONAL:
-                return State.FAILED;
-            case CANCELLED:
-                return State.CANCELLED;
-            default:
-                return State.RUNNING;
-        }
+        return state;
     }
 
     protected void done() {
     }
 
     protected void set(V v) {
-        if (status == PENDING) {
-            outcome = v;
-            status = NORMAL;
+        if (state == State.RUNNING) {
+            result = v;
+            state = State.SUCCESS;
             finish();
         }
     }
 
     protected void setException(Throwable t) {
-        if (status == PENDING) {
-            outcome = t;
-            status = EXCEPTIONAL;
+        if (state == State.RUNNING) {
+            failure = t;
+            state = State.FAILED;
             finish();
         }
     }
 
     @Override
     public void run() {
-        if (status != PENDING || runner != null) {
-            return;
-        }
-        runner = Thread.currentThread();
-        try {
-            V result;
-            try {
-                result = callable.call();
-            } catch (Throwable thrown) {
-                setException(thrown);
-                return;
-            }
-            set(result);
-        } finally {
-            runner = null;
-        }
+        execute(true);
     }
 
     /** Runs the task without setting a result, and returns whether it may run again. */
     protected boolean runAndReset() {
-        if (status != PENDING || runner != null) {
+        return execute(false);
+    }
+
+    /**
+     * Calls the callable, unless the task is done or a call of it is under way. What it throws
+     * goes to {@link #setException}; what it returns goes to {@link #set} if {@code keep}. True
+     * when it returned and the task is still not done. What {@code set} or {@code done} throws is
+     * not the task's failure and reaches the caller.
+     */
+    private boolean execute(boolean keep) {
+        if (state != State.RUNNING || runner != null) {
             return false;
         }
         runner = Thread.currentThread();
         try {
+            V value;
             try {
-                callable.call();
+                value = callable.call();
             } catch (Throwable thrown) {
                 setException(thrown);
+                return false;
             }
+            if (keep) {
+                set(value);
+            }
+            return state == State.RUNNING;
         } finally {
             runner = null;
         }
-        return status == PENDING;
     }
 
     @Override
     public String toString() {
-        String state;
-        switch (status) {
-            case NORMAL:
-                state = "Completed normally";
-                break;
-            case EXCEPTIONAL:
-                state = "Completed exceptionally: " + outcome;
-                break;
-            case CANCELLED:
-                state = "Cancelled";
-                break;
-            default:
-                state = "Not completed, task = " + callable;
-        }
-        return super.toString() + "[" + state + "]";
+        String status = switch (state) {
+            case RUNNING -> "Not completed, task = " + callable;
+            case SUCCESS -> "Completed normally";
+            case FAILED -> "Completed exceptionally: " + failure;
+            case CANCELLED -> "Cancelled";
+        };
+        return super.toString() + "[" + status + "]";
     }
 
     private Completions waiters() {
@@ -169,22 +186,12 @@ public class FutureTask<V> implements RunnableFuture<V> {
         return waiters;
     }
 
+    /** What follows the change of state. */
     private void finish() {
+        callable = null;
         if (waiters != null) {
             waiters.fireAll();
         }
-        callable = null;
         done();
-    }
-
-    @SuppressWarnings("unchecked")
-    private V report() throws ExecutionException {
-        if (status == NORMAL) {
-            return (V) outcome;
-        }
-        if (status == CANCELLED) {
-            throw new CancellationException();
-        }
-        throw new ExecutionException((Throwable) outcome);
     }
 }

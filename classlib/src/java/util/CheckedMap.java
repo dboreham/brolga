@@ -19,15 +19,20 @@
  */
 package java.util;
 
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+
 class CheckedMap<K, V> implements Map<K, V> {
     private Map<K, V> innerMap;
     private Class<K> keyType;
     private Class<V> valueType;
 
     public CheckedMap(Map<K, V> innerMap, Class<K> keyType, Class<V> valueType) {
-        this.innerMap = innerMap;
-        this.keyType = keyType;
-        this.valueType = valueType;
+        // brolgac: null is refused here, as on the JVM.
+        this.innerMap = Objects.requireNonNull(innerMap);
+        this.keyType = Objects.requireNonNull(keyType);
+        this.valueType = Objects.requireNonNull(valueType);
     }
 
     @Override
@@ -72,14 +77,14 @@ class CheckedMap<K, V> implements Map<K, V> {
 
     @Override
     public void putAll(Map<? extends K, ? extends V> m) {
-        // Every entry is checked before the first is added, in the order m gives them.
-        List<Entry<K, V>> checked = new ArrayList<>(m.size());
-        for (Entry<? extends K, ? extends V> entry : m.entrySet()) {
-            checked.add(new AbstractMap.SimpleImmutableEntry<>(checkKey(entry.getKey()), checkValue(entry.getValue())));
-        }
-        for (Entry<K, V> entry : checked) {
-            innerMap.put(entry.getKey(), entry.getValue());
-        }
+        // brolgac: the first walk refuses a bad entry before anything is added. The second goes
+        // through this map's put, which checks what the argument gives this time, so nothing has
+        // to be held between the two.
+        m.forEach((key, value) -> {
+            checkKey(key);
+            checkValue(value);
+        });
+        m.forEach(this::put);
     }
 
     @Override
@@ -87,14 +92,81 @@ class CheckedMap<K, V> implements Map<K, V> {
         innerMap.clear();
     }
 
+    // brolgac: the methods from here to forEach hand the call to the inner map's method of the same
+    // name, after the same checks as the JVM, where TeaVM took Map's defaults. replaceAll and the
+    // compute methods check the key and the function's result once the function has returned.
+    // getOrDefault keeps the default, as the JVM's wrapper does.
+    @Override
+    public V putIfAbsent(K key, V value) {
+        return innerMap.putIfAbsent(checkKey(key), checkValue(value));
+    }
+
+    @Override
+    public V replace(K key, V value) {
+        return innerMap.replace(checkKey(key), checkValue(value));
+    }
+
+    @Override
+    public boolean replace(K key, V oldValue, V newValue) {
+        return innerMap.replace(checkKey(key), oldValue, checkValue(newValue));
+    }
+
+    @Override
+    public void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
+        Objects.requireNonNull(function);
+        innerMap.replaceAll(checked(function));
+    }
+
+    @Override
+    public V merge(K key, V value, BiFunction<? super V, ? super V, ? extends V> function) {
+        Objects.requireNonNull(function);
+        return innerMap.merge(checkKey(key), checkValue(value), (a, b) -> checkValue(function.apply(a, b)));
+    }
+
+    @Override
+    public V compute(K key, BiFunction<? super K, ? super V, ? extends V> function) {
+        Objects.requireNonNull(function);
+        return innerMap.compute(key, checked(function));
+    }
+
+    @Override
+    public V computeIfAbsent(K key, Function<? super K, ? extends V> function) {
+        Objects.requireNonNull(function);
+        return innerMap.computeIfAbsent(key, k -> {
+            V value = function.apply(k);
+            checkKey(k);
+            return checkValue(value);
+        });
+    }
+
+    @Override
+    public V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> function) {
+        Objects.requireNonNull(function);
+        return innerMap.computeIfPresent(key, checked(function));
+    }
+
+    private BiFunction<K, V, V> checked(BiFunction<? super K, ? super V, ? extends V> function) {
+        return (k, v) -> {
+            V value = function.apply(k, v);
+            checkKey(k);
+            return checkValue(value);
+        };
+    }
+
+    @Override
+    public void forEach(BiConsumer<? super K, ? super V> action) {
+        innerMap.forEach(action);
+    }
+
+    // brolgac: the key set and the values are the inner map's own, as on the JVM.
     @Override
     public Set<K> keySet() {
-        return new CheckedSet<>(innerMap.keySet(), keyType);
+        return innerMap.keySet();
     }
 
     @Override
     public Collection<V> values() {
-        return new CheckedCollection<>(innerMap.values(), valueType);
+        return innerMap.values();
     }
 
     @Override
@@ -111,14 +183,29 @@ class CheckedMap<K, V> implements Map<K, V> {
             return inner.size();
         }
 
+        // brolgac: additions are refused whatever is given, an empty collection included. The
+        // parameter type of add makes an argument that is no entry a ClassCastException.
+        @Override
+        public boolean add(Map.Entry<K, V> entry) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean addAll(Collection<? extends Map.Entry<K, V>> c) {
+            throw new UnsupportedOperationException();
+        }
+
+        // brolgac: contains and remove give the inner set a read-only copy of the argument, so no
+        // code of the caller's is handed an entry of the map that it could write to unchecked.
+        // Neither asks the map itself: some maps throw for a null that their entry set answers.
         @Override
         public boolean contains(Object o) {
-            return inner.contains(o);
+            return o instanceof Map.Entry<?, ?> entry && inner.contains(new AbstractMap.SimpleImmutableEntry<>(entry));
         }
 
         @Override
         public boolean remove(Object o) {
-            return inner.remove(o);
+            return o instanceof Map.Entry<?, ?> entry && inner.remove(new AbstractMap.SimpleImmutableEntry<>(entry));
         }
 
         @Override
@@ -202,18 +289,20 @@ class CheckedMap<K, V> implements Map<K, V> {
     }
 
     private K checkKey(Object key) {
-        if (key != null && !keyType.isInstance(key)) {
+        try {
+            return keyType.cast(key);
+        } catch (ClassCastException e) {
             throw new ClassCastException("Attempt to insert " + key.getClass()
                     + " key into map with key type " + keyType);
         }
-        return keyType.cast(key);
     }
 
     private V checkValue(Object value) {
-        if (value != null && !valueType.isInstance(value)) {
+        try {
+            return valueType.cast(value);
+        } catch (ClassCastException e) {
             throw new ClassCastException("Attempt to insert " + value.getClass()
                     + " value into map with value type " + valueType);
         }
-        return valueType.cast(value);
     }
 }

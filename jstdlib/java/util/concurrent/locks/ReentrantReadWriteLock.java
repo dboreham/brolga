@@ -415,9 +415,10 @@ public class ReentrantReadWriteLock implements ReadWriteLock, Serializable {
 
         @Override
         public String toString() {
-            Thread writer = lock.writer;
-            return super.toString()
-                    + (writer == null ? "[Unlocked]" : "[Locked by thread " + writer.getName() + "]");
+            // super.toString calls hashCode, so it runs before the writer is read.
+            String identity = super.toString();
+            Thread holder = lock.writer;
+            return identity + (holder == null ? "[Unlocked]" : "[Locked by thread " + holder.getName() + "]");
         }
     }
 }

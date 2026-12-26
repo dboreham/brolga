@@ -63,6 +63,7 @@ public interface IntStream extends BaseStream<Integer, IntStream> {
     IntStream flatMap(IntFunction<? extends IntStream> mapper);
 
     default IntStream mapMulti(IntMapMultiConsumer mapper) {
+        Objects.requireNonNull(mapper);
         return flatMap(e -> {
             Builder builder = builder();
             mapper.accept(e, builder);

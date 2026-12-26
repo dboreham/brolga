@@ -89,6 +89,7 @@ import java.time.chrono.IsoChronology;
 import java.time.format.SimpleDateTimeTextProvider.LocaleStore;
 import java.time.temporal.ChronoField;
 import java.time.temporal.IsoFields;
+import java.time.temporal.JulianFields;
 import java.time.temporal.TemporalAccessor;
 import java.time.temporal.TemporalField;
 import java.time.temporal.TemporalQueries;
@@ -1334,6 +1335,7 @@ public final class DateTimeFormatterBuilder {
      *   D       day-of-year                 number            189
      *   M       month-of-year               number/text       7; 07; Jul; July; J
      *   d       day-of-month                number            10
+     *   g       modified-julian-day         number            2451334
      *
      *   Q       quarter-of-year             number/text       3; 03; Q3
      *   Y       week-based-year             year              1996; 96
@@ -1341,7 +1343,7 @@ public final class DateTimeFormatterBuilder {
      *   W       week-of-month               number            27
      *   e       localized day-of-week       number            2; Tue; Tuesday; T
      *   E       day-of-week                 number/text       2; Tue; Tuesday; T
-     *   F       week-of-month               number            3
+     *   F       aligned-week-of-month       number            3
      *
      *   a       am-pm-of-day                text              PM
      *   h       clock-hour-of-am-pm (1-12)  number            12
@@ -1801,6 +1803,9 @@ public final class DateTimeFormatterBuilder {
                     throw new IllegalArgumentException("Too many pattern letters: " + cur);
                 }
                 break;
+            case 'g':
+                appendValue(field, count, 19, SignStyle.NORMAL);
+                break;
             case 'N':
             case 'n':
             case 'A':
@@ -1828,7 +1833,8 @@ public final class DateTimeFormatterBuilder {
         FIELD_MAP.put('L', ChronoField.MONTH_OF_YEAR);
         FIELD_MAP.put('D', ChronoField.DAY_OF_YEAR);
         FIELD_MAP.put('d', ChronoField.DAY_OF_MONTH);
-        FIELD_MAP.put('F', ChronoField.ALIGNED_DAY_OF_WEEK_IN_MONTH);
+        FIELD_MAP.put('F', ChronoField.ALIGNED_WEEK_OF_MONTH);
+        FIELD_MAP.put('g', JulianFields.MODIFIED_JULIAN_DAY);
         FIELD_MAP.put('E', ChronoField.DAY_OF_WEEK);
         FIELD_MAP.put('c', ChronoField.DAY_OF_WEEK);
         FIELD_MAP.put('e', ChronoField.DAY_OF_WEEK);

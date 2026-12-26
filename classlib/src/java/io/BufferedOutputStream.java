@@ -48,7 +48,8 @@ public class BufferedOutputStream extends FilterOutputStream {
 
     @Override
     public synchronized void write(byte[] buffer, int offset, int length) throws IOException {
-        java.util.Objects.checkFromIndexSize(offset, length, buffer.length);
+        // By probe (fixture IoStreams), a range is checked only by what takes the bytes: the
+        // stream below for a write at least as large as this buffer, else the copy.
         byte[] internalBuffer = buf;
         if (length >= internalBuffer.length) {
             flushInternal();

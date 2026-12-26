@@ -234,24 +234,42 @@ def comment(indent, *lines):
     return [f"{indent}// {line}".rstrip() for line in lines]
 
 
+def assignment(name, values, indent):
+    """`name = new String[] {...};` on one line, or with the elements together on the next line, or
+    else filled from the first line, the first of these that stays within 110 columns."""
+    start = f"{name} = new String[] "
+    line = f"{indent}{start}{array(values)};"
+    if len(line) <= 110:
+        return [line]
+    rest = f"{indent}    {array(values)[1:]};"
+    if len(rest) <= 110:
+        return [f"{indent}{start}{{", rest]
+    return wrapped(start, values, indent)
+
+
 def symbols_region():
-    """The arrays of DateFormatSymbols, in the shapes its documentation gives: a 13th month and an
-    empty day before Sunday."""
+    """The names in the constructor of DateFormatSymbols, in the shapes its documentation gives: a
+    13th month and an empty day before Sunday. The constructor itself says whether the locale is
+    the root one, which has only the short month and day names."""
+    ampms = day_periods("en", "abbreviated")
+    assert day_periods("root", "abbreviated") == ["AM", "PM"], "CLDR's root day periods changed"
     short_months = [*months("en", "abbreviated"), ""]
     short_weekdays = ["", *names("en", "day", "abbreviated", DAYS_FROM_SUNDAY)]
     indent = "        "
-    out = comment(indent, "brolgac: the root and English names, in place of TeaVM's CLDR tables. Other locales have",
-                  "no data. The root locale has only the short names.")
-    out.append(indent + "boolean root = isRoot(locale);")
-    out += wrapped("shortMonths = new String[] ", short_months, indent)
-    out += wrapped("shortWeekdays = new String[] ", short_weekdays, indent)
-    out += wrapped("months = root ? shortMonths.clone() : new String[] ", [*months("en", "wide"), ""], indent)
-    out += wrapped("weekdays = root ? shortWeekdays.clone() : new String[] ",
-                   ["", *names("en", "day", "wide", DAYS_FROM_SUNDAY)], indent)
-    out.append(f"{indent}eras = root ? new String[] {array(eras('root', 'eraAbbr'))} "
-               f": new String[] {array(eras('en', 'eraAbbr'))};")
-    out.append(f"{indent}ampms = new String[] {array(day_periods('en', 'abbreviated'))};")
-    return out
+    inner = indent + "    "
+    return [*assignment("ampms", ampms, indent),
+            *assignment("shortMonths", short_months, indent),
+            *assignment("shortWeekdays", short_weekdays, indent),
+            f"{indent}if (root) {{",
+            f"{inner}// The root locale has no longer names than the short ones.",
+            *assignment("eras", eras("root", "eraAbbr"), inner),
+            f"{inner}months = shortMonths;",
+            f"{inner}weekdays = shortWeekdays;",
+            f"{indent}}} else {{",
+            *assignment("eras", eras("en", "eraAbbr"), inner),
+            *assignment("months", [*months("en", "wide"), ""], inner),
+            *assignment("weekdays", ["", *names("en", "day", "wide", DAYS_FROM_SUNDAY)], inner),
+            f"{indent}}}"]
 
 
 def style_patterns_region():

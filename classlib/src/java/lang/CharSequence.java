@@ -48,6 +48,8 @@ public interface CharSequence {
     default void getChars(int srcBegin, int srcEnd, char[] dst, int dstBegin) {
         Objects.checkFromToIndex(srcBegin, srcEnd, length());
         int count = srcEnd - srcBegin;
+        // The destination's message is checkIndex's on the last start that fits: probe LibraryRewrite
+        // prints "Index 4 out of bounds for length 4" for 3 chars at 4 of a char[6].
         Objects.checkIndex(dstBegin, dst.length - count + 1);
         for (int i = 0; i < count; ++i) {
             dst[dstBegin + i] = charAt(srcBegin + i);

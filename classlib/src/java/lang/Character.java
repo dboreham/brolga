@@ -188,10 +188,9 @@ public final class Character extends Object implements java.io.Serializable, Com
         return codePoint >= MIN_SUPPLEMENTARY_CODE_POINT ? 2 : 1;
     }
 
-    // brolgac: plain arithmetic, so arguments that are not surrogates give the JDK's results.
     public static int toCodePoint(char high, char low) {
-        return (high << 10) + low
-                + (MIN_SUPPLEMENTARY_CODE_POINT - (MIN_HIGH_SURROGATE << 10) - MIN_LOW_SURROGATE);
+        // Each half carries 10 bits above its base. Nothing is checked.
+        return MIN_SUPPLEMENTARY_CODE_POINT + ((high - MIN_HIGH_SURROGATE) << 10) + (low - MIN_LOW_SURROGATE);
     }
 
     public static int codePointAt(CharSequence seq, int index) {
@@ -249,7 +248,7 @@ public final class Character extends Object implements java.io.Serializable, Com
     }
 
     public static char highSurrogate(int codePoint) {
-        return (char) ((codePoint >>> 10) + (MIN_HIGH_SURROGATE - (MIN_SUPPLEMENTARY_CODE_POINT >>> 10)));
+        return (char) (MIN_HIGH_SURROGATE + ((codePoint - MIN_SUPPLEMENTARY_CODE_POINT) >> 10));
     }
 
     public static char lowSurrogate(int codePoint) {
@@ -282,11 +281,30 @@ public final class Character extends Object implements java.io.Serializable, Com
     }
 
     public static int digit(int codePoint, int radix) {
-        if (radix < MIN_RADIX || radix > MAX_RADIX) {
+        // Negative when the radix is out of range; one branch keeps this small.
+        if ((radix - MIN_RADIX | MAX_RADIX - radix) < 0) {
             return -1;
         }
-        int d = isDigit(codePoint) || isLatinLetter(codePoint) ? getNumericValue(codePoint) : -1;
+        int d = codePoint - '0';
+        if ((d | 9 - d) < 0) {
+            d = valueOfNonDecimal(codePoint);
+        }
         return d < radix ? d : -1;
+    }
+
+    /** The value as a digit of a character other than 0-9, or -1. */
+    private static int valueOfNonDecimal(int codePoint) {
+        if (codePoint >>> 7 == 0) {
+            return isAsciiLetter(codePoint) ? (codePoint | 0x20) - 'a' + 10 : -1;
+        }
+        return getType(codePoint) == DECIMAL_DIGIT_NUMBER || isLatinLetter(codePoint)
+                ? getNumericValue(codePoint) : -1;
+    }
+
+    /** Whether an ASCII character, and only an ASCII one, is A-Z or a-z. */
+    private static boolean isAsciiLetter(int c) {
+        int lower = c | 0x20;
+        return lower >= 'a' && lower <= 'z';
     }
 
     /** A-Z and a-z in ASCII and fullwidth forms, which count 10 through 35 as digits. */
@@ -314,6 +332,9 @@ public final class Character extends Object implements java.io.Serializable, Com
     }
 
     public static boolean isDigit(int codePoint) {
+        if (codePoint >>> 7 == 0) {
+            return codePoint >= '0' && codePoint <= '9';
+        }
         return getType(codePoint) == DECIMAL_DIGIT_NUMBER;
     }
 
@@ -460,14 +481,28 @@ public final class Character extends Object implements java.io.Serializable, Com
     }
 
     /** Category Ll, or the Other_Lowercase property. */
-    public static native boolean isLowerCase(int codePoint);
+    public static boolean isLowerCase(int codePoint) {
+        if (codePoint >>> 7 == 0) {
+            return codePoint >= 'a' && codePoint <= 'z';
+        }
+        return isUnicodeLowerCase(codePoint);
+    }
+
+    private static native boolean isUnicodeLowerCase(int codePoint);
 
     public static boolean isUpperCase(char ch) {
         return isUpperCase((int) ch);
     }
 
     /** Category Lu, or the Other_Uppercase property. */
-    public static native boolean isUpperCase(int codePoint);
+    public static boolean isUpperCase(int codePoint) {
+        if (codePoint >>> 7 == 0) {
+            return codePoint >= 'A' && codePoint <= 'Z';
+        }
+        return isUnicodeUpperCase(codePoint);
+    }
+
+    private static native boolean isUnicodeUpperCase(int codePoint);
 
     public static boolean isTitleCase(char ch) {
         return isTitleCase((int) ch);
@@ -490,6 +525,9 @@ public final class Character extends Object implements java.io.Serializable, Com
     }
 
     public static boolean isLetter(int codePoint) {
+        if (codePoint >>> 7 == 0) {
+            return isAsciiLetter(codePoint);
+        }
         switch (getType(codePoint)) {
             case UPPERCASE_LETTER:
             case LOWERCASE_LETTER:
@@ -507,6 +545,9 @@ public final class Character extends Object implements java.io.Serializable, Com
     }
 
     public static boolean isLetterOrDigit(int codePoint) {
+        if (codePoint >>> 7 == 0) {
+            return codePoint >= '0' && codePoint <= '9' || isAsciiLetter(codePoint);
+        }
         switch (getType(codePoint)) {
             case UPPERCASE_LETTER:
             case LOWERCASE_LETTER:
@@ -670,17 +711,12 @@ public final class Character extends Object implements java.io.Serializable, Com
     }
 
     public static boolean isWhitespace(int codePoint) {
+        // In ASCII the space is the only space character; the controls are those listed below.
+        if (codePoint >>> 7 == 0) {
+            return codePoint == ' ' || codePoint >= '\t' && codePoint <= '\r'
+                    || codePoint >= 0x1C && codePoint <= 0x1F;
+        }
         switch (codePoint) {
-            case '\t':
-            case '\n':
-            case 0xB:
-            case '\f':
-            case '\r':
-            case 0x1C:
-            case 0x1D:
-            case 0x1E:
-            case 0x1F:
-                return true;
             case 0xA0:
             case 0x2007:
             case 0x202F:

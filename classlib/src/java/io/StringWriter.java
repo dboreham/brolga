@@ -96,7 +96,8 @@ public class StringWriter extends Writer {
 
     @Override
     public void write(String str, int offset, int count) {
-        java.util.Objects.checkFromToIndex(offset, offset + count, str.length());
+        // By probe, a null str is written as the text "null", and a range outside it is refused
+        // as outside any text is (fixture IoText).
         buf.append(str, offset, offset + count);
     }
 

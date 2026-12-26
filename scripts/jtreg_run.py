@@ -38,6 +38,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "guards"))
 import corpus_lib  # noqa: E402
 from corpus_run import IMAGE, SANDBOX_MEMORY, SANDBOX_PIDS, SANDBOX_TMPFS, EXIT_UNSUPPORTED  # noqa: E402
 

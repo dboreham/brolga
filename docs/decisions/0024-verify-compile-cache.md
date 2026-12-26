@@ -26,7 +26,7 @@ Measured on the reference build machine, suites only, the same build with and wi
 
 ## Consequences
 
-- A stale entry cannot make a later run pass. `scripts/verify.py` creates the folder empty and removes it at the end, and a test run outside verify uses no cache unless `BROLGAC_TEST_COMPILE_CACHE` names one.
+- A stale entry cannot make a later run pass. `scripts/guards/verify.py` creates the folder empty and removes it at the end, and a test run outside verify uses no cache unless `BROLGAC_TEST_COMPILE_CACHE` names one.
 - The key is the test binary's own bytes (which contain the compiler), the entry class, every class's bytes in order, and `OptConfig` and `ProgramSettings` through their derived `Hash`, so a new option joins the key without a change to the cache. A test shows each of these missing the cache when changed.
 - ASan coverage is unchanged. The compiler was never built with the sanitizer; only the runtime is, and each run still links its own.
 - Each program is now compiled once per verify, not three times. Nothing compared the three compiles before, so nothing is lost there.

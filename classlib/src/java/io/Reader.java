@@ -37,48 +37,56 @@ public abstract class Reader implements Readable, Closeable {
         this.lock = Objects.requireNonNull(lock);
     }
 
+    /** A reader at its end. It checks its arguments as a reader does and throws once closed. */
     public static Reader nullReader() {
+        // An override stands where the inherited method would answer without looking at closed.
         return new Reader() {
             private boolean closed;
 
-            @Override
-            public int read() throws IOException {
+            private void checkOpen() throws IOException {
                 if (closed) {
                     throw new IOException("Stream closed");
                 }
-                return -1;
+            }
+
+            /** What a read with room for {@code room} chars gets from a reader at its end. */
+            private int endOfData(int room) throws IOException {
+                checkOpen();
+                return room == 0 ? 0 : -1;
             }
 
             @Override
-            public int read(char[] destination, int offset, int count) throws IOException {
-                Objects.checkFromIndexSize(offset, count, destination.length);
-                int end = read();
-                return count == 0 ? 0 : end;
+            public int read() throws IOException {
+                return endOfData(1);
             }
 
             @Override
-            public int read(CharBuffer destination) throws IOException {
-                Objects.requireNonNull(destination);
-                int end = read();
-                return destination.hasRemaining() ? end : 0;
+            public int read(char[] cbuf, int off, int len) throws IOException {
+                Objects.checkFromIndexSize(off, len, cbuf.length);
+                return endOfData(len);
+            }
+
+            @Override
+            public int read(CharBuffer target) throws IOException {
+                return endOfData(target.remaining());
             }
 
             @Override
             public boolean ready() throws IOException {
-                read();
+                checkOpen();
                 return false;
             }
 
             @Override
-            public long skip(long count) throws IOException {
-                read();
+            public long skip(long n) throws IOException {
+                checkOpen();
                 return 0;
             }
 
             @Override
-            public long transferTo(Writer destination) throws IOException {
-                Objects.requireNonNull(destination);
-                read();
+            public long transferTo(Writer out) throws IOException {
+                Objects.requireNonNull(out);
+                checkOpen();
                 return 0;
             }
 
@@ -89,96 +97,121 @@ public abstract class Reader implements Readable, Closeable {
         };
     }
 
+    /**
+     * A reader of the chars of {@code cs}, which it asks for them as they are read. It takes no
+     * lock. As on the JVM, a negative {@code skip} moves back, at most to the start.
+     */
     public static Reader of(CharSequence cs) {
-        Objects.requireNonNull(cs);
-        return new Reader() {
-            private int position;
-            private int checkpoint;
-            private boolean closed;
+        return new SequenceCursor(Objects.requireNonNull(cs));
+    }
 
-            private void checkState() throws IOException {
-                if (closed) {
-                    throw new IOException("Stream closed");
-                }
-            }
+    /**
+     * A position in a sequence. A callback of the sequence may use or close the reader: the
+     * method in progress keeps the sequence it took, and moves the position on by what it read,
+     * never past the length it saw.
+     */
+    private static final class SequenceCursor extends Reader {
+        /** Null once the reader is closed. */
+        private CharSequence text;
+        private int position;
+        private int marked;
 
-            @Override
-            public int read() throws IOException {
-                checkState();
-                if (position >= cs.length()) {
-                    return -1;
-                }
-                return cs.charAt(position++);
-            }
+        SequenceCursor(CharSequence text) {
+            this.text = text;
+        }
 
-            @Override
-            public int read(char[] destination, int offset, int count) throws IOException {
-                checkState();
-                Objects.checkFromIndexSize(offset, count, destination.length);
-                if (count == 0) {
-                    return 0;
-                }
-                int length = cs.length();
-                int available = length - position;
-                if (available <= 0) {
-                    return -1;
-                }
-                int copied = Math.min(count, available);
-                int start = position;
-                for (int i = 0; i < copied; i++) {
-                    destination[offset + i] = cs.charAt(start + i);
-                }
-                position = (int) Math.min((long) length, (long) position + copied);
-                return copied;
+        private CharSequence open() throws IOException {
+            CharSequence open = text;
+            if (open == null) {
+                throw new IOException("Stream closed");
             }
+            return open;
+        }
 
-            @Override
-            public long skip(long count) throws IOException {
-                checkState();
-                if (position >= cs.length()) {
-                    return 0;
-                }
-                long actual;
-                if (count < 0) {
-                    actual = Math.max(count, -(long) position);
-                } else {
-                    actual = Math.min(count, cs.length() - position);
-                }
-                position += (int) actual;
-                return actual;
+        @Override
+        public int read() throws IOException {
+            CharSequence source = open();
+            int length = source.length();
+            int at = position;
+            if (at >= length) {
+                return -1;
             }
+            // The char counts as read even when charAt throws.
+            position = at + 1;
+            return source.charAt(at);
+        }
 
-            @Override
-            public boolean ready() throws IOException {
-                checkState();
-                return true;
+        @Override
+        public int read(char[] cbuf, int off, int len) throws IOException {
+            CharSequence source = open();
+            Objects.checkFromIndexSize(off, len, cbuf.length);
+            if (len == 0) {
+                return 0;
             }
+            int length = source.length();
+            int from = position;
+            if (from >= length) {
+                return -1;
+            }
+            int count = Math.min(len, length - from);
+            source.getChars(from, from + count, cbuf, off);
+            position += Math.min(count, length - position);
+            return count;
+        }
 
-            @Override
-            public boolean markSupported() {
-                return true;
-            }
+        @Override
+        public String readAllAsString() throws IOException {
+            CharSequence source = open();
+            int length = source.length();
+            int from = position;
+            String rest = source.subSequence(from, length).toString();
+            position += Math.min(length - from, length - position);
+            return rest;
+        }
 
-            @Override
-            public void mark(int readAheadLimit) throws IOException {
-                if (readAheadLimit < 0) {
-                    throw new IllegalArgumentException("Read-ahead limit < 0");
-                }
-                checkState();
-                checkpoint = position;
+        @Override
+        public long skip(long n) throws IOException {
+            CharSequence source = open();
+            if (position >= source.length()) {
+                return 0;
             }
+            // The position is read after length(), which may have moved it.
+            long ahead = Math.min(n, source.length() - position);
+            long step = Math.max(ahead, -position);
+            position += (int) step;
+            return step;
+        }
 
-            @Override
-            public void reset() throws IOException {
-                checkState();
-                position = checkpoint;
-            }
+        @Override
+        public boolean ready() throws IOException {
+            open();
+            return true;
+        }
 
-            @Override
-            public void close() {
-                closed = true;
+        @Override
+        public boolean markSupported() {
+            return true;
+        }
+
+        @Override
+        public void mark(int readAheadLimit) throws IOException {
+            if (readAheadLimit < 0) {
+                throw new IllegalArgumentException("Read-ahead limit < 0");
             }
-        };
+            open();
+            marked = position;
+        }
+
+        @Override
+        public void reset() throws IOException {
+            open();
+            position = marked;
+        }
+
+        @Override
+        public void close() {
+            text = null;
+        }
     }
 
     public int read() throws IOException {

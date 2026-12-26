@@ -30,7 +30,7 @@ public interface Enumeration<E> {
     E nextElement();
 
     default Iterator<E> asIterator() {
-        return new Iterator<>() {
+        return new Iterator<E>() {
             @Override
             public boolean hasNext() {
                 return hasMoreElements();

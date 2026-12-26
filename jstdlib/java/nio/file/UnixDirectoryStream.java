@@ -2,6 +2,7 @@ package java.nio.file;
 
 import java.io.IOException;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.nio.file.attribute.BasicFileAttributeView;
@@ -53,17 +54,9 @@ class UnixDirectoryStream implements SecureDirectoryStream<Path> {
     }
 
     private static boolean follow(LinkOption[] options) {
-        boolean follow = true;
-        for (LinkOption option : options) {
-            if (option == LinkOption.NOFOLLOW_LINKS) {
-                follow = false;
-            } else if (option == null) {
-                throw new NullPointerException();
-            } else {
-                throw new AssertionError(option);
-            }
-        }
-        return follow;
+        // List.of refuses a null array and a null element wherever it stands, as the JVM does
+        // (FlaggedFacts "NOFOLLOW, null").
+        return !List.of(options).contains(LinkOption.NOFOLLOW_LINKS);
     }
 
     @Override
@@ -136,31 +129,36 @@ class UnixDirectoryStream implements SecureDirectoryStream<Path> {
         return view(path, type, follow(options));
     }
 
-    @SuppressWarnings("unchecked")
-    private <V extends FileAttributeView> V view(Path path, Class<V> type, boolean follow) {
-        Objects.requireNonNull(type);
-        FileAttributeView view;
-        if (type == BasicFileAttributeView.class) {
-            view = new SecureBasicView(path, follow, "basic");
-        } else if (type == PosixFileAttributeView.class) {
-            view = new SecurePosixView(path, follow, "posix");
-        } else if (type == FileOwnerAttributeView.class) {
-            view = new SecurePosixView(path, follow, "owner");
-        } else {
-            return null;
+    /** The views of a file below an open folder. The owner view and the posix view are one kind. */
+    private enum ViewKind {
+        BASIC, POSIX;
+
+        /** The kind that a request for {@code type} gets, or null when it gets none. */
+        static ViewKind askedFor(Class<?> type) {
+            if (type == PosixFileAttributeView.class || type == FileOwnerAttributeView.class) {
+                return POSIX;
+            }
+            return Objects.requireNonNull(type) == BasicFileAttributeView.class ? BASIC : null;
         }
-        return (V) view;
+    }
+
+    /** A view of {@code kind} on {@code path} below this folder, or on the folder for a null path. */
+    private BasicFileAttributeView bind(ViewKind kind, Path path, boolean follow) {
+        return kind == ViewKind.BASIC ? new SecureBasicView(path, follow) : new SecurePosixView(path, follow);
+    }
+
+    private <V extends FileAttributeView> V view(Path path, Class<V> type, boolean follow) {
+        ViewKind kind = ViewKind.askedFor(type);
+        return kind == null ? null : type.cast(bind(kind, path, follow));
     }
 
     private class SecureBasicView implements BasicFileAttributeView {
         final Path path;
         final boolean follow;
-        private final String kind;
 
-        SecureBasicView(Path path, boolean follow, String kind) {
+        SecureBasicView(Path path, boolean follow) {
             this.path = path;
             this.follow = follow;
-            this.kind = kind;
         }
 
         byte[] pathBytes() {
@@ -169,7 +167,7 @@ class UnixDirectoryStream implements SecureDirectoryStream<Path> {
 
         @Override
         public String name() {
-            return kind;
+            return "basic";
         }
 
         StatAttributes stat() throws IOException {
@@ -195,8 +193,13 @@ class UnixDirectoryStream implements SecureDirectoryStream<Path> {
     }
 
     private final class SecurePosixView extends SecureBasicView implements PosixFileAttributeView {
-        SecurePosixView(Path path, boolean follow, String kind) {
-            super(path, follow, kind);
+        SecurePosixView(Path path, boolean follow) {
+            super(path, follow);
+        }
+
+        @Override
+        public String name() {
+            return "posix";
         }
 
         @Override
@@ -246,62 +249,56 @@ class UnixDirectoryStream implements SecureDirectoryStream<Path> {
             throw new IllegalStateException("Iterator already obtained");
         }
         iterated = true;
-        return new Iterator<>() {
-            private Path pending;
-            private boolean ended;
+        return new Entries();
+    }
 
-            @Override
-            public boolean hasNext() {
-                if (pending != null) {
-                    return true;
-                }
-                if (closed || ended) {
-                    return false;
-                }
-                while (true) {
-                    if (closed) {
-                        return false;
-                    }
-                    int[] errno = new int[1];
-                    String name = NativeFiles.directoryName(handle, errno);
-                    if (name == null) {
-                        if (errno[0] != 0) {
-                            IOException cause = errno[0] == NativeFiles.EILSEQ
-                                    ? new IOException(dir + ": an entry name cannot be represented as a path in the "
-                                            + "file system's charset")
-                                    : NativeFiles.nioException(errno[0], dir.toString(), null);
-                            throw new DirectoryIteratorException(cause);
-                        }
-                        ended = true;
-                        return false;
-                    }
-                    Path path = dir.resolve(name);
-                    try {
-                        if (filter.accept(path)) {
-                            pending = path;
-                            return true;
-                        }
-                    } catch (IOException e) {
-                        throw new DirectoryIteratorException(e);
-                    }
+    /** The entries the filter accepts, read one ahead. A closed stream reads no more. */
+    private final class Entries implements Iterator<Path> {
+        private Path ahead;
+        private boolean exhausted;
+
+        @Override
+        public boolean hasNext() {
+            while (ahead == null && !exhausted && !closed) {
+                int[] errno = new int[1];
+                String name = NativeFiles.directoryName(handle, errno);
+                if (name != null) {
+                    offer(dir.resolve(name));
+                } else if (errno[0] == 0) {
+                    exhausted = true;
+                } else {
+                    throw new DirectoryIteratorException(errno[0] == NativeFiles.EILSEQ
+                            ? Files.undecodableName(dir)
+                            : NativeFiles.nioException(errno[0], dir.toString(), null));
                 }
             }
+            return ahead != null;
+        }
 
-            @Override
-            public Path next() {
-                if (!hasNext()) {
-                    throw new NoSuchElementException();
+        private void offer(Path entry) {
+            try {
+                if (filter.accept(entry)) {
+                    ahead = entry;
                 }
-                Path path = pending;
-                pending = null;
-                return path;
+            } catch (IOException e) {
+                throw new DirectoryIteratorException(e);
             }
+        }
 
-            @Override
-            public void remove() {
-                throw new UnsupportedOperationException();
+        @Override
+        public Path next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
             }
-        };
+            Path entry = ahead;
+            ahead = null;
+            return entry;
+        }
+
+        @Override
+        public void remove() {
+            throw new UnsupportedOperationException();
+        }
     }
 
     @Override

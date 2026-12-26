@@ -41,6 +41,7 @@
 package java.util.regex;
 
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Holds the results of a successful match of a {@link TPattern} against a
@@ -90,8 +91,10 @@ public interface MatchResult {
         throw new UnsupportedOperationException("hasMatch()");
     }
 
-    // brolgac: the group number for a name, with the message Matcher uses.
+    // brolgac: the group number for a name, with the message Matcher uses. A null name is refused
+    // before namedGroups() is asked (fixture MatchResultNames).
     private static int groupIndex(MatchResult result, String name) {
+        Objects.requireNonNull(name, "Group name");
         Integer index = result.namedGroups().get(name);
         if (index == null) {
             throw new IllegalArgumentException("No group with name <" + name + ">");

@@ -327,27 +327,17 @@ public class Thread implements Runnable {
     }
 
     public State getState() {
-        if (life == UNSTARTED) {
-            return State.NEW;
-        }
-        if (life == ENDED) {
-            return State.TERMINATED;
-        }
         if (Threads.cooperative()) {
-            switch (Scheduler.state(handle)) {
-                case 1:
-                    return State.RUNNABLE;
-                case 2:
-                    return State.BLOCKED;
-                case 3:
-                    return State.WAITING;
-                case 4:
-                    return State.TIMED_WAITING;
-                default:
-                    return State.TERMINATED;
+            if (life == ALIVE) {
+                return State.values()[Scheduler.state(handle)];
             }
+        } else if (this == currentThread()) {
+            return State.RUNNABLE;
+        } else if (life == ALIVE) {
+            // Only "main" can be alive and not running: `exit` or a signal stopped it for the hooks.
+            return State.WAITING;
         }
-        return State.RUNNABLE;
+        return life == UNSTARTED ? State.NEW : State.TERMINATED;
     }
 
     public final String getName() {
@@ -369,11 +359,11 @@ public class Thread implements Runnable {
         for (long i = 0; i < slots; i++) {
             Thread thread = Scheduler.liveThreadSlot(i);
             if (thread != null && thread.isAlive() && !thread.isVirtual()) {
-                traces.put(thread, thread.stackTrace(current));
+                traces.put(thread, thread.__jrtStackTrace(current));
             }
         }
         if (!current.isVirtual() && !traces.containsKey(current)) {
-            traces.put(current, current.stackTrace(current));
+            traces.put(current, current.__jrtStackTrace(current));
         }
         return traces;
     }
@@ -449,10 +439,10 @@ public class Thread implements Runnable {
 
     /** The running thread's stack, or an empty array when its stack is unavailable. */
     public StackTraceElement[] getStackTrace() {
-        return stackTrace(currentThread());
+        return __jrtStackTrace(currentThread());
     }
 
-    private StackTraceElement[] stackTrace(Thread current) {
+    private StackTraceElement[] __jrtStackTrace(Thread current) {
         if (this == current) {
             return new Throwable().getStackTrace();
         }
@@ -518,13 +508,17 @@ public class Thread implements Runnable {
     }
 
     public static void sleep(long millis, int nanos) throws InterruptedException {
+        checkTimeout(millis, nanos);
+        sleepNanos(toNanos(millis, nanos));
+    }
+
+    private static void checkTimeout(long millis, int nanos) {
         if (millis < 0) {
             throw new IllegalArgumentException("timeout value is negative");
         }
         if (nanos < 0 || nanos > 999_999) {
             throw new IllegalArgumentException("nanosecond timeout value out of range");
         }
-        sleepNanos(toNanos(millis, nanos));
     }
 
     /** A negative duration returns at once, interrupted or not. */
@@ -567,12 +561,7 @@ public class Thread implements Runnable {
     }
 
     public final void join(long millis, int nanos) throws InterruptedException {
-        if (millis < 0) {
-            throw new IllegalArgumentException("timeout value is negative");
-        }
-        if (nanos < 0 || nanos > 999_999) {
-            throw new IllegalArgumentException("nanosecond timeout value out of range");
-        }
+        checkTimeout(millis, nanos);
         joinNanos(toNanos(millis, nanos), millis == 0 && nanos == 0);
     }
 
@@ -792,17 +781,74 @@ public class Thread implements Runnable {
         }
     }
 
-    /** What the two builders share: the name and its counter, inheritance and the handler. */
-    private abstract static class Common {
-        String name;
-        /** The number after the name's prefix in the next name, or -1 when the name has none. */
-        long counter = -1;
+    /**
+     * What the next thread is called. A value never changes: whoever names a thread moves on to
+     * {@link #after}, so a builder and its factories can start from the same one.
+     */
+    private static class Naming {
+        final String text;
+
+        Naming(String text) {
+            this.text = text;
+        }
+
+        String name() {
+            return text;
+        }
+
+        Naming after() {
+            return this;
+        }
+    }
+
+    /** The default names of platform threads, numbered across the whole program. */
+    private static final class DefaultNaming extends Naming {
+        DefaultNaming() {
+            super("Thread-");
+        }
+
+        @Override
+        String name() {
+            return Thread.nextName();
+        }
+    }
+
+    /** A prefix and a number. After the largest number the prefix stands alone. */
+    private static final class NumberedNaming extends Naming {
+        private final long number;
+
+        NumberedNaming(String prefix, long number) {
+            super(prefix);
+            this.number = number;
+        }
+
+        @Override
+        String name() {
+            return text + number;
+        }
+
+        @Override
+        Naming after() {
+            return number == Long.MAX_VALUE ? new Naming(text) : new NumberedNaming(text, number + 1);
+        }
+    }
+
+    /**
+     * What the two builders share: the naming, inheritance and the handler. A factory is a copy
+     * of its builder that nothing sets again, so only its naming moves (probe
+     * tests/probes/ThreadNames).
+     */
+    private abstract static class Common implements Cloneable {
+        private Naming naming;
         boolean inherit = true;
         UncaughtExceptionHandler ueh;
 
+        Common(Naming naming) {
+            this.naming = naming;
+        }
+
         void setName(String name) {
-            this.name = Objects.requireNonNull(name);
-            counter = -1;
+            naming = new Naming(Objects.requireNonNull(name));
         }
 
         void setName(String prefix, long start) {
@@ -810,20 +856,21 @@ public class Thread implements Runnable {
             if (start < 0) {
                 throw new IllegalArgumentException("'start' is negative");
             }
-            name = prefix;
-            counter = start;
+            naming = new NumberedNaming(prefix, start);
         }
 
         void setHandler(UncaughtExceptionHandler ueh) {
             this.ueh = Objects.requireNonNull(ueh);
         }
 
-        /** The name the next thread takes, or null for the default. */
+        /**
+         * The name the next thread takes. Threads that share a factory need no lock: tasks do not
+         * switch between reading the naming and replacing it.
+         */
         String nextName() {
-            if (name == null || counter < 0) {
-                return name;
-            }
-            return name + counter++;
+            Naming taken = naming;
+            naming = taken.after();
+            return taken.name();
         }
 
         abstract Thread make(Runnable task);
@@ -848,7 +895,12 @@ public class Thread implements Runnable {
         }
 
         public ThreadFactory factory() {
-            return this::unstarted;
+            try {
+                Common kept = (Common) super.clone();
+                return kept::unstarted;
+            } catch (CloneNotSupportedException e) {
+                throw new InternalError(e);
+            }
         }
     }
 
@@ -857,6 +909,10 @@ public class Thread implements Runnable {
         int daemon = -1;
         /** 0 until set: the thread then inherits it. */
         int priority;
+
+        PlatformBuilder() {
+            super(new DefaultNaming());
+        }
 
         @Override
         public OfPlatform name(String name) {
@@ -907,8 +963,7 @@ public class Thread implements Runnable {
 
         @Override
         Thread make(Runnable task) {
-            String given = nextName();
-            String chosen = given != null ? given : Thread.nextName();
+            String chosen = nextName();
             boolean isDaemon = daemon < 0 ? inheritedDaemon() : daemon == 1;
             int chosenPriority = priority != 0 ? priority : inheritedPriority();
             Thread parent = Thread.currentThread();
@@ -920,6 +975,10 @@ public class Thread implements Runnable {
     }
 
     private static final class VirtualBuilder extends Common implements Builder.OfVirtual {
+        VirtualBuilder() {
+            super(new Naming(""));
+        }
+
         @Override
         public OfVirtual name(String name) {
             setName(name);
@@ -946,9 +1005,7 @@ public class Thread implements Runnable {
 
         @Override
         Thread make(Runnable task) {
-            String given = nextName();
-            return configure(new Thread(task, given != null ? given : "", true, true,
-                    NORM_PRIORITY, nextId(), null));
+            return configure(new Thread(task, nextName(), true, true, NORM_PRIORITY, nextId(), null));
         }
     }
 }

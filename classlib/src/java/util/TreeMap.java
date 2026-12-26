@@ -20,6 +20,7 @@
 package java.util;
 
 import java.io.Serializable;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -192,9 +193,13 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
         if (node == null) {
             return null;
         }
+        delete(key);
+        return node.getValue();
+    }
+
+    private void delete(Object key) {
         root = deleteNode(root, key);
         modCount++;
-        return node.getValue();
     }
 
     @Override
@@ -220,25 +225,168 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
         return true;
     }
 
-    final TreeNode<?, V> findExact(Object key) {
-        TreeNode<K, V> node = root;
-        @SuppressWarnings("unchecked")
-        K k = (K) key;
-        // Natural ordering checks the key even when the map is empty; a comparator only meets stored keys.
-        if (originalComparator == null) {
-            comparator.compare(k, k);
+    // brolgac: the operations below act on the tree and call no method a subclass can override, as
+    // on the JVM. A callback that adds or removes a key makes them throw before they store anything,
+    // except replaceAll, which has stored by then (tests/fixtures/TreeMapCallbackCompare.java).
+
+    // An empty map compares nothing before the callback runs, so a key its ordering rejects throws
+    // only if there is a value to store (tests/fixtures/TreeMapCallbackCompare.java).
+    @SuppressWarnings("unchecked")
+    private TreeNode<K, V> lookup(K key) {
+        return root == null ? null : (TreeNode<K, V>) findExact(key);
+    }
+
+    private void checkUnchanged(int expected) {
+        if (modCount != expected) {
+            throw new ConcurrentModificationException();
         }
+    }
+
+    private void store(TreeNode<K, V> node, K key, V value) {
+        if (node != null) {
+            node.setValue(value);
+        } else {
+            insert(key, value);
+        }
+    }
+
+    @Override
+    public V putIfAbsent(K key, V value) {
+        TreeNode<K, V> node = lookup(key);
+        V old = node == null ? null : node.getValue();
+        if (old == null) {
+            store(node, key, value);
+        }
+        return old;
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public V replace(K key, V value) {
+        TreeNode<K, V> node = (TreeNode<K, V>) findExact(key);
+        return node == null ? null : node.setValue(value);
+    }
+
+    @Override
+    public V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
+        Objects.requireNonNull(mappingFunction);
+        TreeNode<K, V> node = lookup(key);
+        if (node != null && node.getValue() != null) {
+            return node.getValue();
+        }
+        int expected = modCount;
+        V value = mappingFunction.apply(key);
+        checkUnchanged(expected);
+        if (value != null) {
+            store(node, key, value);
+        }
+        return value;
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+        Objects.requireNonNull(remappingFunction);
+        TreeNode<K, V> node = (TreeNode<K, V>) findExact(key);
+        if (node == null || node.getValue() == null) {
+            return null;
+        }
+        int expected = modCount;
+        V value = remappingFunction.apply(key, node.getValue());
+        checkUnchanged(expected);
+        if (value != null) {
+            node.setValue(value);
+        } else {
+            delete(key);
+        }
+        return value;
+    }
+
+    @Override
+    public V compute(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+        Objects.requireNonNull(remappingFunction);
+        TreeNode<K, V> node = lookup(key);
+        int expected = modCount;
+        V value = remappingFunction.apply(key, node == null ? null : node.getValue());
+        checkUnchanged(expected);
+        if (value != null) {
+            store(node, key, value);
+        } else if (node != null) {
+            delete(key);
+        }
+        return value;
+    }
+
+    @Override
+    public V merge(K key, V value, BiFunction<? super V, ? super V, ? extends V> remappingFunction) {
+        Objects.requireNonNull(remappingFunction);
+        Objects.requireNonNull(value);
+        TreeNode<K, V> node = lookup(key);
+        V result = value;
+        if (node != null && node.getValue() != null) {
+            int expected = modCount;
+            result = remappingFunction.apply(node.getValue(), value);
+            checkUnchanged(expected);
+        }
+        if (result != null) {
+            store(node, key, result);
+        } else {
+            delete(key);
+        }
+        return result;
+    }
+
+    @Override
+    public void forEach(BiConsumer<? super K, ? super V> action) {
+        Objects.requireNonNull(action);
+        int expected = modCount;
+        for (Iterator<Entry<K, V>> it = inOrder(); it.hasNext();) {
+            Entry<K, V> entry = it.next();
+            action.accept(entry.getKey(), entry.getValue());
+            checkUnchanged(expected);
+        }
+    }
+
+    @Override
+    public void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
+        Objects.requireNonNull(function);
+        int expected = modCount;
+        for (Iterator<Entry<K, V>> it = inOrder(); it.hasNext();) {
+            Entry<K, V> entry = it.next();
+            entry.setValue(function.apply(entry.getKey(), entry.getValue()));
+            checkUnchanged(expected);
+        }
+    }
+
+    private Iterator<Entry<K, V>> inOrder() {
+        return new EntryIterator<>(this, pathToFirst(false), null, false, false, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    final TreeNode<?, V> findExact(Object key) {
+        // Natural ordering refuses a null or incomparable key even when there is nothing to compare.
+        if (originalComparator == null) {
+            Objects.requireNonNull((Comparable<?>) key);
+        }
+        TreeNode<K, V> node = root;
         while (node != null) {
-            int cmp = comparator.compare(k, node.getKey());
-            if (cmp == 0) {
+            int order = comparator.compare((K) key, node.getKey());
+            if (order == 0) {
                 return node;
-            } else if (cmp < 0) {
-                node = node.left;
-            } else {
-                node = node.right;
             }
+            node = order < 0 ? node.left : node.right;
         }
         return null;
+    }
+
+    /** Whether key is outside a range at the end given, which is its upper one or its lower one. */
+    @SuppressWarnings("unchecked")
+    final boolean isOutside(Object key, K end, boolean included, boolean upper) {
+        int order = comparator.compare((K) key, end);
+        if (order == 0) {
+            return !included;
+        }
+        return order > 0 == upper;
     }
 
     TreeNode<K, V> findExactOrNext(Object key, boolean reverse) {
@@ -558,7 +706,7 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
     }
 
     @Override
-    Set<K> __jrtKeySource() {
+    public Set<K> keySet() {
         return navigableKeySet();
     }
 
@@ -730,32 +878,21 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
 
         @Override
         public boolean contains(Object o) {
-            if (!(o instanceof Entry)) {
+            if (!(o instanceof Entry<?, ?> entry)) {
                 return false;
             }
-            Entry<?, ?> entry = (Entry<?, ?>) o;
+            // brolgac: the map's own set asks for the value first, also for a key the map lacks; a
+            // view asks for the key first, and for the value only of a key it holds. So does the
+            // JVM, by tests/fixtures/MapUserCalls.java.
+            boolean own = this == owner.cachedEntrySet;
+            Object value = own ? entry.getValue() : null;
             Object key = entry.getKey();
-            if (fromChecked) {
-                @SuppressWarnings("unchecked")
-                int cmp = owner.comparator.compare((K) key, from);
-                if (fromIncluded ? cmp < 0 : cmp <= 0) {
-                    return false;
-                }
-            }
-            if (toChecked) {
-                @SuppressWarnings("unchecked")
-                int cmp = owner.comparator.compare((K) key, to);
-                if (toIncluded ? cmp > 0 : cmp >= 0) {
-                    return false;
-                }
+            if (fromChecked && owner.isOutside(key, from, fromIncluded, false)
+                    || toChecked && owner.isOutside(key, to, toIncluded, true)) {
+                return false;
             }
             TreeNode<?, V> node = owner.findExact(key);
-            if (node == null) {
-                return false;
-            }
-            V value = node.getValue();
-            Object expected = entry.getValue();
-            return value == null ? expected == null : value.equals(expected);
+            return node != null && Objects.equals(node.getValue(), own ? value : entry.getValue());
         }
 
         /** Looks the key up as contains does, so a key the ordering rejects throws instead of returning false. */
@@ -764,7 +901,7 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
             if (!contains(o)) {
                 return false;
             }
-            owner.remove(((Entry<?, ?>) o).getKey());
+            owner.delete(((Entry<?, ?>) o).getKey());
             return true;
         }
 
@@ -943,20 +1080,14 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
             return true;
         }
 
+        // Whether key is outside the view at its upper end, or else at its lower one.
+        private boolean beyond(Object key, boolean upper) {
+            return upper ? toChecked && owner.isOutside(key, to, toIncluded, true)
+                    : fromChecked && owner.isOutside(key, from, fromIncluded, false);
+        }
+
         private boolean keyInRange(K key) {
-            if (fromChecked) {
-                int cmp = owner.comparator.compare(key, from);
-                if (fromIncluded ? cmp < 0 : cmp <= 0) {
-                    return false;
-                }
-            }
-            if (toChecked) {
-                int cmp = owner.comparator.compare(key, to);
-                if (toIncluded ? cmp > 0 : cmp >= 0) {
-                    return false;
-                }
-            }
-            return true;
+            return !beyond(key, false) && !beyond(key, true);
         }
 
         @SuppressWarnings("unchecked")
@@ -979,9 +1110,7 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
 
         @Override
         public V put(K key, V value) {
-            if (!keyInRange(key)) {
-                throw new IllegalArgumentException("key out of range");
-            }
+            checkKey(key, true, "key");
             return owner.put(key, value);
         }
 
@@ -991,19 +1120,13 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
 
         @Override
         public V putIfAbsent(K key, V value) {
-            if (!keyInRange(key)) {
-                throw new IllegalArgumentException("key out of range");
-            }
+            checkKey(key, true, "key");
             return owner.putIfAbsent(key, value);
         }
 
         @Override
         public V merge(K key, V value, BiFunction<? super V, ? super V, ? extends V> remappingFunction) {
-            Objects.requireNonNull(remappingFunction);
-            Objects.requireNonNull(value);
-            if (!keyInRange(key)) {
-                throw new IllegalArgumentException("key out of range");
-            }
+            checkKey(key, true, "key");
             return owner.merge(key, value, remappingFunction);
         }
 
@@ -1060,23 +1183,10 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
             return fromChecked || toChecked ? entrySet().size() : owner.size();
         }
 
+        @SuppressWarnings("unchecked")
         @Override
         public boolean containsKey(Object key) {
-            if (fromChecked) {
-                @SuppressWarnings("unchecked")
-                int cmp = owner.comparator.compare((K) key, from);
-                if (fromIncluded ? cmp < 0 : cmp <= 0) {
-                    return false;
-                }
-            }
-            if (toChecked) {
-                @SuppressWarnings("unchecked")
-                int cmp = owner.comparator.compare((K) key, to);
-                if (toIncluded ? cmp > 0 : cmp >= 0) {
-                    return false;
-                }
-            }
-            return owner.containsKey(key);
+            return keyInRange((K) key) && owner.containsKey(key);
         }
 
         @Override
@@ -1104,13 +1214,7 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
             } else {
                 node = owner.firstNode(false);
             }
-            if (node != null && toChecked) {
-                int cmp = owner.comparator.compare(node.getKey(), to);
-                if (toIncluded ? cmp > 0 : cmp >= 0) {
-                    return null;
-                }
-            }
-            return node;
+            return node == null || beyond(node.getKey(), true) ? null : node;
         }
 
         private TreeNode<K, V> lastNode() {
@@ -1120,52 +1224,18 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
             } else {
                 node = owner.firstNode(true);
             }
-            if (node != null && fromChecked) {
-                int cmp = owner.comparator.compare(node.getKey(), from);
-                if (fromIncluded ? cmp < 0 : cmp <= 0) {
-                    return null;
-                }
-            }
-            return node;
+            return node == null || beyond(node.getKey(), false) ? null : node;
         }
 
-        // brolgac: below and above search this view's range in the owner's order, so a key outside the
-        // range answers with the nearest bound's neighbour. A descending view swaps the two.
-
-        private TreeNode<K, V> below(K key, boolean inclusive) {
-            if (toChecked) {
-                int cmp = owner.comparator.compare(key, to);
-                if (cmp > 0 || cmp == 0 && !toIncluded) {
-                    key = to;
-                    inclusive = toIncluded;
-                }
+        // brolgac: searches the view's range upward or downward from key in the owner's order, which a
+        // descending view asks for the other way round. A key already outside at the end the search
+        // starts from gets the view's own node at that end.
+        private TreeNode<K, V> nearest(K key, boolean inclusive, boolean upward) {
+            if (beyond(key, !upward)) {
+                return upward ? firstNode() : lastNode();
             }
-            TreeNode<K, V> node = inclusive ? owner.findExactOrNext(key, true) : owner.findNext(key, true);
-            if (node != null && fromChecked) {
-                int cmp = owner.comparator.compare(node.getKey(), from);
-                if (fromIncluded ? cmp < 0 : cmp <= 0) {
-                    return null;
-                }
-            }
-            return node;
-        }
-
-        private TreeNode<K, V> above(K key, boolean inclusive) {
-            if (fromChecked) {
-                int cmp = owner.comparator.compare(key, from);
-                if (cmp < 0 || cmp == 0 && !fromIncluded) {
-                    key = from;
-                    inclusive = fromIncluded;
-                }
-            }
-            TreeNode<K, V> node = inclusive ? owner.findExactOrNext(key, false) : owner.findNext(key, false);
-            if (node != null && toChecked) {
-                int cmp = owner.comparator.compare(node.getKey(), to);
-                if (toIncluded ? cmp > 0 : cmp >= 0) {
-                    return null;
-                }
-            }
-            return node;
+            TreeNode<K, V> node = inclusive ? owner.findExactOrNext(key, !upward) : owner.findNext(key, !upward);
+            return node == null || beyond(node.getKey(), upward) ? null : node;
         }
 
         private static <K, V> K keyOf(TreeNode<K, V> node) {
@@ -1174,42 +1244,42 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
 
         @Override
         public Entry<K, V> lowerEntry(K key) {
-            return TreeMap.clone(!reverse ? below(key, false) : above(key, false));
+            return TreeMap.clone(nearest(key, false, reverse));
         }
 
         @Override
         public K lowerKey(K key) {
-            return keyOf(!reverse ? below(key, false) : above(key, false));
+            return keyOf(nearest(key, false, reverse));
         }
 
         @Override
         public Entry<K, V> floorEntry(K key) {
-            return TreeMap.clone(!reverse ? below(key, true) : above(key, true));
+            return TreeMap.clone(nearest(key, true, reverse));
         }
 
         @Override
         public K floorKey(K key) {
-            return keyOf(!reverse ? below(key, true) : above(key, true));
+            return keyOf(nearest(key, true, reverse));
         }
 
         @Override
         public Entry<K, V> ceilingEntry(K key) {
-            return TreeMap.clone(!reverse ? above(key, true) : below(key, true));
+            return TreeMap.clone(nearest(key, true, !reverse));
         }
 
         @Override
         public K ceilingKey(K key) {
-            return keyOf(!reverse ? above(key, true) : below(key, true));
+            return keyOf(nearest(key, true, !reverse));
         }
 
         @Override
         public Entry<K, V> higherEntry(K key) {
-            return TreeMap.clone(!reverse ? above(key, false) : below(key, false));
+            return TreeMap.clone(nearest(key, false, !reverse));
         }
 
         @Override
         public K higherKey(K key) {
-            return keyOf(!reverse ? above(key, false) : below(key, false));
+            return keyOf(nearest(key, false, !reverse));
         }
 
         @Override

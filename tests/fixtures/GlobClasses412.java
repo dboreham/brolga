@@ -10,13 +10,20 @@ public class GlobClasses412 {
         for (int i = 0; i < names.length; i++) {
             names[i] = Path.of(String.valueOf((char) (i + 32)));
         }
-        for (int round = 0; round < 600; round++) {
+        String[] fixed = {"[^-]", "[!^-a]", "[!--]", "[ -&&]", "[ -&-z]", "[&&-z]", "[ab-]", "[ab-",
+                "[--a]", "[- -]", "[a-b-]", "[a-z-", "[a-\0]", "[+-\\]]", "[!]-]", "{a,[}", "[{]}{",
+                "{a,[b,}]}", "a[!", "{[a-"};
+        for (int round = 0; round < fixed.length + 600; round++) {
             StringBuilder glob = new StringBuilder("[");
-            for (int n = random.nextInt(7); n >= 0; n--) {
-                glob.append(alphabet.charAt(random.nextInt(alphabet.length())));
-            }
-            if (random.nextInt(3) > 0) {
-                glob.append(']');
+            if (round < fixed.length) {
+                glob = new StringBuilder(fixed[round]);
+            } else {
+                for (int n = random.nextInt(7); n >= 0; n--) {
+                    glob.append(alphabet.charAt(random.nextInt(alphabet.length())));
+                }
+                if (random.nextInt(3) > 0) {
+                    glob.append(']');
+                }
             }
             String result;
             try {

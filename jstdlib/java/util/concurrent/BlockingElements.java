@@ -213,26 +213,26 @@ final class BlockingElements<E> {
         count++;
     }
 
+    /** Copies the element and its number at one position to another. */
+    private void move(int from, int to) {
+        int source = slot(from);
+        int target = slot(to);
+        items[target] = items[source];
+        numbers[target] = numbers[source];
+    }
+
     /** Takes out the element at a position, moving the fewer of its neighbours. */
     private E removeAt(int position) {
         E e = itemAt(position);
-        if (position < count - 1 - position) {
-            for (int p = position; p > 0; p--) {
-                int to = slot(p);
-                int from = slot(p - 1);
-                items[to] = items[from];
-                numbers[to] = numbers[from];
-            }
-            items[head] = null;
-            head = head + 1 == items.length ? 0 : head + 1;
-        } else {
-            for (int p = position; p < count - 1; p++) {
-                int to = slot(p);
-                int from = slot(p + 1);
-                items[to] = items[from];
-                numbers[to] = numbers[from];
-            }
-            items[slot(count - 1)] = null;
+        // The gap walks to the nearer end, one neighbour at a time.
+        int step = position < count / 2 ? -1 : 1;
+        int end = step < 0 ? 0 : count - 1;
+        for (int p = position; p != end; p += step) {
+            move(p + step, p);
+        }
+        items[slot(end)] = null;
+        if (step < 0) {
+            head = slot(1);
         }
         count--;
         return e;
@@ -644,22 +644,19 @@ final class BlockingElements<E> {
     /** Removes the elements that still have one of these rising numbers. */
     private boolean removeNumbered(long[] chosen, int n) {
         int kept = 0;
-        int c = 0;
+        int next = 0;
         for (int p = 0; p < count; p++) {
-            int i = slot(p);
-            long number = numbers[i];
-            while (c < n && chosen[c] < number) {
-                c++;
+            // Both lists rise, so one pass over each finds the chosen.
+            long number = numberAt(p);
+            while (next < n && chosen[next] < number) {
+                next++;
             }
-            if (c < n && chosen[c] == number) {
-                continue;
+            if (next == n || chosen[next] != number) {
+                if (kept != p) {
+                    move(p, kept);
+                }
+                kept++;
             }
-            if (kept != p) {
-                int to = slot(kept);
-                items[to] = items[i];
-                numbers[to] = number;
-            }
-            kept++;
         }
         if (kept == count) {
             return false;
@@ -905,15 +902,11 @@ final class BlockingElements<E> {
      * does. A split hands out some of the next elements as an array of their own.
      */
     private static final class Split<E> implements Spliterator<E> {
-        private static final int BATCH_STEP = 1024;
-        private static final int MAX_BATCH = 1 << 20;
-
         private final BlockingElements<E> elements;
         /** The number of the element handed out last. */
         private long at = Long.MIN_VALUE;
         private int hint;
         private boolean exhausted;
-        private int batch;
 
         Split(BlockingElements<E> elements) {
             this.elements = elements;
@@ -954,30 +947,21 @@ final class BlockingElements<E> {
         }
 
         /**
-         * Hands out the next elements, always leaving at least the last one here: an ordered
-         * spliterator splits off a strict prefix.
+         * Hands out the first half of the elements that are left, rounded down, so at least one
+         * stays here: an ordered spliterator splits off a strict prefix. The JVM's sizes differ
+         * from queue to queue (tests/probes/rewrite/SplitSizesProbe.java).
          */
         @Override
         public Spliterator<E> trySplit() {
-            if (exhausted) {
+            int half = (int) (estimateSize() / 2);
+            if (half == 0) {
                 return null;
             }
-            int position = elements.above(at, hint);
-            int left = elements.count - position;
-            if (left < 2) {
-                return null;
+            Object[] prefix = new Object[half];
+            for (int i = 0; i < half; i++) {
+                prefix[i] = advance();
             }
-            if (batch < MAX_BATCH) {
-                batch += BATCH_STEP;
-            }
-            int n = Math.min(batch, left - 1);
-            Object[] prefix = new Object[n];
-            for (int i = 0; i < n; i++) {
-                prefix[i] = elements.itemAt(position + i);
-            }
-            at = elements.numberAt(position + n - 1);
-            hint = position + n;
-            return Spliterators.spliterator(prefix, 0, n, CHARACTERISTICS);
+            return Spliterators.spliterator(prefix, CHARACTERISTICS);
         }
 
         @Override

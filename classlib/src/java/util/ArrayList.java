@@ -46,10 +46,11 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
 
     @SuppressWarnings("unchecked")
     public ArrayList(Collection<? extends E> c) {
+        // Always a copy, since the elements must end up in an Object[] that no one else holds.
         Object[] elements = c.toArray();
-        array = (E[]) new Object[elements.length];
-        System.arraycopy(elements, 0, array, 0, elements.length);
         size = elements.length;
+        array = (E[]) new Object[size];
+        System.arraycopy(elements, 0, array, 0, size);
     }
 
     /** Reads the backing array, so an overridden get does not show. */
@@ -108,7 +109,16 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
         }
     }
 
+    // Growing the array on request is a structural change, as the class documentation says.
     public void ensureCapacity(int minCapacity) {
+        if (minCapacity > array.length) {
+            modCount++;
+            reserve(minCapacity);
+        }
+    }
+
+    // The list's own edits grow it here, past any override of ensureCapacity, as on the JVM.
+    private void reserve(int minCapacity) {
         if (array.length < minCapacity) {
             int newLength = array.length < Integer.MAX_VALUE / 2
                     ? Math.max(minCapacity, Math.max(array.length * 2, 5))
@@ -120,9 +130,9 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     // Copies the elements into a new Object[], which Arrays.copyOf would make through reflection.
     @SuppressWarnings("unchecked")
     private E[] copyArray(int length) {
-        Object[] copy = new Object[length];
+        E[] copy = (E[]) new Object[length];
         System.arraycopy(array, 0, copy, 0, size);
-        return (E[]) copy;
+        return copy;
     }
 
     @Override
@@ -148,16 +158,19 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
         return size;
     }
 
+    /** A list of this class with the same fields, an array of its own and no modification counted. */
+    @Override
     @SuppressWarnings("unchecked")
     public Object clone() {
+        ArrayList<E> copy;
         try {
-            ArrayList<E> copy = (ArrayList<E>) super.clone();
-            copy.array = copyArray(size);
-            copy.modCount = 0;
-            return copy;
+            copy = (ArrayList<E>) super.clone();
         } catch (CloneNotSupportedException e) {
-            throw new InternalError(e);
+            throw new AssertionError(e);
         }
+        copy.array = copyArray(size);
+        copy.modCount = 0;
+        return copy;
     }
 
     @Override
@@ -168,14 +181,12 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     @Override
     @SuppressWarnings("unchecked")
     public <T> T[] toArray(T[] a) {
-        if (a.length < size) {
-            return (T[]) Arrays.copyOf(array, size, a.getClass());
+        T[] target = a.length >= size ? a : (T[]) Arrays.newArray(a.getClass(), size);
+        System.arraycopy(array, 0, target, 0, size);
+        if (target.length > size) {
+            target[size] = null;
         }
-        System.arraycopy(array, 0, a, 0, size);
-        if (a.length > size) {
-            a[size] = null;
-        }
-        return a;
+        return target;
     }
 
     @Override
@@ -188,7 +199,7 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
 
     @Override
     public boolean add(E element) {
-        ensureCapacity(size + 1);
+        reserve(size + 1);
         array[size++] = element;
         ++modCount;
         return true;
@@ -197,13 +208,19 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     @Override
     public void add(int index, E element) {
         checkInsertIndex(index, size);
-        ensureCapacity(size + 1);
-        for (int i = size; i > index; --i) {
-            array[i] = array[i - 1];
-        }
+        openGap(index, 1);
         array[index] = element;
-        ++size;
         ++modCount;
+    }
+
+    // Frees count slots at index by moving the elements from there up, and adds them to the size.
+    private void openGap(int index, int count) {
+        if (count > Integer.MAX_VALUE - size) {
+            throw new OutOfMemoryError("Requested array size exceeds VM limit");
+        }
+        reserve(size + count);
+        System.arraycopy(array, index, array, index + count, size - index);
+        size += count;
     }
 
     @Override
@@ -273,18 +290,12 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     @Override
     public boolean addAll(int index, Collection<? extends E> c) {
         checkInsertIndex(index, size);
-        // A snapshot first, so a list can add itself.
         Object[] added = c.toArray();
-        ++modCount;
-        int gap = added.length;
-        if (gap == 0) {
-            return false;
-        }
-        ensureCapacity(size + gap);
-        System.arraycopy(array, index, array, index + gap, size - index);
-        System.arraycopy(added, 0, array, index, gap);
-        size += gap;
-        return true;
+        // Counts as a modification even when there is nothing to add.
+        modCount++;
+        openGap(index, added.length);
+        System.arraycopy(added, 0, array, index, added.length);
+        return added.length != 0;
     }
 
     @Override
@@ -292,18 +303,12 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
         if (start > end) {
             throw new IndexOutOfBoundsException("From Index: " + start + " > To Index: " + end);
         }
-        if (start < 0 || end > size) {
-            throw new IndexOutOfBoundsException();
-        }
-        ++modCount;
-        if (start == end) {
-            return;
-        }
-        for (int i = end; i < size; ++i) {
-            array[start++] = array[end++];
-        }
-        Arrays.fill(array, start, end, null);
-        size -= end - start;
+        // arraycopy refuses a range that leaves the list.
+        System.arraycopy(array, end, array, start, size - end);
+        int kept = size - (end - start);
+        Arrays.fill(array, kept, size, null);
+        size = kept;
+        modCount++;
     }
 
     private void checkIndex(int index) {
@@ -313,11 +318,11 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     @Override
     public void replaceAll(UnaryOperator<E> operator) {
         Objects.requireNonNull(operator);
-        int expectedModCount = modCount;
-        int end = size;
-        for (int i = 0; i < end; ++i) {
+        int expected = modCount;
+        for (int i = 0; i < size; ++i) {
+            // The result goes into the array as it was before the call, which the operator may replace.
             array[i] = operator.apply(array[i]);
-            if (modCount != expectedModCount) {
+            if (modCount != expected) {
                 throw new ConcurrentModificationException();
             }
         }
@@ -326,12 +331,18 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
 
     @Override
     public void forEach(Consumer<? super E> action) {
+        // An empty list refuses null too (LibWalkProbe).
         Objects.requireNonNull(action);
-        int expectedModCount = modCount;
-        int end = size;
-        for (int i = 0; i < end; i++) {
-            action.accept(array[i]);
-            if (modCount != expectedModCount) {
+        int expected = modCount;
+        // The JVM walks the array and size it starts with, which shows when a subclass writes the
+        // old modCount back after a change (ArrayListWalkCountProbe, "add", "grow then set").
+        E[] elements = array;
+        int count = size;
+        for (int i = 0; i < count; i++) {
+            action.accept(elements[i]);
+            // No element follows a change, and a change at the last one is reported too
+            // (LibWalkProbe, "add at a", "add at c").
+            if (modCount != expected) {
                 throw new ConcurrentModificationException();
             }
         }
@@ -341,30 +352,16 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     @Override
     public boolean removeIf(Predicate<? super E> filter) {
         Objects.requireNonNull(filter);
-        int expectedModCount = modCount;
-        int end = size;
-        boolean[] matched = new boolean[end];
-        int count = 0;
-        for (int i = 0; i < end; i++) {
-            if (filter.test(array[i])) {
-                matched[i] = true;
-                count++;
-            }
-        }
-        if (modCount != expectedModCount) {
+        int expected = modCount;
+        int count = size;
+        int[] rejected = Arrays.matchingIndexes(array, count, filter);
+        if (modCount != expected) {
             throw new ConcurrentModificationException();
         }
-        if (count == 0) {
+        if (rejected == null) {
             return false;
         }
-        int kept = 0;
-        for (int i = 0; i < end; i++) {
-            if (!matched[i]) {
-                array[kept++] = array[i];
-            }
-        }
-        Arrays.fill(array, kept, end, null);
-        size = kept;
+        size = Arrays.closeGaps(array, count, rejected);
         modCount++;
         return true;
     }
@@ -380,11 +377,8 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
 
     @Override
     public void sort(Comparator<? super E> comp) {
-        int expectedModCount = modCount;
+        int expected = modCount;
         Arrays.sort(array, 0, size, comp);
-        if (modCount != expectedModCount) {
-            throw new ConcurrentModificationException();
-        }
-        modCount++;
+        endBulkEdit(expected);
     }
 }

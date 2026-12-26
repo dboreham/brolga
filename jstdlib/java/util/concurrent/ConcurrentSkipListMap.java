@@ -239,6 +239,13 @@ public class ConcurrentSkipListMap<K, V> extends AbstractMap<K, V>
     /**
      * Whether the object is a map with these mappings: every one of its mappings is here and
      * every one here is there. A key that cannot be compared with these has no mapping here.
+     *
+     * <p>Both directions are needed where the other map does not hold the same keys to be one:
+     * the JVM then answers false here, though a range view answers by one direction and the sizes
+     * (tests/probes/rewrite/SkipListKeysProbe.java). Theirs are looked up first and no size is
+     * asked (SkipListEqualsProbe.java). Neither map's null is a value. A
+     * {@code ClassCastException} or {@code NullPointerException} from anywhere in the comparison
+     * means unequal (SkipListThrowsProbe.java).
      */
     @Override
     public boolean equals(Object o) {
@@ -249,27 +256,29 @@ public class ConcurrentSkipListMap<K, V> extends AbstractMap<K, V>
             return false;
         }
         try {
-            for (Map.Entry<?, ?> e : other.entrySet()) {
-                Object key = e.getKey();
-                Object value = e.getValue();
-                if (key == null || value == null) {
+            for (Map.Entry<?, ?> theirs : other.entrySet()) {
+                Object key = theirs.getKey();
+                Object value = theirs.getValue();
+                if (value == null) {
                     return false;
                 }
-                V mapped = whole.get(key);
-                if (mapped == null || !mapped.equals(value)) {
-                    return false;
-                }
-            }
-            for (Map.Entry<K, V> e : whole.entrySet()) {
-                Object theirs = other.get(e.getKey());
-                if (theirs == null || !theirs.equals(e.getValue())) {
+                V mine = whole.get(key);
+                if (mine == null || !mine.equals(value)) {
                     return false;
                 }
             }
-            return true;
+            SortedEntries<K, V> entries = whole.entries;
+            for (Node<K, V> node = entries.end(true); node != null; node = entries.step(node, true)) {
+                V mine = node.value;
+                Object value = other.get(node.key);
+                if (value == null || !mine.equals(value)) {
+                    return false;
+                }
+            }
         } catch (ClassCastException | NullPointerException e) {
             return false;
         }
+        return true;
     }
 
     @Override

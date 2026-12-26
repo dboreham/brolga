@@ -90,7 +90,10 @@ public class LongSummaryStatistics implements LongConsumer, IntConsumer {
 
     @Override
     public String toString() {
-        return String.format("%s{count=%d, sum=%d, min=%d, average=%f, max=%d}", getClass().getSimpleName(),
-                getCount(), getSum(), getMin(), getAverage(), getMax());
+        StringBuilder text = new StringBuilder(getClass().getSimpleName());
+        // The formatter writes the default locale's digits and decimal separator.
+        new Formatter(text).format("{count=%d, sum=%d, min=%d, average=%f, max=%d}",
+                count, getSum(), min, getAverage(), max);
+        return text.toString();
     }
 }

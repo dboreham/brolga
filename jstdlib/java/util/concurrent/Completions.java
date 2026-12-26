@@ -158,10 +158,9 @@ final class Completions {
     /** Waits as {@link #await} does with no time limit, and keeps an interrupt for the caller. */
     void awaitUninterruptibly(Object blocker) {
         boolean interrupted = false;
-        while (true) {
+        while (!fired) {
             try {
                 await(blocker, false, 0);
-                break;
             } catch (InterruptedException e) {
                 interrupted = true;
             }

@@ -36,14 +36,16 @@ final class AttributeViews {
     }
 
     /**
-     * Sets the modification and access times; a null one stays as it is. A time with a fraction
-     * of a second before 1970, as the system takes it, is the epoch.
+     * Sets the times; a null one stays as it is, and the creation time stays on Linux. A time with a
+     * fraction of a second before 1970 is the epoch there. macOS keeps the fraction, and reading a
+     * creation time drops it.
      */
-    static void setTimes(Path path, boolean follow, FileTime modified, FileTime accessed) throws IOException {
-        if (modified == null && accessed == null) {
+    static void setTimes(Path path, boolean follow, FileTime modified, FileTime accessed, FileTime created)
+            throws IOException {
+        if (modified == null && accessed == null && created == null) {
             return;
         }
-        long[] times = new long[4];
+        long[] times = new long[6];
         int flags = follow ? 0 : NativeFiles.TIMES_NOFOLLOW;
         if (modified != null) {
             flags |= NativeFiles.TIMES_MODIFIED;
@@ -53,20 +55,20 @@ final class AttributeViews {
             flags |= NativeFiles.TIMES_ACCESSED;
             split(nanoseconds(accessed), times, 2);
         }
+        if (created != null) {
+            flags |= NativeFiles.TIMES_CREATED;
+            split(nanoseconds(created), times, 4);
+        }
         int rc = NativeFiles.setTimes(UnixPath.of(path).systemPath(), flags, times);
         if (rc < 0) {
             throw NativeFiles.nioException(-rc, path.toString(), null);
         }
     }
 
+    /** The second a time is in, and the nanoseconds since that second began, which are never negative. */
     static void split(long nanos, long[] out, int at) {
-        if (nanos < 0 && nanos % NANOS != 0) {
-            out[at] = 0;
-            out[at + 1] = 0;
-        } else {
-            out[at] = nanos / NANOS;
-            out[at + 1] = nanos % NANOS;
-        }
+        out[at] = Math.floorDiv(nanos, NANOS);
+        out[at + 1] = Math.floorMod(nanos, NANOS);
     }
 
     static void setPermissions(Path path, boolean follow, Set<PosixFilePermission> permissions) throws IOException {
@@ -130,7 +132,7 @@ final class AttributeViews {
         @Override
         public void setTimes(FileTime lastModifiedTime, FileTime lastAccessTime, FileTime createTime)
                 throws IOException {
-            AttributeViews.setTimes(path, follow, lastModifiedTime, lastAccessTime);
+            AttributeViews.setTimes(path, follow, lastModifiedTime, lastAccessTime, createTime);
         }
     }
 

@@ -1,10 +1,11 @@
 //! Tasks: Java threads that the one OS thread runs in turn, each on a stack of its own.
 //!
 //! The scheduler's state machine (`sched`) decides which task runs; this module gives each task a
-//! stack and switches between them. A switch saves the callee-saved registers on the outgoing
-//! stack, swaps the stack pointer, and swaps the collector's per-stack state
-//! (`gc::StackState`) and the debug build's runtime-entry stack. The collector walks every
-//! suspended stack from the frame that called the switch up to the stack's top.
+//! stack and switches between them. A switch saves the callee-saved registers and the
+//! floating-point settings on the outgoing stack, swaps the stack pointer, and swaps the
+//! collector's per-stack state (`gc::StackState`) and the debug build's runtime-entry stack. The
+//! collector walks every suspended stack from the frame that called the switch up to the stack's
+//! top.
 //!
 //! Java `main` runs on the OS thread's own stack, as task `main`. That stack is also where the
 //! process ends: a task whose scheduling decision is to exit switches to it, and `exit` runs
@@ -35,7 +36,7 @@ use std::{
 
 use crate::{
     gc::{self, JrtObjectHeader, StackState, TaskRoot},
-    limits, proof_checks,
+    limits, poller, proof_checks,
     sched::{
         Clock, HookId, IdsExhausted, InitKey, InitStart, Nanos, Next, NotOwner, ObjRef, Outcome,
         Scheduler, ShutdownCause, Stop, TaskRef, Timeout, WaitFor, Waiting, Wake, tag_of,
@@ -44,6 +45,9 @@ use crate::{
     stack_trace,
     throw_guard::{self, TaskEntries},
 };
+
+#[cfg(target_os = "linux")]
+use crate::{poller::Direction, sched::IoWait};
 
 // The thin word's limit and count position, which compiled code's inline monitor paths use.
 pub use crate::sched::{THIN_COUNT_SHIFT, THIN_MAX};
@@ -70,7 +74,8 @@ pub struct Cooperative {
     pub(crate) main_returned: fn(i32) -> i32,
     /// `System.identityHashCode` of the object `obj`, whose header word is a lock.
     pub(crate) identity_hash: fn(*const JrtObjectHeader, &mut u32) -> u32,
-    pub(crate) current_thread: fn() -> *mut JrtObjectHeader,
+    /// No path. It keeps the place of the fields after it.
+    reserved: usize,
     pub(crate) set_current_thread: fn(*mut JrtObjectHeader),
     /// Begins the initialization of the class whose record is at the address, as
     /// `Scheduler::init_begin` does, and returns once the running task may test its state again.
@@ -99,7 +104,7 @@ pub static JRT_TASK_PATHS: Cooperative = Cooperative {
     hook_wait: None,
     main_returned,
     identity_hash,
-    current_thread,
+    reserved: 0,
     set_current_thread,
     init_begin,
     init_end,
@@ -138,6 +143,15 @@ pub static JRT_MONITOR_TAG: AtomicU32 = AtomicU32::new(tag_of(0));
 /// subtract 1; the scheduler keeps the count of a task that is not running.
 #[unsafe(no_mangle)]
 pub static JRT_THIN_LOCKS: AtomicU32 = AtomicU32::new(0);
+
+/// The running task's `Thread`, which compiled code loads: null in the OS stack's and a task's
+/// context before the thread first asks, in the hooks' task, and once a task has ended.
+///
+/// It copies the running context's slot ([`Tasks::thread_slot`]), which the collector roots, so
+/// it is not a root itself. Whatever changes the running context or its slot writes it:
+/// [`set_current_thread`], [`Tasks::prepare_switch`], [`end_task`] and [`reset`].
+#[unsafe(no_mangle)]
+pub static JRT_CURRENT_THREAD: AtomicPtr<JrtObjectHeader> = AtomicPtr::new(ptr::null_mut());
 
 /// The status a deadlock report ends the process with.
 const DEADLOCK_STATUS: i32 = 1;
@@ -185,13 +199,9 @@ fn identity_hash(obj: *const JrtObjectHeader, word: &mut u32) -> u32 {
     })
 }
 
-/// The running task's `Thread`, or null before it first asks for one.
-fn current_thread() -> *mut JrtObjectHeader {
-    with_tasks(|t| *t.thread_slot())
-}
-
 fn set_current_thread(thread: *mut JrtObjectHeader) {
     with_tasks(|t| *t.thread_slot() = thread);
+    JRT_CURRENT_THREAD.store(thread, Ordering::Relaxed);
 }
 
 fn thin_locks() -> u32 {
@@ -215,13 +225,6 @@ fn init_begin(record: usize) -> InitStart {
 
 fn init_end(record: usize) {
     with_tasks(|t| t.sched.init_end(InitKey(record)));
-}
-
-/// `Thread.currentThread()`'s slot for the running task: null in a program with one thread,
-/// whose library keeps the thread itself.
-#[unsafe(no_mangle)]
-pub extern "C" fn jrt_current_thread() -> *mut JrtObjectHeader {
-    cooperative().map_or(ptr::null_mut(), |c| (c.current_thread)())
 }
 
 /// The OS thread's slot and every task record slot, including empty ones.
@@ -261,7 +264,7 @@ pub extern "C" fn jrt_set_current_thread(thread: *mut JrtObjectHeader) {
     (paths.set_current_thread)(thread);
 }
 
-struct Monotonic;
+pub(crate) struct Monotonic;
 
 impl Clock for Monotonic {
     fn now(&self) -> Nanos {
@@ -507,6 +510,9 @@ struct Tasks {
     #[cfg(jrt_asan)]
     arrived_from_os: bool,
     high_water: Option<high_water::Watch>,
+    /// The floating-point settings the process started with, as `switch_stacks` saves them.
+    /// Every new task starts with them, whatever the thread that started it has set.
+    start_fp_control: usize,
 }
 
 /// Records the method a new task runs and the program's deepest stack below a passing check,
@@ -558,6 +564,7 @@ pub unsafe extern "C" fn jrt_set_task_runner(
         #[cfg(jrt_asan)]
         arrived_from_os: false,
         high_water: high_water::Watch::from_env(),
+        start_fp_control: fp_control(),
     };
     // SAFETY: Startup runs before any task, on the one thread that runs the runtime.
     let slot = unsafe { &mut *TASKS.0.get() };
@@ -670,6 +677,14 @@ pub const TASK_INTERRUPTED: i32 = 2;
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_task_sleep(nanos: i64) -> i32 {
     let nanos = u64::try_from(nanos).expect("Thread.sleep rejects a negative time");
+    // A callback from C keeps the thread, so the whole program sleeps.
+    if gc::in_callback() {
+        if with_tasks(|t| t.sched.take_interrupt()) {
+            return TASK_INTERRUPTED;
+        }
+        std::thread::sleep(Duration::from_nanos(nanos));
+        return TASK_DONE;
+    }
     let blocked = with_tasks(|t| {
         let deadline = t.sched.deadline_after(nanos);
         match t.sched.sleep(deadline) {
@@ -691,6 +706,14 @@ pub extern "C" fn jrt_task_sleep(nanos: i64) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_task_park(nanos: i64) {
     let nanos = u64::try_from(nanos).expect("LockSupport never parks for a negative time");
+    // In a callback from C a timed park lets its time pass, as a park may return early and a
+    // permit it leaves is taken by a later one.
+    if gc::in_callback() && nanos != 0 {
+        if !with_tasks(|t| t.sched.is_interrupted(t.sched.running())) {
+            std::thread::sleep(Duration::from_nanos(nanos));
+        }
+        return;
+    }
     let blocked = with_tasks(|t| {
         let timeout = match nanos {
             0 => Timeout::Never,
@@ -719,6 +742,17 @@ pub extern "C" fn jrt_task_unpark(handle: i64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_task_join(handle: i64, nanos: i64) -> i32 {
     let target = TaskRef::from_handle(handle);
+    // In a callback from C the target cannot run, so a timed join runs out.
+    if gc::in_callback()
+        && let Ok(nanos @ 1..) = u64::try_from(nanos)
+        && with_tasks(|t| t.sched.thread_state(target).is_some())
+    {
+        if with_tasks(|t| t.sched.take_interrupt()) {
+            return TASK_INTERRUPTED;
+        }
+        std::thread::sleep(Duration::from_nanos(nanos));
+        return TASK_TIMED_OUT;
+    }
     let blocked = with_tasks(|t| {
         let timeout = match u64::try_from(nanos) {
             Ok(nanos) if nanos > 0 => Timeout::At(t.sched.deadline_after(nanos)),
@@ -773,8 +807,9 @@ pub extern "C" fn jrt_task_state(handle: i64) -> i32 {
 /// when no other task is ready.
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_task_yield() {
-    // A program that cannot start a task has nothing else to run.
-    if cooperative().is_none() {
+    // A program that cannot start a task has nothing else to run, and a callback from C keeps
+    // the thread.
+    if cooperative().is_none() || gc::in_callback() {
         return;
     }
     let to = with_tasks(|t| t.sched.yield_now().then(|| t.decide()));
@@ -916,6 +951,20 @@ pub unsafe extern "C" fn jrt_thread_join_wait(thread: *mut JrtObjectHeader, mill
 /// `obj` must be a live, non-null object.
 unsafe fn wait_on(obj: *mut JrtObjectHeader, millis: i64, purpose: WaitFor) -> i32 {
     let millis = u64::try_from(millis).expect("Object.wait rejects a negative timeout");
+    // In a callback from C nothing can notify, so a timed wait lets its time pass with the
+    // monitor held, and returns as a wait may, without a notification.
+    if gc::in_callback() && millis != 0 {
+        // SAFETY: The caller passes a live object.
+        let word = unsafe { *gc::header_word(obj) };
+        if !with_tasks(|t| t.sched.holds_lock(ObjRef(obj as usize), word)) {
+            return MONITOR_NOT_OWNER;
+        }
+        if with_tasks(|t| t.sched.take_interrupt()) {
+            return MONITOR_INTERRUPTED;
+        }
+        std::thread::sleep(Duration::from_millis(millis));
+        return MONITOR_DONE;
+    }
     gc::with_gc_roots([obj], |_| {
         let waited = with_tasks(|t| {
             let timeout = if millis == 0 {
@@ -1059,6 +1108,7 @@ fn report_deadlock(t: &Tasks, waits: &[(TaskRef, Waiting)]) {
             Waiting::Stopped(Stop::Halt) => {
                 unreachable!("a halt ends the process before anything else is scheduled")
             }
+            Waiting::Io => unreachable!("a task that waits for I/O keeps a deadlock unreported"),
         };
         if let Some(frame) = t.waiting_frame(task) {
             let _ = writeln!(err, "      at {frame}");
@@ -1125,7 +1175,7 @@ impl Tasks {
     /// Records the task the scheduler just spawned, with its stack, what it runs and its
     /// `Thread`.
     fn attach(&mut self, task: TaskRef, stack: Stack, body: Body, thread: *mut JrtObjectHeader) {
-        let sp = preset(&stack, task.id());
+        let sp = preset(&stack, task.id(), self.start_fp_control);
         let index = usize::try_from(task.id()).expect("a task id fits in usize");
         if self.records.len() <= index {
             self.records.resize_with(index + 1, || None);
@@ -1259,8 +1309,14 @@ impl Tasks {
                     self.ending = Some(status);
                     return Ctx::Os;
                 }
+                Next::Poll => self.wait_for_io(Some(0)),
                 Next::Idle(deadline) => {
-                    if let Some(signal) = shutdown::idle_until(deadline, || Monotonic.now()) {
+                    if poller::hooks().is_some() {
+                        self.wait_for_io(deadline);
+                    } else if let Some(signal) = shutdown::idle_until(
+                        deadline.expect("only I/O is waited for with no deadline"),
+                        || Monotonic.now(),
+                    ) {
                         self.begin(Begin::Unpolled(signal));
                     }
                 }
@@ -1290,6 +1346,15 @@ impl Tasks {
                     self.begin(Begin::Unpolled(i32::from(signal)));
                 }
             }
+        }
+    }
+
+    /// Waits in the poller until `until`, readies the tasks whose I/O may have progressed, and
+    /// begins the shutdown for a signal that is pending.
+    fn wait_for_io(&mut self, until: Option<Nanos>) {
+        let hooks = poller::hooks().expect("a task waits for I/O through the registered paths");
+        if let Some(signal) = (hooks.wait)(until, &mut |task| self.sched.io_ready(task)) {
+            self.begin(Begin::Unpolled(signal));
         }
     }
 
@@ -1408,6 +1473,7 @@ impl Tasks {
             (fake, bounds)
         };
         self.current = to;
+        JRT_CURRENT_THREAD.store(*self.thread_slot(), Ordering::Relaxed);
         Switch {
             save_sp,
             load_sp,
@@ -1478,9 +1544,21 @@ fn transfer(to: Ctx) -> Option<i32> {
         if t.current == to {
             return None;
         }
-        Some(t.prepare_switch(to))
+        // Before anything changes hands: a callback from C never switches. The OS stack would
+        // only end the process, which this stack can do as well.
+        if gc::in_callback() {
+            match (to, t.ending) {
+                (Ctx::Os, Some(status)) => return Some(Err(status)),
+                _ => crate::upcalls::cannot_switch(),
+            }
+        }
+        Some(Ok(t.prepare_switch(to)))
     });
     if let Some(switch) = switch {
+        let switch = switch.unwrap_or_else(|status| std::process::exit(status));
+        // Read first: the sanitizer keeps `switch` on the fake stack, which it frees when a
+        // context departs for good.
+        let (save_sp, load_sp) = (switch.save_sp, switch.load_sp);
         #[cfg(jrt_asan)]
         // SAFETY: `fake_stack` is null or a slot in a live context's saved state, and the
         // bounds are those of the stack the routine resumes.
@@ -1494,7 +1572,7 @@ fn transfer(to: Ctx) -> Option<i32> {
         // SAFETY: `save_sp` is a slot in the static task state, which nothing changes before the
         // routine stores through it. `load_sp` is where `to` was suspended, or its preset first
         // frame.
-        unsafe { switch_stacks(switch.save_sp, switch.load_sp) };
+        unsafe { switch_stacks(save_sp, load_sp) };
         #[cfg(jrt_asan)]
         // SAFETY: This context was suspended through `fake_stack`, a slot whose record is boxed,
         // so it has not moved.
@@ -1573,6 +1651,7 @@ fn end_task() -> ! {
             .take()
             .expect("a running task has a record");
         t.current = Ctx::Ended;
+        JRT_CURRENT_THREAD.store(ptr::null_mut(), Ordering::Relaxed);
         while t.records.last().is_some_and(Option::is_none) {
             t.records.pop();
         }
@@ -1652,11 +1731,13 @@ pub(crate) fn reset() {
         .clear();
     JRT_MONITOR_TAG.store(tag_of(0), Ordering::Relaxed);
     JRT_THIN_LOCKS.store(0, Ordering::Relaxed);
+    JRT_CURRENT_THREAD.store(ptr::null_mut(), Ordering::Relaxed);
     END_CLAIMED.store(false, Ordering::SeqCst);
     assert!(
         !BORROWED.load(Ordering::Relaxed),
         "no scheduler borrow is live"
     );
+    poller::reset();
     // SAFETY: One thread runs the runtime, and no borrow is live.
     let tasks = unsafe { (*TASKS.0.get()).take() };
     if let Some(tasks) = tasks {
@@ -1711,18 +1792,36 @@ mod arch {
 
     /// The bytes `switch_stacks` holds below the general registers: ten 16-byte registers.
     const VECTORS: usize = 160;
-    /// Popped in this order by `switch_stacks` after the vector registers: the stack's lowest
-    /// reserved address, its limit and its base, then r15, r14, r13, r12, rsi, rdi, rbx, rbp,
-    /// then the return.
-    const WORDS: usize = 12;
+    /// Taken in this order by `switch_stacks` after the vector registers: the floating-point
+    /// settings and a word that keeps the stack aligned, the stack's lowest reserved address, its
+    /// limit and its base, then r15, r14, r13, r12, rsi, rdi, rbx, rbp, then the return.
+    const WORDS: usize = 14;
+    /// Where the floating-point settings lie above a context's `sp`.
+    const FP_CONTROL: usize = VECTORS;
     const FRAME: usize = VECTORS + WORDS * 8;
     const SAVED_RBP: usize = FRAME - 16;
     const RETURN: usize = FRAME - 8;
 
+    /// The running context's floating-point settings as the word `switch_stacks` saves: MXCSR in
+    /// the low half and the x87 control word above it.
+    pub(super) fn fp_control() -> usize {
+        let mut word = 0usize;
+        // SAFETY: The two stores write six bytes of the eight of the local.
+        unsafe {
+            std::arch::asm!(
+                "stmxcsr [{word}]",
+                "fnstcw [{word} + 4]",
+                word = in(reg) &raw mut word,
+                options(nostack, preserves_flags),
+            );
+        }
+        word
+    }
+
     /// Lays out a new task's stack so that the first switch to it returns into `task_entry`
-    /// with the task's id in `r12`, a zero frame pointer and the stack's own bounds. Returns
-    /// its `sp`.
-    pub(super) fn preset(stack: &Stack, id: u32) -> usize {
+    /// with the task's id in `r12`, a zero frame pointer, the settings `fp_control` and the
+    /// stack's own bounds. Returns its `sp`.
+    pub(super) fn preset(stack: &Stack, id: u32, fp_control: usize) -> usize {
         let top = stack.top() & !15;
         let entry = task_entry as extern "C" fn() as usize;
         // The stack has memory for its top alone, and Windows gives it more as it is used
@@ -1730,6 +1829,8 @@ mod arch {
         let reserved = stack.base.addr();
         let limit = (stack.top() - libc::STACK_COMMITTED).max(stack.low());
         let words: [usize; WORDS] = [
+            fp_control,
+            0,
             reserved,
             limit,
             top,
@@ -1770,6 +1871,12 @@ mod arch {
     /// Saves the callee-saved registers and the thread's stack bounds on the running stack,
     /// stores its stack pointer through `save_sp`, and resumes the stack suspended at `load_sp`.
     ///
+    /// The control bits of MXCSR and the x87 control word, which a call to C can change, are
+    /// saved and restored with them, and loaded only when the two contexts differ. The status
+    /// flags stay as they are: the C ABI lets any call change them. An x87 flag that is already
+    /// set would trap at once under a word that unmasks it, so such a load clears the flags
+    /// first.
+    ///
     /// # Safety
     /// `load_sp` must be a suspended context's `sp` or a preset one, and `save_sp` writable.
     #[unsafe(naked)]
@@ -1786,7 +1893,7 @@ mod arch {
             "push qword ptr gs:[0x08]",
             "push qword ptr gs:[0x10]",
             "push qword ptr gs:[0x1478]",
-            "sub rsp, 160",
+            "sub rsp, 176",
             "movaps [rsp], xmm6",
             "movaps [rsp + 16], xmm7",
             "movaps [rsp + 32], xmm8",
@@ -1797,8 +1904,31 @@ mod arch {
             "movaps [rsp + 112], xmm13",
             "movaps [rsp + 128], xmm14",
             "movaps [rsp + 144], xmm15",
+            "stmxcsr [rsp + {fp}]",
+            "fnstcw [rsp + {fp} + 4]",
+            "mov eax, [rsp + {fp}]",
+            "movzx r8d, word ptr [rsp + {fp} + 4]",
             "mov [rcx], rsp",
             "mov rsp, rdx",
+            // MXCSR takes the incoming control bits and keeps its flags, bits 0 to 5.
+            "mov r9d, [rsp + {fp}]",
+            "xor r9d, eax",
+            "and r9d, -64",
+            "jz 2f",
+            "xor eax, r9d",
+            "mov [rsp + {fp}], eax",
+            "ldmxcsr [rsp + {fp}]",
+            "2:",
+            "cmp r8w, [rsp + {fp} + 4]",
+            "je 4f",
+            "mov r8b, [rsp + {fp} + 4]",
+            "not r8b",
+            "test r8b, 0x3f",
+            "jz 3f",
+            "fnclex",
+            "3:",
+            "fldcw [rsp + {fp} + 4]",
+            "4:",
             "movaps xmm6, [rsp]",
             "movaps xmm7, [rsp + 16]",
             "movaps xmm8, [rsp + 32]",
@@ -1809,7 +1939,7 @@ mod arch {
             "movaps xmm13, [rsp + 112]",
             "movaps xmm14, [rsp + 128]",
             "movaps xmm15, [rsp + 144]",
-            "add rsp, 160",
+            "add rsp, 176",
             "pop qword ptr gs:[0x1478]",
             "pop qword ptr gs:[0x10]",
             "pop qword ptr gs:[0x08]",
@@ -1822,6 +1952,7 @@ mod arch {
             "pop rbx",
             "pop rbp",
             "ret",
+            fp = const FP_CONTROL,
         )
     }
 
@@ -1844,30 +1975,53 @@ mod arch {
 mod arch {
     use super::{Stack, task_main};
 
-    /// Popped in this order by `switch_stacks`: r15, r14, r13, r12, rbx, rbp, then the return.
-    const SAVED: usize = 7;
+    /// Taken in this order by `switch_stacks`: the floating-point settings, r15, r14, r13, r12,
+    /// rbx, rbp, then the return.
+    const SAVED: usize = 8;
+
+    /// The running context's floating-point settings as the word `switch_stacks` saves: MXCSR in
+    /// the low half and the x87 control word above it.
+    pub(super) fn fp_control() -> usize {
+        let mut word = 0usize;
+        // SAFETY: The two stores write six bytes of the eight of the local.
+        unsafe {
+            std::arch::asm!(
+                "stmxcsr [{word}]",
+                "fnstcw [{word} + 4]",
+                word = in(reg) &raw mut word,
+                options(nostack, preserves_flags),
+            );
+        }
+        word
+    }
 
     /// Lays out a new task's stack so that the first switch to it returns into `task_entry`
-    /// with the task's id in `r12` and a zero frame pointer. Returns its `sp`.
-    pub(super) fn preset(stack: &Stack, id: u32) -> usize {
+    /// with the task's id in `r12`, a zero frame pointer and the settings `fp_control`. Returns
+    /// its `sp`.
+    pub(super) fn preset(stack: &Stack, id: u32, fp_control: usize) -> usize {
         let top = stack.top() & !15;
         let entry = task_entry as extern "C" fn() as usize;
-        let words: [usize; SAVED] = [0, 0, 0, id as usize, 0, 0, entry];
+        let words: [usize; SAVED] = [fp_control, 0, 0, 0, id as usize, 0, 0, entry];
         let sp = top - size_of_val(&words);
         // SAFETY: The words lie at the top of a mapping no task runs on.
         unsafe { std::ptr::with_exposed_provenance_mut::<[usize; SAVED]>(sp).write(words) };
         sp
     }
 
-    /// The `rbp` a suspended context pushed, the sixth word above its `sp`.
+    /// The `rbp` a suspended context pushed, the seventh word above its `sp`.
     pub(super) fn saved_frame_pointer(sp: usize) -> usize {
-        // SAFETY: A suspended stack holds the six registers `switch_stacks` pushed above `sp`.
-        unsafe { std::ptr::with_exposed_provenance::<usize>(sp + 5 * 8).read() }
+        // SAFETY: A suspended stack holds what `switch_stacks` pushed above `sp`.
+        unsafe { std::ptr::with_exposed_provenance::<usize>(sp + 6 * 8).read() }
     }
 
     /// Saves the callee-saved registers on the running stack, stores its stack pointer through
-    /// `save_sp`, and resumes the stack suspended at `load_sp`. MXCSR and the x87 control word
-    /// are callee-saved too, but nothing a program runs changes them.
+    /// `save_sp`, and resumes the stack suspended at `load_sp`.
+    ///
+    /// The control bits of MXCSR and the x87 control word, which a call to C can change, are
+    /// saved and restored with them, and loaded only when the two contexts differ. The status
+    /// flags stay as they are: the C ABI lets any call change them. An x87 flag that is already
+    /// set would trap at once under a word that unmasks it, so such a load clears the flags
+    /// first.
     ///
     /// # Safety
     /// `load_sp` must be a suspended context's `sp` or a preset one, and `save_sp` writable.
@@ -1880,8 +2034,33 @@ mod arch {
             "push r13",
             "push r14",
             "push r15",
+            "sub rsp, 8",
+            "stmxcsr [rsp]",
+            "fnstcw [rsp + 4]",
+            "mov eax, [rsp]",
+            "movzx ecx, word ptr [rsp + 4]",
             "mov [rdi], rsp",
             "mov rsp, rsi",
+            // MXCSR takes the incoming control bits and keeps its flags, bits 0 to 5.
+            "mov edx, [rsp]",
+            "xor edx, eax",
+            "and edx, -64",
+            "jz 2f",
+            "xor eax, edx",
+            "mov [rsp], eax",
+            "ldmxcsr [rsp]",
+            "2:",
+            "cmp cx, [rsp + 4]",
+            "je 4f",
+            "mov cl, [rsp + 4]",
+            "not cl",
+            "test cl, 0x3f",
+            "jz 3f",
+            "fnclex",
+            "3:",
+            "fldcw [rsp + 4]",
+            "4:",
+            "add rsp, 8",
             "pop r15",
             "pop r14",
             "pop r13",
@@ -1910,18 +2089,31 @@ mod arch {
 mod arch {
     use super::{Stack, task_main};
 
-    /// The bytes `switch_stacks` saves: x19–x28, x29, x30 and d8–d15.
-    const FRAME: usize = 160;
+    /// The bytes `switch_stacks` saves: x19–x28, x29, x30, d8–d15 and FPCR, rounded up to the
+    /// stack's alignment.
+    const FRAME: usize = 176;
+
+    /// The running context's floating-point settings, FPCR. The status flags are in FPSR.
+    pub(super) fn fp_control() -> usize {
+        let fpcr: usize;
+        // SAFETY: Reading FPCR has no effect.
+        unsafe {
+            std::arch::asm!("mrs {}, fpcr", out(reg) fpcr, options(nomem, nostack, preserves_flags));
+        }
+        fpcr
+    }
 
     /// Lays out a new task's stack so that the first switch to it returns into `task_entry`
-    /// with the task's id in `x19` and a zero frame pointer. Returns its `sp`.
-    pub(super) fn preset(stack: &Stack, id: u32) -> usize {
+    /// with the task's id in `x19`, a zero frame pointer and the settings `fp_control`. Returns
+    /// its `sp`.
+    pub(super) fn preset(stack: &Stack, id: u32, fp_control: usize) -> usize {
         let top = stack.top() & !15;
         let sp = top - FRAME;
         let mut words = [0usize; FRAME / 8];
         words[0] = id as usize;
         // x29 at 80 stays 0; x30 at 88 is where `ret` goes.
         words[11] = task_entry as extern "C" fn() as usize;
+        words[20] = fp_control;
         // SAFETY: The words lie at the top of a mapping no task runs on.
         unsafe { std::ptr::with_exposed_provenance_mut::<[usize; FRAME / 8]>(sp).write(words) };
         sp
@@ -1934,16 +2126,18 @@ mod arch {
     }
 
     /// Saves the callee-saved registers on the running stack, stores its stack pointer through
-    /// `save_sp`, and resumes the stack suspended at `load_sp`. FPCR is not switched, because
-    /// AAPCS64 makes its mode bits global state that only support functions change, and nothing
-    /// a program runs calls one.
+    /// `save_sp`, and resumes the stack suspended at `load_sp`.
+    ///
+    /// FPCR, which a call to C can change, is saved and restored with them, and written only when
+    /// the two contexts differ. The status flags in FPSR stay as they are: the C ABI lets any
+    /// call change them.
     ///
     /// # Safety
     /// `load_sp` must be a suspended context's `sp` or a preset one, and `save_sp` writable.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn switch_stacks(save_sp: *mut usize, load_sp: usize) {
         core::arch::naked_asm!(
-            "sub sp, sp, #160",
+            "sub sp, sp, #176",
             "stp x19, x20, [sp, #0]",
             "stp x21, x22, [sp, #16]",
             "stp x23, x24, [sp, #32]",
@@ -1954,9 +2148,16 @@ mod arch {
             "stp d10, d11, [sp, #112]",
             "stp d12, d13, [sp, #128]",
             "stp d14, d15, [sp, #144]",
-            "mov x9, sp",
-            "str x9, [x0]",
+            "mrs x9, fpcr",
+            "str x9, [sp, #160]",
+            "mov x10, sp",
+            "str x10, [x0]",
             "mov sp, x1",
+            "ldr x10, [sp, #160]",
+            "cmp x9, x10",
+            "b.eq 2f",
+            "msr fpcr, x10",
+            "2:",
             "ldp x19, x20, [sp, #0]",
             "ldp x21, x22, [sp, #16]",
             "ldp x23, x24, [sp, #32]",
@@ -1967,7 +2168,7 @@ mod arch {
             "ldp d10, d11, [sp, #112]",
             "ldp d12, d13, [sp, #128]",
             "ldp d14, d15, [sp, #144]",
-            "add sp, sp, #160",
+            "add sp, sp, #176",
             "ret",
         )
     }
@@ -1989,7 +2190,12 @@ mod arch {
 mod arch {
     use super::Stack;
 
-    pub(super) fn preset(_stack: &Stack, _id: u32) -> usize {
+    /// No switch saves them here.
+    pub(super) fn fp_control() -> usize {
+        0
+    }
+
+    pub(super) fn preset(_stack: &Stack, _id: u32, _fp_control: usize) -> usize {
         panic!("task stacks switch on x86-64 and aarch64 only")
     }
 
@@ -2002,7 +2208,7 @@ mod arch {
     }
 }
 
-use arch::{preset, saved_frame_pointer, switch_stacks};
+use arch::{fp_control, preset, saved_frame_pointer, switch_stacks};
 
 /// AddressSanitizer's fiber interface, which tells it which stack is running, so its view of the
 /// stack and its fake stacks follow each switch.
@@ -2134,7 +2340,7 @@ pub static JRT_HOOK_TASK_PATHS: Cooperative = Cooperative {
     hook_wait: Some(hooked_wait),
     main_returned,
     identity_hash,
-    current_thread,
+    reserved: 0,
     set_current_thread,
     init_begin,
     init_end,
@@ -2155,6 +2361,10 @@ static SLICE_END: AtomicU64 = AtomicU64::new(0);
 /// way. A pending signal begins the shutdown, keeping the running task alive. After that the poll
 /// returns at once until the running slice ends, and then lets the others run ([`give_way`]).
 pub(crate) fn poll_signal() {
+    // In a callback from C a signal waits for C to return.
+    if gc::in_callback() {
+        return;
+    }
     let signal = shutdown::pending_signal();
     let now = Monotonic.now();
     if signal.is_none() && now < SLICE_END.load(Ordering::Relaxed) {
@@ -2281,11 +2491,99 @@ fn give_way(now: Nanos) {
 }
 
 /// Runs `switch`, which lets other tasks run, with `root` and the pending exception kept alive.
-fn rooted(root: *mut gc::JrtObjectHeader, switch: impl FnOnce()) {
+pub(crate) fn rooted<R>(root: *mut gc::JrtObjectHeader, switch: impl FnOnce() -> R) -> R {
     let pending = gc::get_pending_exception();
     gc::set_pending_exception(ptr::null_mut());
-    gc::with_gc_roots([root, pending], |_| switch());
+    let result = gc::with_gc_roots([root, pending], |_| switch());
     gc::set_pending_exception(pending);
+    result
+}
+
+/// The running task, in a program that can start one.
+#[cfg(target_os = "linux")]
+pub(crate) fn current_task() -> TaskRef {
+    with_tasks(|t| t.sched.running())
+}
+
+/// Parks the running task until its I/O may have progressed, its time comes, or, for a virtual
+/// thread, it is interrupted. Returns which.
+#[cfg(target_os = "linux")]
+pub(crate) fn park_io(wait: IoWait, timeout: Timeout) -> Wake {
+    with_tasks(|t| match t.sched.io_block(wait, timeout) {
+        Outcome::Done(wake) => Ok(wake),
+        Outcome::Blocked => Err(t.decide()),
+    })
+    .unwrap_or_else(block_on)
+}
+
+/// [`park_io`] in a callback from C, which keeps the thread: the whole program waits until `fd`
+/// may have progressed in `direction`, or its time comes. A call that is `queued` waits for the
+/// call of another task, which cannot run, so only its time ends that. A signal waits for C.
+#[cfg(target_os = "linux")]
+pub(crate) fn hold_for_io(
+    fd: i32,
+    direction: Direction,
+    queued: bool,
+    wait: IoWait,
+    timeout: Timeout,
+) -> Wake {
+    if !queued
+        && wait == IoWait::Virtual
+        && with_tasks(|t| t.sched.is_interrupted(t.sched.running()))
+    {
+        return Wake::Interrupted;
+    }
+    if queued && timeout == Timeout::Never {
+        crate::upcalls::cannot_switch();
+    }
+    // `poll` leaves out an entry with a negative descriptor.
+    let mut poll = libc::pollfd {
+        fd: if queued { -1 } else { fd },
+        events: match direction {
+            Direction::In => libc::POLLIN,
+            Direction::Out => libc::POLLOUT,
+        },
+        revents: 0,
+    };
+    loop {
+        let millis = match timeout {
+            Timeout::Never => -1,
+            Timeout::At(until) => {
+                let left = until.saturating_sub(Monotonic.now());
+                if left == 0 {
+                    return Wake::TimedOut;
+                }
+                // Rounded up, so the wait does not end early.
+                i32::try_from(left.div_ceil(1_000_000)).unwrap_or(i32::MAX)
+            }
+        };
+        // SAFETY: One `pollfd`, a live local.
+        match unsafe { libc::poll(&mut poll, 1, millis) } {
+            0 => {}
+            1.. => return Wake::Io,
+            _ => assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EINTR),
+                "poll on one entry succeeds"
+            ),
+        }
+    }
+}
+
+/// Readies a task parked by [`park_io`].
+#[cfg(target_os = "linux")]
+pub(crate) fn io_ready(task: TaskRef) {
+    with_tasks(|t| t.sched.io_ready(task));
+}
+
+/// Lets the others run when the running slice has ended, so that a task whose calls never wait
+/// does not keep the only thread.
+#[cfg(target_os = "linux")]
+pub(crate) fn give_way_if_due() {
+    let now = Monotonic.now();
+    if now >= SLICE_END.load(Ordering::Relaxed) {
+        give_way(now);
+    }
 }
 
 fn switch_slice(now: Nanos) {
@@ -2376,6 +2674,9 @@ fn does_not_block(fd: i32) -> bool {
 /// slice end and whenever another task is ready, and otherwise waits at most one slice at a time,
 /// so a hook that sleeps, or that another task wakes, runs while this one waits.
 fn hooked_wait(wait: Wait) {
+    if gc::in_callback() {
+        return wait_in_callback(wait);
+    }
     let (mut poll, until, root) = match wait {
         Wait::Open { path, root } => {
             if let Some(signal) = shutdown::pending_signal() {
@@ -2453,6 +2754,28 @@ fn hooked_wait(wait: Wait) {
     gc::set_pending_exception(pending);
 }
 
+/// [`hooked_wait`] in a callback from C, which keeps the thread: it blocks, or leaves the
+/// caller to block, and a signal waits for C to return.
+fn wait_in_callback(wait: Wait) {
+    match wait {
+        Wait::Open { .. } | Wait::Hooks(_) => {}
+        Wait::Ready { fd, events, .. } => {
+            let mut poll = libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            };
+            // A failure is the caller's to find.
+            // SAFETY: One `pollfd`, a live local.
+            unsafe { libc::poll(&mut poll, 1, -1) };
+        }
+        Wait::Until(Some(until)) => {
+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+        }
+        Wait::Until(None) => crate::upcalls::cannot_switch(),
+    }
+}
+
 /// [`shutdown::Wait::Hooks`].
 fn about_the_hooks(ask: shutdown::Hooks) {
     match ask {
@@ -2464,6 +2787,29 @@ fn about_the_hooks(ask: shutdown::Hooks) {
             rooted(ptr::null_mut(), || switch_slice(now));
         }
     }
+}
+
+/// The lowest usable address of the running stack, in a program that calls C.
+pub(crate) fn running_stack_low() -> usize {
+    with_tasks(|t| match t.current {
+        Ctx::Os => limits::native_stack_low(),
+        Ctx::Task(id) => t.record(id).stack.low(),
+        Ctx::Ended => panic!("an ended task calls no C"),
+    })
+}
+
+/// The smallest guard below a task's stack in a program that calls C. A C function's frame may be
+/// larger than a page, and task stacks lie next to each other.
+const C_GUARD: usize = 64 * 1024;
+
+/// Widens the guard of every task stack mapped from now on. The synthesized `main` of a program
+/// that calls C and can start a task calls this after [`jrt_set_task_runner`].
+#[unsafe(no_mangle)]
+pub extern "C" fn jrt_native_task_guard() {
+    with_tasks(|t| {
+        assert!(t.shape.is_none(), "no task has started");
+        t.page = t.page.max(C_GUARD);
+    });
 }
 
 #[cfg(test)]
@@ -2517,6 +2863,40 @@ mod tests {
         while jrt_task_live() > 0 {
             jrt_task_yield();
         }
+    }
+
+    /// A `Thread` the slot can hold. Nothing collects, so nothing reads it.
+    fn fake_thread(n: usize) -> *mut JrtObjectHeader {
+        ptr::without_provenance_mut(n * 16)
+    }
+
+    fn loaded() -> *mut JrtObjectHeader {
+        JRT_CURRENT_THREAD.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn the_current_thread_slot_follows_the_running_task() {
+        fn body() {
+            assert_eq!(loaded(), ptr::null_mut(), "a new task has not asked");
+            jrt_set_current_thread(fake_thread(2));
+            assert_eq!(loaded(), fake_thread(2));
+            jrt_task_yield();
+            assert_eq!(loaded(), fake_thread(2));
+            log("body ran");
+        }
+        with_runner(|| {
+            assert_eq!(loaded(), ptr::null_mut());
+            jrt_set_current_thread(fake_thread(1));
+            spawn(body);
+            assert_eq!(loaded(), fake_thread(1), "a start does not switch");
+            jrt_task_yield();
+            assert_eq!(loaded(), fake_thread(1));
+            yield_until_done();
+            assert_eq!(loaded(), fake_thread(1), "after a task ended");
+            assert_eq!(take_log(), ["body ran"]);
+        });
+        assert_eq!(loaded(), ptr::null_mut(), "a reset clears the slot");
     }
 
     #[test]
@@ -2666,6 +3046,10 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "inline assembly")]
+    #[expect(
+        clippy::redundant_closure,
+        reason = "an `extern \"C\"` function does not coerce to `fn()`"
+    )]
     fn finished_stacks_are_reused_up_to_the_pool_cap() {
         with_runner(|| {
             let many = POOL_CAP + 8;

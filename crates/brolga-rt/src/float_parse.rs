@@ -4,7 +4,7 @@
 use crate::gc::{
     JrtObjectHeader, runtime_class_meta, string_utf16_slice, throw_out_of_memory, with_gc_roots,
 };
-use crate::{Piece, jrt_check_null, throw_builtin_with_msg, throw_builtin_with_pieces};
+use crate::{Piece, fp_control, jrt_check_null, throw_builtin_with_msg, throw_builtin_with_pieces};
 
 /// The target format of a parse.
 #[derive(Clone, Copy)]
@@ -89,10 +89,12 @@ fn parse_ascii(text: &[u8], format: Format) -> Result<f64, ParseError> {
         Some((b'+', rest)) => (false, rest),
         _ => (false, text),
     };
-    let sign = if negative { -1.0 } else { 1.0 };
+    // Negation flips the sign bit. A multiplication by -1 would compute, and could lose a
+    // subnormal under settings that a call to C left.
+    let signed = |magnitude: f64| if negative { -magnitude } else { magnitude };
     match body {
         b"NaN" => return Ok(f64::NAN),
-        b"Infinity" => return Ok(sign * f64::INFINITY),
+        b"Infinity" => return Ok(signed(f64::INFINITY)),
         _ => {}
     }
     let body = match body.last() {
@@ -103,7 +105,7 @@ fn parse_ascii(text: &[u8], format: Format) -> Result<f64, ParseError> {
         [b'0', b'x' | b'X', rest @ ..] => parse_hex(rest, format)?,
         _ => parse_decimal(body, format)?,
     };
-    Ok(sign * magnitude)
+    Ok(signed(magnitude))
 }
 
 fn digits(text: &[u8], pred: fn(&u8) -> bool) -> usize {
@@ -136,12 +138,15 @@ fn parse_decimal(text: &[u8], format: Format) -> Result<f64, ParseError> {
     if pos != text.len() {
         return Err(ParseError::Malformed);
     }
-    // The text is now a decimal literal that Rust's correctly rounded parser accepts as is.
+    // The text is now a decimal literal that Rust's correctly rounded parser accepts as is. It
+    // computes short ones with `double`s, so it rounds correctly only when the processor rounds
+    // to nearest.
     let literal = std::str::from_utf8(text).expect("ASCII");
-    Ok(match format {
-        Format::Double => literal.parse::<f64>().expect("validated decimal literal"),
-        Format::Float => f64::from(literal.parse::<f32>().expect("validated decimal literal")),
-    })
+    let value = match format {
+        Format::Double => fp_control::in_ieee(|| literal.parse::<f64>()),
+        Format::Float => fp_control::in_ieee(|| literal.parse::<f32>().map(f64::from)),
+    };
+    Ok(value.expect("validated decimal literal"))
 }
 
 /// The part after `0x`: `HexDigits [. HexDigits] BinaryExponent`, unsigned.
@@ -239,7 +244,9 @@ fn round_binary(mantissa: u64, scale: i64, sticky: bool, format: Format) -> f64 
     let fraction = significand & ((1u64 << fraction_bits) - 1);
     match format {
         Format::Double => f64::from_bits(biased << 52 | fraction),
-        Format::Float => f64::from(f32::from_bits((biased << 23 | fraction) as u32)),
+        Format::Float => {
+            fp_control::in_ieee(|| f64::from(f32::from_bits((biased << 23 | fraction) as u32)))
+        }
     }
 }
 
@@ -334,7 +341,9 @@ pub unsafe extern "C" fn jrt_parse_double(s: *const JrtObjectHeader) -> f64 {
 pub unsafe extern "C" fn jrt_parse_float(s: *const JrtObjectHeader) -> f32 {
     let _entry = crate::throw_guard::enter_runtime_entry!(jrt_parse_float);
     // SAFETY: Forwarded caller guarantee.
-    unsafe { parse_string(s, Format::Float) as f32 }
+    let value = unsafe { parse_string(s, Format::Float) };
+    // A subnormal `float` is a normal `double`, which flush-to-zero would drop here.
+    fp_control::in_ieee(|| value as f32)
 }
 
 #[cfg(test)]

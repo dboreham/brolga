@@ -21,7 +21,7 @@ package java.util;
 
 
 class UnmodifiableSequencedCollection<E> extends UnmodifiableCollection<E> implements SequencedCollection<E> {
-    private final boolean emptyReportsAbsence;
+    final boolean emptyReportsAbsence;
 
     UnmodifiableSequencedCollection(SequencedCollection<? extends E> underlyingCollection) {
         this(underlyingCollection, false);

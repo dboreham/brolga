@@ -120,6 +120,14 @@ impl Volume {
     pub fn resource_fork(&self, _file: &Path) -> Vec<u8> {
         match *self {}
     }
+
+    pub fn change(&self, _tool: &[&str], _file: &Path) {
+        match *self {}
+    }
+
+    pub fn details(&self, _file: &Path, _is_now: impl Fn(i64) -> bool) -> String {
+        match *self {}
+    }
 }
 
 pub fn end_connection(_fd: BorrowedFd<'_>) -> bool {

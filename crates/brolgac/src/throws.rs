@@ -2078,6 +2078,7 @@ fn build_function_model(
 
                 match call_target {
                     CallTarget::Erased
+                    | CallTarget::CurrentThread
                     | CallTarget::Inline(InlineStringCall::Length | InlineStringCall::IsEmpty) => {}
                     CallTarget::Inline(InlineStringCall::CharAt) => {
                         runtime_sites.push(RuntimeSite {
@@ -2087,6 +2088,9 @@ fn build_function_model(
                             mask: universe.must_singleton(CLS_SIOOBE),
                             target: target.clone(),
                         });
+                    }
+                    CallTarget::Inline(InlineStringCall::HashCode) => {
+                        record_runtime!("jrt_string_hash_code", recv_handled);
                     }
                     CallTarget::Runtime(rt_sym) => {
                         record_runtime!(rt_sym, recv_handled);

@@ -98,7 +98,6 @@ public final class TemporalAdjusters {
     private TemporalAdjusters() {
     }
 
-    //-----------------------------------------------------------------------
     /**
      * Obtains an adjuster that adjusts the date part of a temporal with a function on
      * {@code LocalDate}. The temporal's date is converted to a {@code LocalDate}, passed to the
@@ -109,11 +108,7 @@ public final class TemporalAdjusters {
      */
     public static TemporalAdjuster ofDateAdjuster(UnaryOperator<LocalDate> dateBasedAdjuster) {
         Objects.requireNonNull(dateBasedAdjuster, "dateBasedAdjuster");
-        return temporal -> {
-            LocalDate input = LocalDate.from(temporal);
-            LocalDate output = dateBasedAdjuster.apply(input);
-            return temporal.with(output);
-        };
+        return temporal -> temporal.with(dateBasedAdjuster.apply(LocalDate.from(temporal)));
     }
 
     //-----------------------------------------------------------------------

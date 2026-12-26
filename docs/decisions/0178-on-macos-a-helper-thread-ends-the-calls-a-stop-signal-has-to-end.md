@@ -32,7 +32,7 @@ The owner agreed to the helper thread on 2026-12-21.
 - Probes on a Mac (M5 Ultra, macOS 27.2, #535): a signal just before `pselect` ends the wait, also beside a helper thread. A write of 512 bytes goes through once `pselect` reports room. A repeated tick ends a write to a full pipe, socket, terminal and FIFO, and an open of a FIFO, within 22 to 24 ms. A write of 1 MiB to an empty pipe returns the 65,536 bytes it moved.
 - On the same Mac the system enforces `RLIMIT_AS` and reports infinity when nothing is set. A new process already has about 466 GiB mapped.
 - On the same Mac, `main` at `5692b52` passes the signal, hook, terminal and pipe tests against the JVM there, apart from 57 that are marked as needing Linux. In four of the shutdown cases the JVM never ends, because a hook's `close` waits for the blocked read or write of `main`. A compiled program ends there and prints what the JVM prints on Linux.
-- On the same Mac, a program with three hooks ran under a limit of 4 MiB to 8 GiB above the smallest one that macOS accepts. From 16 MiB on every hook runs. At 4 and 8 MiB the program says that the hooks cannot run.
+- On the same Mac, a program with three hooks ran under a limit of 4 MiB to 8 GiB above the smallest one that macOS accepts. From 16 MiB on every hook runs. At 4 and 8 MiB the program says that the hooks cannot run. At 2 MiB or less it does not start at all: the system refuses the limit or fails in its own start-up, before the runtime can say anything.
 - The build `test-macos-waits` runs the macOS path on Linux. `runtime/macos_waits.rs` compares it with the JVM under a library that raises signals at chosen instructions. Of 17 faults planted in the waits, each is caught in every build that its test covers.
 
 ## What is given up

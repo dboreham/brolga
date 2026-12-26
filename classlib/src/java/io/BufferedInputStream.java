@@ -47,7 +47,10 @@ public class BufferedInputStream extends FilterInputStream {
         if (buf == null || localIn == null) {
             throw new IOException("Stream closed");
         }
-        return count - pos + localIn.available();
+        int more = localIn.available();
+        long sum = (long) count - pos + more;
+        // As the JVM answers a sum past an int and a negative count (FilesAvailable).
+        return more < 0 || sum > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) sum;
     }
 
     @Override

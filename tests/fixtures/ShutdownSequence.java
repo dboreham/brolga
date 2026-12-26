@@ -1,5 +1,6 @@
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -369,6 +370,38 @@ public class ShutdownSequence {
                 System.out.println("ready");
                 out.write(bytes);
                 System.out.println("main wrote");
+                mainDone = true;
+            }
+            // The same for the standard streams, which a hook closes through another stream on them.
+            case "closedStandardIn" -> {
+                FileInputStream in = new FileInputStream(FileDescriptor.in);
+                hook("hook", () -> {
+                    try {
+                        new FileInputStream(FileDescriptor.in).close();
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                    awaitMain();
+                });
+                System.out.println("ready");
+                byte[] bytes = new byte[64];
+                int count = in.read(bytes);
+                System.out.println("main " + new String(bytes, 0, count));
+                mainDone = true;
+            }
+            case "closedStandardOut" -> {
+                byte[] bytes = new byte[1_000_000];
+                Arrays.fill(bytes, (byte) 'x');
+                hook("hook", () -> {
+                    try {
+                        new FileOutputStream(FileDescriptor.out).close();
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                    awaitMain();
+                });
+                System.out.println("ready");
+                System.out.write(bytes, 0, bytes.length);
                 mainDone = true;
             }
             // close returns at once, but a transfer under way keeps its end of the FIFO open: the

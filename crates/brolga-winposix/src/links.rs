@@ -107,8 +107,14 @@ fn open_unfollowed(path: &[u16]) -> HANDLE {
 /// so the target is looked at now: a link made before its folder exists is a link to a file.
 pub unsafe fn symlink(target: *const c_char, path: *const c_char) -> c_int {
     // SAFETY: The caller's C strings.
+    unsafe { symlinkat(target, AT_FDCWD, path) }
+}
+
+/// [`symlink`] for a `path` that starts at the open folder `folder`.
+pub unsafe fn symlinkat(target: *const c_char, folder: c_int, path: *const c_char) -> c_int {
+    // SAFETY: The caller's C strings.
     let (link, text) = unsafe {
-        let link = match wide_path_at(AT_FDCWD, path) {
+        let link = match wide_path_at(folder, path) {
             Ok(link) => link,
             Err(error) => return fail(error),
         };

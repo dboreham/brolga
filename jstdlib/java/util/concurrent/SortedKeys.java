@@ -75,7 +75,7 @@ final class SortedKeys<K> extends AbstractSet<K> implements NavigableSet<K> {
 
     @Override
     public boolean equals(Object o) {
-        return SortedRange.sameElements(this, this, o);
+        return SortedRange.sameElements(this, o);
     }
 
     @Override

@@ -21,8 +21,10 @@ public abstract class Enum<E extends Enum<E>> implements Comparable<E>, java.io.
     @SuppressWarnings("unchecked")
     public final Class<E> getDeclaringClass() {
         Class<?> type = getClass();
-        Class<?> parent = type.getSuperclass();
-        return (Class<E>) (parent == Enum.class ? type : parent);
+        while (type.getSuperclass() != Enum.class) {
+            type = type.getSuperclass();
+        }
+        return (Class<E>) type;
     }
 
     @Override

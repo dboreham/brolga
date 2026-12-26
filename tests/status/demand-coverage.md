@@ -175,7 +175,6 @@ Rules are tried in order, from `tests/status/demand-scope.toml`. A reference non
 | deferred past 0.1 | small concurrent classes (#431) | `java.util.concurrent.ExecutorCompletionService`; `java.util.concurrent.atomic.AtomicMarkableReference`; `java.util.concurrent.atomic.AtomicStampedReference`; `java.util.concurrent.locks.AbstractOwnableSynchronizer`; `unconfigurableExecutorService` of `java.util.concurrent.Executors` | decision 0153 |
 | deferred past 0.1 | logging configuration (#180) | `java.util.logging.LogManager`; `java.util.logging.FileHandler` | decision 0153 |
 | deferred past 0.1 | starting other programs (#424) | `java.lang.ProcessBuilder`; `java.lang.Process`; `java.lang.ProcessHandle`; `exec` of `java.lang.Runtime` | decision 0153 |
-| deferred past 0.1 | StackWalker (#425) | `java.lang.StackWalker` | decision 0153 |
 | deferred past 0.1 | BreakIterator, Collator and Normalizer (#426) | `java.text.BreakIterator`; `java.text.Collator`; `java.text.Normalizer` | decision 0153 |
 | deferred past 0.1 | SecureRandom and key stores (#427, #430) | `java.security.SecureRandom`; `java.security.KeyStore`; `java.security.KeyStoreException`; `java.security.Key`; `java.security.InvalidParameterException` | decision 0153 |
 | deferred past 0.1 | file watching (#428) | `java.nio.file.WatchService`; `java.nio.file.WatchKey`; `java.nio.file.WatchEvent`; `java.nio.file.Watchable`; `java.nio.file.StandardWatchEventKinds`; `newWatchService`, `register` of `java.nio.file.Path`, `java.nio.file.FileSystem` | decision 0153 |

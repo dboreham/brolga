@@ -414,7 +414,11 @@ mod tests {
         h.interrupt(a);
         h.unpark(a);
         assert_eq!(h.sleep(10), Outcome::Blocked);
-        assert_eq!(h.next(), Next::Idle(10), "the stopped tasks stay stopped");
+        assert_eq!(
+            h.next(),
+            Next::Idle(Some(10)),
+            "the stopped tasks stay stopped"
+        );
         h.set_time(10);
         h.resume(hooks[0], Wake::TimedOut);
         h.terminate();

@@ -148,8 +148,8 @@ class DateTimeBuilder
      * The parsed day period such as "in the afternoon", or null.
      */
     DayPeriod dayPeriod;
-    /** Whether the day period picked the half of the day for an hour of AM/PM, so it needs no check. */
-    private boolean dayPeriodPickedHalf;
+    /** Whether the day period went into the hour of day with an hour of AM/PM, so it needs no check. */
+    private boolean dayPeriodCombined;
 
     //-----------------------------------------------------------------------
     /**
@@ -222,7 +222,7 @@ class DateTimeBuilder
             date = date.plus(excessDays);
             excessDays = Period.ZERO;
         }
-        if (dayPeriod != null && !dayPeriodPickedHalf && time != null && resolverStyle != ResolverStyle.LENIENT
+        if (dayPeriod != null && !dayPeriodCombined && time != null && resolverStyle != ResolverStyle.LENIENT
                 && !dayPeriod.includes(time.getHour() * 60 + time.getMinute())) {
             throw new DateTimeException("Conflict found: Resolved time " + time + " conflicts with " + dayPeriod);
         }
@@ -335,146 +335,170 @@ class DateTimeBuilder
         }
     }
 
+    /**
+     * Turns the parsed time fields into the fields a time is built from. The order decides which
+     * fault a text with several is reported for, and is the JVM's by probe.
+     */
     private void mergeTime(ResolverStyle resolverStyle) {
-        if (fieldValues.containsKey(CLOCK_HOUR_OF_DAY)) {
-            long ch = fieldValues.remove(CLOCK_HOUR_OF_DAY);
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                if (resolverStyle == ResolverStyle.SMART && ch == 0) {
-                    // ok
-                } else {
-                    CLOCK_HOUR_OF_DAY.checkValidValue(ch);
-                }
-            }
-            addFieldValue(CLOCK_HOUR_OF_DAY, HOUR_OF_DAY, ch == 24 ? 0 : ch);
+        boolean lenient = resolverStyle == ResolverStyle.LENIENT;
+        mergeClockHour(resolverStyle, CLOCK_HOUR_OF_DAY, HOUR_OF_DAY, 24);
+        mergeClockHour(resolverStyle, CLOCK_HOUR_OF_AMPM, HOUR_OF_AMPM, 12);
+        mergeHalfDay(lenient);
+        splitCountsOfDay(lenient);
+        mergeFractionsIntoNanos(lenient);
+        mergeDayPeriodHour(lenient);
+        mergeFractionsWithoutNanos();
+        if (!lenient) {
+            checkUnusedTimeFields();
         }
-        if (fieldValues.containsKey(CLOCK_HOUR_OF_AMPM)) {
-            long ch = fieldValues.remove(CLOCK_HOUR_OF_AMPM);
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                if (resolverStyle == ResolverStyle.SMART && ch == 0) {
-                    // ok
-                } else {
-                    CLOCK_HOUR_OF_AMPM.checkValidValue(ch);
-                }
-            }
-            addFieldValue(CLOCK_HOUR_OF_AMPM, HOUR_OF_AMPM, ch == 12 ? 0 : ch);
+    }
+
+    /** A clock hour ends on {@code last} where the hour field starts at zero. A smart parse takes 0 too. */
+    private void mergeClockHour(ResolverStyle resolverStyle, ChronoField clock, ChronoField hour, int last) {
+        Long value = fieldValues.remove(clock);
+        if (value == null) {
+            return;
         }
-        if (resolverStyle != ResolverStyle.LENIENT) {
-            if (fieldValues.containsKey(AMPM_OF_DAY)) {
-                AMPM_OF_DAY.checkValidValue(fieldValues.get(AMPM_OF_DAY));
-            }
-            if (fieldValues.containsKey(HOUR_OF_AMPM)) {
-                HOUR_OF_AMPM.checkValidValue(fieldValues.get(HOUR_OF_AMPM));
-            }
+        if (resolverStyle == ResolverStyle.STRICT || resolverStyle == ResolverStyle.SMART && value != 0) {
+            clock.checkValidValue(value);
         }
-        if (dayPeriod != null && !fieldValues.containsKey(AMPM_OF_DAY) && fieldValues.containsKey(HOUR_OF_AMPM)) {
-            // The period picks the half of the day: the morning half if its clock time lies in the
-            // period, else the afternoon half if that does, else the morning half.
-            long hap = fieldValues.remove(HOUR_OF_AMPM);
-            Long moh = fieldValues.get(MINUTE_OF_HOUR);
-            long minute = Math.floorMod(hap, 12L) * 60 + (moh == null ? 0 : moh);
-            long ap = !dayPeriod.includes(minute) && dayPeriod.includes(minute + 720) ? 1 : 0;
-            addFieldValue(HOUR_OF_AMPM, HOUR_OF_DAY, ap * 12 + hap);
-            dayPeriodPickedHalf = true;
+        addFieldValue(clock, hour, value == last ? 0 : value);
+    }
+
+    private long takeField(ChronoField field, boolean lenient) {
+        long value = fieldValues.remove(field);
+        if (!lenient) {
+            field.checkValidValue(value);
         }
+        return value;
+    }
+
+    private void checkField(ChronoField field) {
+        Long value = fieldValues.get(field);
+        if (value != null) {
+            field.checkValidValue(value);
+        }
+    }
+
+    /** AM/PM and the hour within it make the hour of the day. */
+    private void mergeHalfDay(boolean lenient) {
         if (fieldValues.containsKey(AMPM_OF_DAY) && fieldValues.containsKey(HOUR_OF_AMPM)) {
-            long ap = fieldValues.remove(AMPM_OF_DAY);
-            long hap = fieldValues.remove(HOUR_OF_AMPM);
-            addFieldValue(AMPM_OF_DAY, HOUR_OF_DAY, ap * 12 + hap);
+            long half = takeField(AMPM_OF_DAY, lenient);
+            long hour = takeField(HOUR_OF_AMPM, lenient);
+            addFieldValue(AMPM_OF_DAY, HOUR_OF_DAY, Math.addExact(Math.multiplyExact(half, 12), hour));
         }
-//        if (timeFields.containsKey(HOUR_OF_DAY) && timeFields.containsKey(MINUTE_OF_HOUR)) {
-//            long hod = timeFields.remove(HOUR_OF_DAY);
-//            long moh = timeFields.remove(MINUTE_OF_HOUR);
-//            addFieldValue(MINUTE_OF_DAY, hod * 60 + moh);
-//        }
-//        if (timeFields.containsKey(MINUTE_OF_DAY) && timeFields.containsKey(SECOND_OF_MINUTE)) {
-//            long mod = timeFields.remove(MINUTE_OF_DAY);
-//            long som = timeFields.remove(SECOND_OF_MINUTE);
-//            addFieldValue(SECOND_OF_DAY, mod * 60 + som);
-//        }
+    }
+
+    /** Splits each field that counts from midnight. A negative count gives negative parts. */
+    private void splitCountsOfDay(boolean lenient) {
         if (fieldValues.containsKey(NANO_OF_DAY)) {
-            long nod = fieldValues.remove(NANO_OF_DAY);
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                NANO_OF_DAY.checkValidValue(nod);
-            }
-            // brolgac: straight to the clock fields, so a conflict names the field the JDK names.
-            addFieldValue(NANO_OF_DAY, HOUR_OF_DAY, nod / 3600000000000L);
-            addFieldValue(NANO_OF_DAY, MINUTE_OF_HOUR, (nod / 60000000000L) % 60);
-            addFieldValue(NANO_OF_DAY, SECOND_OF_MINUTE, (nod / 1000000000L) % 60);
-            addFieldValue(NANO_OF_DAY, NANO_OF_SECOND, nod % 1000000000L);
+            long nanos = takeField(NANO_OF_DAY, lenient);
+            splitSeconds(NANO_OF_DAY, nanos / 1_000_000_000);
+            addFieldValue(NANO_OF_DAY, NANO_OF_SECOND, nanos % 1_000_000_000);
         }
         if (fieldValues.containsKey(MICRO_OF_DAY)) {
-            long cod = fieldValues.remove(MICRO_OF_DAY);
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                MICRO_OF_DAY.checkValidValue(cod);
-            }
-            addFieldValue(MICRO_OF_DAY, SECOND_OF_DAY, cod / 1000000L);
-            addFieldValue(MICRO_OF_DAY, MICRO_OF_SECOND, cod % 1000000L);
+            long micros = takeField(MICRO_OF_DAY, lenient);
+            addFieldValue(MICRO_OF_DAY, SECOND_OF_DAY, micros / 1_000_000);
+            addFieldValue(MICRO_OF_DAY, MICRO_OF_SECOND, micros % 1_000_000);
         }
         if (fieldValues.containsKey(MILLI_OF_DAY)) {
-            long lod = fieldValues.remove(MILLI_OF_DAY);
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                MILLI_OF_DAY.checkValidValue(lod);
-            }
-            addFieldValue(MILLI_OF_DAY, SECOND_OF_DAY, lod / 1000);
-            addFieldValue(MILLI_OF_DAY, MILLI_OF_SECOND, lod % 1000);
+            long millis = takeField(MILLI_OF_DAY, lenient);
+            addFieldValue(MILLI_OF_DAY, SECOND_OF_DAY, millis / 1_000);
+            addFieldValue(MILLI_OF_DAY, MILLI_OF_SECOND, millis % 1_000);
         }
         if (fieldValues.containsKey(SECOND_OF_DAY)) {
-            long sod = fieldValues.remove(SECOND_OF_DAY);
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                SECOND_OF_DAY.checkValidValue(sod);
-            }
-            addFieldValue(SECOND_OF_DAY, HOUR_OF_DAY, sod / 3600);
-            addFieldValue(SECOND_OF_DAY, MINUTE_OF_HOUR, (sod / 60) % 60);
-            addFieldValue(SECOND_OF_DAY, SECOND_OF_MINUTE, sod % 60);
+            splitSeconds(SECOND_OF_DAY, takeField(SECOND_OF_DAY, lenient));
         }
         if (fieldValues.containsKey(MINUTE_OF_DAY)) {
-            long mod = fieldValues.remove(MINUTE_OF_DAY);
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                MINUTE_OF_DAY.checkValidValue(mod);
-            }
-            addFieldValue(MINUTE_OF_DAY, HOUR_OF_DAY, mod / 60);
-            addFieldValue(MINUTE_OF_DAY, MINUTE_OF_HOUR, mod % 60);
+            long minutes = takeField(MINUTE_OF_DAY, lenient);
+            addFieldValue(MINUTE_OF_DAY, HOUR_OF_DAY, minutes / 60);
+            addFieldValue(MINUTE_OF_DAY, MINUTE_OF_HOUR, minutes % 60);
         }
+    }
 
-//            long sod = nod / 1000000000L;
-//            addFieldValue(HOUR_OF_DAY, sod / 3600);
-//            addFieldValue(MINUTE_OF_HOUR, (sod / 60) % 60);
-//            addFieldValue(SECOND_OF_MINUTE, sod % 60);
-//            addFieldValue(NANO_OF_SECOND, nod % 1000000000L);
-        if (resolverStyle != ResolverStyle.LENIENT) {
-            if (fieldValues.containsKey(MILLI_OF_SECOND)) {
-                MILLI_OF_SECOND.checkValidValue(fieldValues.get(MILLI_OF_SECOND));
-            }
-            if (fieldValues.containsKey(MICRO_OF_SECOND)) {
-                MICRO_OF_SECOND.checkValidValue(fieldValues.get(MICRO_OF_SECOND));
-            }
+    private void splitSeconds(TemporalField source, long seconds) {
+        addFieldValue(source, HOUR_OF_DAY, seconds / 3600);
+        addFieldValue(source, MINUTE_OF_HOUR, seconds / 60 % 60);
+        addFieldValue(source, SECOND_OF_MINUTE, seconds % 60);
+    }
+
+    /** Folds the coarser fractions of the second into a parsed nanosecond. */
+    private void mergeFractionsIntoNanos(boolean lenient) {
+        if (!fieldValues.containsKey(NANO_OF_SECOND)) {
+            return;
         }
-        if (fieldValues.containsKey(MILLI_OF_SECOND) && fieldValues.containsKey(MICRO_OF_SECOND)) {
-            long los = fieldValues.remove(MILLI_OF_SECOND);
-            long cos = fieldValues.get(MICRO_OF_SECOND);
-            addFieldValue(MILLI_OF_SECOND, MICRO_OF_SECOND, los * 1000 + (cos % 1000));
-        }
-        if (fieldValues.containsKey(MICRO_OF_SECOND) && fieldValues.containsKey(NANO_OF_SECOND)) {
-            long nos = fieldValues.get(NANO_OF_SECOND);
-            long cos = fieldValues.remove(MICRO_OF_SECOND);
-            if (cos != nos / 1000) {
-                throw conflict(MICRO_OF_SECOND, NANO_OF_SECOND, nos, cos * 1000 + nos % 1000);
-            }
-        }
-        if (fieldValues.containsKey(MILLI_OF_SECOND) && fieldValues.containsKey(NANO_OF_SECOND)) {
-            long nos = fieldValues.get(NANO_OF_SECOND);
-            long los = fieldValues.remove(MILLI_OF_SECOND);
-            if (los != nos / 1000000) {
-                throw conflict(MILLI_OF_SECOND, NANO_OF_SECOND, nos, los * 1000000 + nos % 1000000);
-            }
+        if (!lenient) {
+            checkField(NANO_OF_SECOND);
         }
         if (fieldValues.containsKey(MICRO_OF_SECOND)) {
-            long cos = fieldValues.remove(MICRO_OF_SECOND);
-            addFieldValue(MICRO_OF_SECOND, NANO_OF_SECOND, cos * 1000);
-        } else if (fieldValues.containsKey(MILLI_OF_SECOND)) {
-            long los = fieldValues.remove(MILLI_OF_SECOND);
-            addFieldValue(MILLI_OF_SECOND, NANO_OF_SECOND, los * 1000000);
+            if (!lenient) {
+                checkField(MICRO_OF_SECOND);
+            }
+            foldFraction(MICRO_OF_SECOND, NANO_OF_SECOND, 1_000);
         }
+        if (fieldValues.containsKey(MILLI_OF_SECOND)) {
+            if (!lenient) {
+                checkField(MILLI_OF_SECOND);
+            }
+            foldFraction(MILLI_OF_SECOND, NANO_OF_SECOND, 1_000_000);
+        }
+    }
+
+    /**
+     * With no nanosecond parsed, turns the millisecond and microsecond into one. They are range checked
+     * only as nanoseconds, where a lenient value wraps.
+     */
+    private void mergeFractionsWithoutNanos() {
+        if (fieldValues.containsKey(MILLI_OF_SECOND) && fieldValues.containsKey(MICRO_OF_SECOND)) {
+            foldFraction(MILLI_OF_SECOND, MICRO_OF_SECOND, 1_000);
+        }
+        Long micros = fieldValues.remove(MICRO_OF_SECOND);
+        if (micros != null) {
+            addFieldValue(MICRO_OF_SECOND, NANO_OF_SECOND, micros * 1_000);
+        }
+        Long millis = fieldValues.remove(MILLI_OF_SECOND);
+        if (millis != null) {
+            addFieldValue(MILLI_OF_SECOND, NANO_OF_SECOND, millis * 1_000_000);
+        }
+    }
+
+    /** Folds the coarse fraction into the fine one, which must agree and keeps its lower digits. */
+    private void foldFraction(ChronoField coarse, ChronoField fine, long ratio) {
+        long value = fieldValues.remove(coarse);
+        addFieldValue(coarse, fine, value * ratio + fieldValues.get(fine) % ratio);
+    }
+
+    /**
+     * A day period says which half of the day an hour of AM/PM is in, the minute counted. By probe a
+     * lenient hour or minute outside its range is wrapped into it for this choice, and an hour that
+     * fits neither half stays in the morning and is not refused.
+     */
+    private void mergeDayPeriodHour(boolean lenient) {
+        if (dayPeriod == null || !fieldValues.containsKey(HOUR_OF_AMPM)) {
+            return;
+        }
+        long hour = takeField(HOUR_OF_AMPM, lenient);
+        long minute = fieldValues.getOrDefault(MINUTE_OF_HOUR, 0L);
+        boolean afternoon = dayPeriod.includes(Math.floorMod(hour, 12) * 60 + Math.floorMod(minute, 60) + 12 * 60);
+        addFieldValue(HOUR_OF_AMPM, HOUR_OF_DAY, afternoon ? Math.addExact(hour, 12) : hour);
+        dayPeriodCombined = true;
+    }
+
+    /**
+     * Range checks what stays behind: the AM/PM fields, and with no hour of day, from which no time
+     * is built, the smaller fields too.
+     */
+    private void checkUnusedTimeFields() {
+        boolean noHour = !fieldValues.containsKey(HOUR_OF_DAY);
+        if (noHour) {
+            checkField(SECOND_OF_MINUTE);
+            checkField(MINUTE_OF_HOUR);
+        }
+        checkField(HOUR_OF_AMPM);
+        if (noHour) {
+            checkField(NANO_OF_SECOND);
+        }
+        checkField(AMPM_OF_DAY);
     }
 
     /**
@@ -738,24 +762,9 @@ class DateTimeBuilder
     /** The JVM's form. A zone is followed by {@link #zoneNameKind}. */
     @Override
     public String toString() {
-        StringBuilder buf = new StringBuilder(128);
-        buf.append(fieldValues).append(',').append(chrono);
-        if (zone != null) {
-            buf.append(',').append(zone).append(',').append(zoneNameKind);
-        }
-        if (date != null || time != null) {
-            buf.append(" resolved to ");
-            if (date != null) {
-                buf.append(date);
-                if (time != null) {
-                    buf.append('T');
-                }
-            }
-            if (time != null) {
-                buf.append(time);
-            }
-        }
-        return buf.toString();
+        String zoned = zone == null ? "" : "," + zone + "," + zoneNameKind;
+        Object resolved = date == null ? time : time == null ? date : date + "T" + time;
+        return fieldValues + "," + chrono + zoned + (resolved == null ? "" : " resolved to " + resolved);
     }
 
 }

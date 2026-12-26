@@ -60,6 +60,7 @@ A direct call is always followed, so the feature has to sit behind a method that
 - `Throwables.decimal` formats a number by hand, so printing a trace does not add `StringBuilder`'s number code. (`jstdlib/brolga/internal/Throwables.java`, `decimal`)
 - `ZoneParseNames.read` scans by hand, so reading its table links no regex engine. (`jstdlib/brolga/internal/ZoneParseNames.java`, `read`)
 - `StandardCharsets` inherits `UTF_32`, `UTF_32BE` and `UTF_32LE` from an interface. Reading one initializes the interface that declares it and not `StandardCharsets`, whose own initializer every program runs, so the three charsets are created only where a constant is read or a charset is looked up by name. (`jstdlib/java/nio/charset/Utf32Charsets.java`; `classlib/src/java/nio/charset/Charset.java`, `Utf32Names`)
+- The `UTF_16` constants are inherited the same way. The table of names reads them, so a lookup by name and the default charset still create them; printing does neither. (`jstdlib/java/nio/charset/Utf16Charsets.java`)
 
 ### Dispatch through a type
 

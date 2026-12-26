@@ -3,7 +3,7 @@
 //! `BROLGAC_TEST_COMPILE_CACHE` names the cache folder. Without it every compile runs. With it,
 //! check, stress and AddressSanitizer runs of the same test binary compile each program once,
 //! and each mode links the object against its own runtime, so a mode's link flags and runtime
-//! archive still apply to its executables. `scripts/verify.py` creates an empty folder at the
+//! archive still apply to its executables. `scripts/guards/verify.py` creates an empty folder at the
 //! start of a run and removes it at the end, so an entry never outlives the run that made it.
 //!
 //! The key covers everything the compiler reads:

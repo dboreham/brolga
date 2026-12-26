@@ -84,7 +84,10 @@ def one(name, out, out_pack=None):
         work, env,
     )
     if built[0] != 0:
-        return {"name": name, "result": "build", "detail": built[2].decode(errors="replace")[-600:]}
+        detail = built[2].decode(errors="replace")
+        if "error[SocketsUnsupported]" in detail:
+            return {"name": name, "result": "skip", "why": "uses sockets, which a build for Windows refuses"}
+        return {"name": name, "result": "build", "detail": detail[-600:]}
     if out_pack is not None:
         shutil.move(work / "windows.exe", out_pack / f"{name}.exe")
         return {"name": name, "result": "built", "jvm": [jvm[0], base64.b64encode(jvm[1]).decode()]}

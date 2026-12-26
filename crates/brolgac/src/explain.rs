@@ -776,6 +776,9 @@ fn human_message(kind: &FindingKind) -> String {
             "no implementation for native method {owner}.{name}{}; JNI is not supported",
             java_descriptor(descriptor)
         ),
+        FindingKind::SocketsUnsupported { system } => {
+            format!("sockets are not supported on {system} yet; java.net works on Linux")
+        }
         FindingKind::UnsupportedExceptionConstructor { owner, descriptor } => format!(
             "unsupported exception constructor {owner}.<init>{}",
             java_descriptor(descriptor)
@@ -783,6 +786,12 @@ fn human_message(kind: &FindingKind) -> String {
         FindingKind::DynamicServiceLoad { descriptor } => format!(
             "ServiceLoader.load{} with a service that is not a class literal; providers are resolved at compile time, so pass a class literal such as Greeter.class",
             java_descriptor(descriptor)
+        ),
+        FindingKind::DynamicMethodLookup { method } => format!(
+            "Lookup.{method} with a class that the program does not name; lookups are resolved at compile time, so pass a class literal such as Greeter.class, or take the class as a parameter of a private or static method whose every call passes one"
+        ),
+        FindingKind::MethodLookupReference { method } => format!(
+            "a method reference to {method}, which the compiler answers only where it is called; call it in a lambda"
         ),
         FindingKind::MissingImplementation {
             class,
@@ -1217,7 +1226,7 @@ mod tests {
                 "java/util/concurrent/atomic/AtomicLongFieldUpdater",
                 "AtomicFieldUpdaters",
             ),
-            ("java/lang/ref/WeakReference", "References"),
+            ("java/lang/ref/SoftReference", "References"),
             ("java/nio/file/WatchEvent$Kind", "FileWatching"),
             ("java/sql/Date", "SQL"),
         ] {
@@ -1453,7 +1462,7 @@ mod tests {
                 "planned",
                 "Planned",
             ),
-            ("java/nio/file/Path", "toUri", "planned", "Planned"),
+            ("java/io/File", "toURL", "planned", "Planned"),
             ("java/lang/Class", "forName", "undecided", "See #104"),
             (
                 "java/lang/invoke/MethodHandles$Lookup",
@@ -1512,14 +1521,8 @@ mod tests {
                 "HijrahCalendar",
                 "on purpose",
             ),
-            ("java/net/URI", "<init>", "URIAndURL", "#438"),
-            ("java/io/File", "toURI", "FileSystem", "#438"),
-            (
-                "java/util/stream/Gatherers",
-                "windowFixed",
-                "StreamGatherers",
-                "#470",
-            ),
+            ("java/net/URL", "<init>", "URIAndURL", "#438"),
+            ("java/io/File", "toURL", "FileSystem", "#438"),
             (
                 "java/util/concurrent/Executors",
                 "newSingleThreadScheduledExecutor",
@@ -1639,8 +1642,8 @@ mod tests {
             ("java/lang/invoke/MethodType", "methodType", "MethodHandles"),
             (
                 "java/lang/invoke/MethodType",
-                "toMethodDescriptorString",
-                "MissingFromLibrary",
+                "genericMethodType",
+                "MethodHandles",
             ),
             (
                 "javax/xml/parsers/DocumentBuilderFactory",
@@ -1660,7 +1663,7 @@ mod tests {
                 "allProcesses",
                 "ProcessExecution",
             ),
-            ("java/lang/ref/WeakReference", "<init>", "References"),
+            ("java/lang/ref/ReferenceQueue", "remove", "References"),
             ("java/lang/ref/Reference", "reachabilityFence", "References"),
             ("java/lang/ref/SoftReference", "<init>", "References"),
             (
@@ -1719,8 +1722,13 @@ mod tests {
             security.contains("SecurityManager: left out on purpose. The JDK disabled it too.")
         );
         assert!(!security.contains("0003:"));
-        let completion = explain(Some("CompletionService")).expect("completion page exists");
-        assert!(completion.contains("ExecutorCompletionService: missing. Planned: #431."));
+        let fork_join = explain(Some("ForkJoin")).expect("fork/join page exists");
+        assert_eq!(
+            fork_join.matches("Planned: #342.").count(),
+            1,
+            "{fork_join}"
+        );
+        assert!(fork_join.contains("Fork/join: missing. Planned: #342."));
     }
 
     #[test]

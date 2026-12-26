@@ -56,7 +56,28 @@ public class TimeDates {
         }
     }
 
+    /** A locale whose calendar key names iso8601 has the ISO chronology; the value's case and a repeat do not matter. */
+    static void isoCalendarKey() {
+        for (String tag : new String[] {"en-u-ca-iso8601", "en-US-u-ca-ISO8601", "und-u-ca-iso8601",
+                "en-u-ca-iso8601-ca-japanese", "en-u-ca-iso8601-nu-latn", "en-u-ca-iso8601-x-foo"}) {
+            Locale locale = Locale.forLanguageTag(tag);
+            show(tag + " ofLocale", () -> Chronology.ofLocale(locale));
+            show(tag + " localizedBy", () -> {
+                DateTimeFormatter f = DateTimeFormatter.ISO_DATE.withZone(java.time.ZoneId.of("Europe/Paris"))
+                        .localizedBy(locale);
+                return f.getChronology() + " " + f.getZone() + " " + f.format(LocalDate.of(2024, 3, 5));
+            });
+            show(tag + " pattern", () -> DateTimeFormatter.ofPattern("G y-M-d").localizedBy(locale)
+                    .format(LocalDate.of(2024, 3, 5)));
+            show(tag + " ofLocalizedDate", () -> DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.SHORT)
+                    .localizedBy(locale).format(LocalDate.of(2024, 3, 5)));
+        }
+        Locale built = new Locale.Builder().setLanguage("en").setUnicodeLocaleKeyword("CA", "ISO8601").build();
+        show("built iso8601", () -> built + " " + Chronology.ofLocale(built));
+    }
+
     public static void main(String[] args) {
+        isoCalendarKey();
         instantRangeAndNullSupport();
         LocalDate d = LocalDate.of(2024, 2, 29);
         show("of", () -> d);

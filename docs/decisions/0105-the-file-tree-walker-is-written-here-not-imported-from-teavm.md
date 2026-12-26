@@ -20,10 +20,10 @@ Issue 179 adds tree walks, attribute views, POSIX permissions, owners and links.
 
 ## What is given up
 
-- `postVisitDirectory` always receives `null`: a directory is listed before any entry is visited, so a listing error goes to `visitFileFailed` and no entry of that directory is visited. The JVM can visit some entries first. This is on the status row.
+- A directory is read whole before any entry is visited. When a read fails part way, `postVisitDirectory` receives the error, as on the JVM, but no entry of that directory is visited. The JVM visits those it read before the failure. This is on the status row.
 - Not verified: behaviour as root, user and group ids with no name, special file systems.
 - A directory swapped for a link between the attribute read and the listing is followed, as on the JVM.
 
 ## What would reopen it
 
-TeaVM gaining a walker that honours the options and detects loops, or a program that depends on `postVisitDirectory` receiving the listing error.
+TeaVM gaining a walker that honours the options and detects loops, or a program that needs the entries read before a listing error.

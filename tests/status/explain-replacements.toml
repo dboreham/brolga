@@ -1,10 +1,6 @@
 # Each code page has a complete Java example matching a marked, executed fixture region.
 # The shared fixture calls each example from main and compares all modes with OpenJDK.
 [[replacement]]
-page = "StreamGatherers"
-code = true
-
-[[replacement]]
 page = "References"
 code = true
 
@@ -37,19 +33,7 @@ page = "ConcurrencyExtras"
 code = true
 
 [[replacement]]
-page = "CompletionService"
-code = true
-
-[[replacement]]
-page = "StampedReferences"
-code = true
-
-[[replacement]]
 page = "LoggingConfiguration"
-code = true
-
-[[replacement]]
-page = "StackWalker"
 code = true
 
 [[replacement]]
@@ -129,6 +113,10 @@ page = "URIAndURL"
 code = true
 
 [[replacement]]
+page = "Sockets"
+code = true
+
+[[replacement]]
 page = "Jar"
 code = true
 
@@ -158,11 +146,11 @@ none = "No GUI toolkit."
 
 [[replacement]]
 page = "FileSystem"
-none = "No Path.toUri implementation; path text does not encode a URI."
+none = "No URL type; File.toURI and Path.toUri give the address as a URI."
 
 [[replacement]]
 page = "ForeignMemory"
-none = "No native-memory or foreign-call API."
+none = "Calls to C take and return only numbers and pointers, and there is no automatic arena or heap segment (#379)."
 
 [[replacement]]
 page = "HijrahCalendar"

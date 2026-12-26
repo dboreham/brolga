@@ -133,6 +133,7 @@ unsafe extern "C" {
     fn _lseeki64(fd: c_int, offset: i64, origin: c_int) -> i64;
     fn _chsize_s(fd: c_int, size: i64) -> c_int;
     fn _dup(fd: c_int) -> c_int;
+    fn _dup2(fd: c_int, onto: c_int) -> c_int;
 
     #[link_name = "brolga_posix_open"]
     pub fn open(path: *const c_char, flags: c_int, ...) -> c_int;
@@ -603,4 +604,15 @@ pub unsafe fn poll(sources: *mut pollfd, count: crate::nfds_t, millis: c_int) ->
     };
     // SAFETY: The caller's sources, and a limit that is null or this call's own.
     unsafe { ppoll(sources, count, limit, ptr::null()) }
+}
+
+/// Makes `onto` name what `fd` names, closing what it named before, and returns `onto`.
+pub unsafe fn dup2(fd: c_int, onto: c_int) -> c_int {
+    // SAFETY: Two descriptor numbers. The C runtime's call returns zero where POSIX's returns
+    // the descriptor.
+    if unsafe { _dup2(fd, onto) } == 0 {
+        onto
+    } else {
+        -1
+    }
 }

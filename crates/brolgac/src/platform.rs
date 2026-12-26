@@ -76,6 +76,9 @@ pub(crate) struct Link<'a> {
 pub(crate) trait Platform: Sync {
     fn binary_format(&self) -> BinaryFormat;
 
+    /// The system's name, when the runtime has no sockets on it.
+    fn without_sockets(&self) -> Option<&'static str>;
+
     /// The name of the section of a binary that holds its settings record.
     fn settings_section(&self) -> &'static str;
 

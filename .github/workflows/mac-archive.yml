@@ -1,0 +1,82 @@
+name: Mac archive
+
+# Builds the macOS archive of a release twice, from two checkouts in different folders, and keeps it
+# when both are the same bytes. Started by hand on the release commit. It publishes nothing: the
+# owner downloads the archive and attaches it to the release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    name: archive on macos-15
+    if: ${{ github.event.repository.private == false }}
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: one
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: another/folder
+          persist-credentials: false
+
+      - name: Use JDK 25
+        run: |
+          set -euo pipefail
+          test -n "$JAVA_HOME_25_arm64"
+          echo "JAVA_HOME=$JAVA_HOME_25_arm64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_25_arm64/bin" >> "$GITHUB_PATH"
+
+      - name: Machine
+        run: |
+          sw_vers
+          java -version
+          cc --version
+          xcrun --show-sdk-version
+
+      - name: Build
+        run: cd one && python3 scripts/dist.py --out "$RUNNER_TEMP/one"
+
+      - name: Build again in another folder
+        run: cd another/folder && python3 scripts/dist.py --out "$RUNNER_TEMP/another"
+
+      - name: Both archives are the same bytes
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          name=$(cd one && ls brolgac-*-aarch64-apple-darwin.tar.gz)
+          cmp "one/$name" "another/$name"
+          mkdir archive
+          cp "one/$name" archive/
+          cd archive
+          shasum -a 256 "$name"
+
+      # A shell without the build's tools, as a user has it.
+      - name: Every example runs from the archive
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/installed"
+          tar -xzf "$RUNNER_TEMP"/archive/brolgac-*.tar.gz -C "$RUNNER_TEMP/installed" --strip-components=1
+          cp -r "$RUNNER_TEMP/installed/examples" "$RUNNER_TEMP/examples"
+          cd "$RUNNER_TEMP"
+          clean() { env -i HOME="$HOME" PATH="$RUNNER_TEMP/installed/bin:$JAVA_HOME/bin:/usr/bin:/bin" "$@"; }
+          clean brolgac --version
+          for run in examples/*/run.sh; do
+            echo "== $run"
+            clean "$run"
+          done
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/archive/brolgac-*.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 14

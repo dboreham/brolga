@@ -36,38 +36,40 @@ public class DateFormatSymbols implements Serializable, Cloneable {
     String[] shortWeekdays;
     String[] weekdays;
     String[][] zoneStrings;
-    private boolean ampmsSet;
-    private boolean erasSet;
-    private boolean monthsSet;
-    private boolean shortMonthsSet;
-    private boolean shortWeekdaysSet;
-    private boolean weekdaysSet;
+    /** A bit per DateTimeItem whose names the program has set. */
+    private int replaced;
 
     public DateFormatSymbols() {
         this(Locale.getDefault(Locale.Category.FORMAT));
     }
 
     public DateFormatSymbols(Locale locale) {
+        // As on the JVM, English in a script it is not written in gets the root names.
+        boolean root = isRoot(locale) || LocaleSupport.hasUnmatchedDateScript(locale);
         this.locale = locale;
+        localPatternChars = "GyMdkHmsSEDFwWahKzZ";
         // BEGIN generated: symbols
         // Written by scripts/text_tables.py; do not edit.
         // CLDR 47 (Unicode License v3): main/root.xml, main/en.xml, main/en_001.xml, main/en_GB.xml,
         // supplemental/supplementalData.xml, supplemental/dayPeriods.xml
         // cldr-common-47.zip sha256 d5ee2abac64158c04884a722f8ef4830ea22b6c74aac20185be2838db8eda788
-        // brolgac: the root and English names, in place of TeaVM's CLDR tables. Other locales have
-        // no data. The root locale has only the short names.
-        boolean root = isRoot(locale);
-        shortMonths = new String[] {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
-            "Nov", "Dec", ""};
-        shortWeekdays = new String[] {"", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-        months = root ? shortMonths.clone() : new String[] {"January", "February", "March", "April", "May",
-            "June", "July", "August", "September", "October", "November", "December", ""};
-        weekdays = root ? shortWeekdays.clone() : new String[] {"", "Sunday", "Monday", "Tuesday",
-            "Wednesday", "Thursday", "Friday", "Saturday"};
-        eras = root ? new String[] {"BCE", "CE"} : new String[] {"BC", "AD"};
         ampms = new String[] {"AM", "PM"};
+        shortMonths = new String[] {
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", ""};
+        shortWeekdays = new String[] {"", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        if (root) {
+            // The root locale has no longer names than the short ones.
+            eras = new String[] {"BCE", "CE"};
+            months = shortMonths;
+            weekdays = shortWeekdays;
+        } else {
+            eras = new String[] {"BC", "AD"};
+            months = new String[] {"January", "February", "March", "April", "May", "June", "July", "August",
+                "September", "October", "November", "December", ""};
+            weekdays = new String[] {
+                "", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+        }
         // END generated: symbols
-        localPatternChars = "GyMdkHmsSEDFwWahKzZ";
     }
 
     /**
@@ -85,12 +87,7 @@ public class DateFormatSymbols implements Serializable, Cloneable {
     public Object clone() {
         DateFormatSymbols symbols = new DateFormatSymbols(locale);
         symbols.localPatternChars = localPatternChars;
-        symbols.ampmsSet = ampmsSet;
-        symbols.erasSet = erasSet;
-        symbols.monthsSet = monthsSet;
-        symbols.shortMonthsSet = shortMonthsSet;
-        symbols.shortWeekdaysSet = shortWeekdaysSet;
-        symbols.weekdaysSet = weekdaysSet;
+        symbols.replaced = replaced;
         if (ampms != null) {
             symbols.ampms = Arrays.copyOf(ampms, ampms.length);
         }
@@ -152,17 +149,15 @@ public class DateFormatSymbols implements Serializable, Cloneable {
         return Arrays.deepEquals(zoneStrings, obj.zoneStrings) && isRoot(locale) == isRoot(obj.locale);
     }
 
+    private void markReplaced(LocaleSupport.DateTimeItem... items) {
+        for (LocaleSupport.DateTimeItem item : items) {
+            replaced |= 1 << item.ordinal();
+        }
+    }
+
     boolean hasData(LocaleSupport.DateTimeItem item) {
-        boolean replaced = switch (item) {
-            case AM_PM -> ampmsSet;
-            case ERA_SHORT, LEGACY_ERA_PARSE, SYMBOLS_ERA_SHORT -> erasSet;
-            case MONTH_FULL, LEGACY_MONTH_FULL, SYMBOLS_MONTH_FULL -> monthsSet;
-            case MONTH_SHORT -> shortMonthsSet;
-            case DAY_SHORT -> shortWeekdaysSet;
-            case DAY_FULL, LEGACY_DAY_FULL, SYMBOLS_DAY_FULL -> weekdaysSet;
-            default -> false;
-        };
-        return replaced || LocaleSupport.hasDateTimeItem(locale, item);
+        // A name the program has set is its own, whatever the locale's data holds.
+        return (replaced & 1 << item.ordinal()) != 0 || LocaleSupport.hasDateTimeItem(locale, item);
     }
 
     boolean hasValue(LocaleSupport.DateTimeItem item, long value) {
@@ -287,12 +282,13 @@ public class DateFormatSymbols implements Serializable, Cloneable {
 
     public void setAmPmStrings(String[] data) {
         ampms = data.clone();
-        ampmsSet = true;
+        markReplaced(LocaleSupport.DateTimeItem.AM_PM);
     }
 
     public void setEras(String[] data) {
         eras = data.clone();
-        erasSet = true;
+        markReplaced(LocaleSupport.DateTimeItem.ERA_SHORT, LocaleSupport.DateTimeItem.SYMBOLS_ERA_SHORT,
+                LocaleSupport.DateTimeItem.LEGACY_ERA_PARSE);
     }
 
     public void setLocalPatternChars(String data) {
@@ -304,22 +300,22 @@ public class DateFormatSymbols implements Serializable, Cloneable {
 
     public void setMonths(String[] data) {
         months = data.clone();
-        monthsSet = true;
+        markReplaced(LocaleSupport.DateTimeItem.SYMBOLS_MONTH_FULL, LocaleSupport.DateTimeItem.LEGACY_MONTH_FULL);
     }
 
     public void setShortMonths(String[] data) {
         shortMonths = data.clone();
-        shortMonthsSet = true;
+        markReplaced(LocaleSupport.DateTimeItem.MONTH_SHORT);
     }
 
     public void setShortWeekdays(String[] data) {
         shortWeekdays = data.clone();
-        shortWeekdaysSet = true;
+        markReplaced(LocaleSupport.DateTimeItem.DAY_SHORT);
     }
 
     public void setWeekdays(String[] data) {
         weekdays = data.clone();
-        weekdaysSet = true;
+        markReplaced(LocaleSupport.DateTimeItem.SYMBOLS_DAY_FULL, LocaleSupport.DateTimeItem.LEGACY_DAY_FULL);
     }
 
     public void setZoneStrings(String[][] data) {

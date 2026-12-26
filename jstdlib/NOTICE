@@ -1,6 +1,8 @@
-The standard library and the runtime carry data generated from two upstream releases. The generators
-are scripts/tz_tables.py, scripts/week_tables.py and scripts/text_tables.py, and each generated
-file's header names the files it was made from and the archive's checksum (the runtime's
+The standard library carries code translated from zlib, and it and the runtime carry data generated
+from three upstream releases. The generators of the data are scripts/tz_tables.py,
+scripts/week_tables.py, scripts/text_tables.py and scripts/unicode_tables.py. Each generated file's
+header names the release it was made from; the files made from CLDR and tzdata also name the files
+and the archive's checksum (the runtime's
 data/tzdb.bin.gz has its header beside it, in tzdb.bin.gz.txt).
 
 Unicode Common Locale Data Repository (CLDR) 47
@@ -14,6 +16,37 @@ Unicode Common Locale Data Repository (CLDR) 47
     Copyright (c) Unicode, Inc., under the Unicode License v3, whose text is in LICENSE-UNICODE
     beside this file.
 
+Unicode Character Database 16.0.0
+    brolga/internal/NormalizationData.java holds data derived from UnicodeData.txt.
+    Copyright (c) Unicode, Inc., under the Unicode License v3, whose text is in LICENSE-UNICODE
+    beside this file.
+
 IANA Time Zone Database (tzdata) 2026f
     The zone rules in the runtime's table, and the zone abbreviations in the name tables above,
     come from the tz database, which is in the public domain.
+
+zlib 1.3.1 (https://github.com/madler/zlib, tag v1.3.1, commit 51b7f2a)
+    brolga/internal/Inflate.java and InflateTables.java are altered versions: inflate.c, inflate.h,
+    inftrees.c and inftrees.h translated to Java. They are not the original software. zlib's notice
+    follows, and each of the two files carries it.
+
+    Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+
+    This software is provided 'as-is', without any express or implied
+    warranty.  In no event will the authors be held liable for any damages
+    arising from the use of this software.
+
+    Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it
+    freely, subject to the following restrictions:
+
+    1. The origin of this software must not be misrepresented; you must not
+       claim that you wrote the original software. If you use this software
+       in a product, an acknowledgment in the product documentation would be
+       appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not be
+       misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source distribution.
+
+    Jean-loup Gailly        Mark Adler
+    jloup@gzip.org          madler@alumni.caltech.edu

@@ -5,8 +5,9 @@ use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
 
 use super::common::{
-    compile_and_run_classpath, compile_classpath, fixtures_dir, java_classpath, locale_environment,
-    locales_take_effect, run_tool, runtime_staticlib, stdlib_dir,
+    assert_fixture_parity_all_modes, compile_and_run_classpath, compile_classpath, fixtures_dir,
+    java_classpath, locale_environment, locales_take_effect, run_tool, runtime_staticlib,
+    stdlib_dir,
 };
 use crate::{oracle, test_program::TestProgram};
 
@@ -319,13 +320,157 @@ fn resources_match_java_cp() {
     }
 }
 
+/// A null key goes to a bundle of the program's own, also to a parent, and the library's bundles
+/// throw.
+#[test]
+fn a_null_key_reaches_a_bundle_of_the_programs_own() {
+    assert_fixture_parity_all_modes("BundleNullKey", &[]);
+}
+
+/// A `Control` of the program's own is called as on the JVM: each call, its arguments and its
+/// place among the others, through the cache, expiry, reloading and whatever a method throws.
+#[test]
+fn get_bundle_calls_a_control_as_the_jvm_does() {
+    assert_fixture_parity_all_modes("BundleControlCalls", &[]);
+}
+
+/// Bundle classes are initialized parents first, and one that fails to load is the cause of the
+/// `MissingResourceException`. Only the compiler's command line finds bundle classes.
+#[test]
+fn bundle_classes_load_parents_first_and_keep_their_failure() {
+    let tmp = TempDir::new().expect("temp dir");
+    let work = tmp.path();
+    let source = fixtures_dir().join("BundleClassCalls.java");
+    run_tool(
+        work,
+        "javac",
+        &["-d", "classes", source.to_str().expect("UTF-8 path")],
+    );
+    assert_eq!(
+        compile_and_run_classpath(work, "classes", Some("BundleClassCalls")),
+        java_classpath(work, "classes", "BundleClassCalls")
+    );
+}
+
+/// The default `newBundle` tries the legacy code of a language, for bundle classes and properties
+/// files, and wraps what a bundle's constructor throws. The JVM's wrapper is an
+/// `InvocationTargetException`, which `newBundle` does not declare; ours is the documented
+/// `InstantiationException`.
+#[test]
+fn default_new_bundle_tries_legacy_codes_and_wraps_constructor_failures() {
+    let tmp = TempDir::new().expect("temp dir");
+    let work = tmp.path();
+    let source = fixtures_dir().join("BundleLegacyCalls.java");
+    run_tool(
+        work,
+        "javac",
+        &["-d", "classes", source.to_str().expect("UTF-8 path")],
+    );
+    for name in [
+        "file",
+        "file_iw",
+        "file_iw_IL",
+        "file_in",
+        "file_ji",
+        "both",
+        "both_he",
+        "both_iw",
+        "shape",
+        "shape_iw",
+        "shape_iw_x",
+        "shape_iwx",
+        "other_iw",
+        "iw_shape",
+        "shape_iw_he",
+    ] {
+        let path = work.join("classes").join(format!("{name}.properties"));
+        fs::write(path, format!("{name}=\n")).expect("write a bundle");
+    }
+    let jvm = java_classpath(work, "classes", "BundleLegacyCalls").replace(
+        "java.lang.reflect.InvocationTargetException",
+        "java.lang.InstantiationException",
+    );
+    assert_eq!(
+        compile_and_run_classpath(work, "classes", Some("BundleLegacyCalls")),
+        jvm
+    );
+}
+
+/// A program's own `newBundle` calls find every class it has and refuse what the JVM refuses,
+/// with names built at run time, in each build. What a constructor throws is wrapped as in
+/// `default_new_bundle_tries_legacy_codes_and_wraps_constructor_failures`.
+#[test]
+fn direct_new_bundle_calls_match_the_jvm() {
+    let tmp = TempDir::new().expect("temp dir");
+    let work = tmp.path();
+    let source = fixtures_dir().join("BundleDirect.java");
+    run_tool(
+        work,
+        "javac",
+        &["-d", "classes", source.to_str().expect("UTF-8 path")],
+    );
+    for (name, text) in [
+        ("direct", "k=root"),
+        ("direct_fr", "fr=x"),
+        ("direct_in", "in=x"),
+        ("passed", "passed=x"),
+        ("broken", "k=\\uZZ"),
+    ] {
+        let path = work.join("classes").join(format!("{name}.properties"));
+        fs::write(path, format!("{text}\n")).expect("write a bundle");
+    }
+    let jvm = java_classpath(work, "classes", "BundleDirect").replace(
+        "java.lang.reflect.InvocationTargetException",
+        "java.lang.InstantiationException",
+    );
+    for extra in [
+        &[][..],
+        &["--trap-proofs"],
+        &["--opt-java=off"],
+        &["--no-strip"],
+        &["--run"],
+    ] {
+        let exe = work.join("direct-bundles");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_brolgac"));
+        command
+            .current_dir(work)
+            .args(["-cp", "classes", "--main", "BundleDirect"])
+            .arg("--stdlib")
+            .arg(stdlib_dir())
+            .arg("--runtime")
+            .arg(runtime_staticlib())
+            .args(extra);
+        let compiles = extra != ["--run"];
+        if compiles {
+            command.arg("-o").arg(&exe);
+        }
+        let mut out = command.output().expect("run the compiler");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{extra:?}: {stderr}");
+        // Passing a name on warns about nothing, and neither does the library's own call.
+        for quiet in ["Passing.newBundle calls", "ResourceBundle$Search"] {
+            assert!(!stderr.contains(quiet), "{stderr}");
+        }
+        assert!(!stderr.contains("never as bundle classes"), "{stderr}");
+        if compiles {
+            out = Command::new(&exe).test_output("BundleDirect");
+            assert!(
+                out.status.success(),
+                "{extra:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert_eq!(String::from_utf8_lossy(&out.stdout), jvm, "{extra:?}");
+    }
+}
+
 /// `ResourceBundle` over class path bundles: properties files in a directory and a jar, and
 /// bundle classes. A base name counts as constant when the call's argument is a string constant,
 /// which includes a constant variable and a concatenation that javac folds. A blank `static
-/// final` field is read at run time, so its bundle is found only among resources embedded for
-/// another reason: not by default, as a properties file under `--resources=all`, and never as a
-/// class. The two history programs each run in a fresh process, because the JVM's cache makes a
-/// lookup's result depend on the lookups before it.
+/// final` field is read at run time, so its properties bundle is found only among resources
+/// embedded for another reason: not by default, and under `--resources=all`. Its class bundle is
+/// found, because the program calls `newBundle` itself. The two history programs each run in a
+/// fresh process, because the JVM's cache makes a lookup's result depend on the lookups before it.
 #[test]
 fn resource_bundles_match_java_cp() {
     const BLANK: &str = "blank: PropertyResourceBundle [] base=app.msg.Blank k=blank";
@@ -403,11 +548,7 @@ fn resource_bundles_match_java_cp() {
     };
 
     let (stderr, referenced) = compile("--resources=referenced", "referenced");
-    assert_eq!(
-        referenced,
-        jvm.replace(BLANK, "blank: missing")
-            .replace(BLANK_CLASS, "blank class: missing")
-    );
+    assert_eq!(referenced, jvm.replace(BLANK, "blank: missing"));
     let warning =
         "app/Bundles.main calls ResourceBundle.getBundle with a base name built at run time";
     assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
@@ -429,7 +570,29 @@ fn resource_bundles_match_java_cp() {
     );
 
     let (_, all) = compile("--resources=all", "all");
-    assert_eq!(all, jvm.replace(BLANK_CLASS, "blank class: missing"));
+    assert_eq!(all, jvm);
+}
+
+/// Without a `newBundle` call, a base name built at run time finds no bundle class, where the JVM
+/// finds it.
+#[test]
+fn a_built_base_name_finds_no_bundle_class() {
+    let tmp = TempDir::new().expect("temp dir");
+    let work = tmp.path();
+    let source = fixtures_dir().join("BundleBuiltName.java");
+    run_tool(
+        work,
+        "javac",
+        &["-d", "classes", source.to_str().expect("UTF-8 path")],
+    );
+    assert_eq!(
+        java_classpath(work, "classes", "BundleBuiltName"),
+        "found\n"
+    );
+    assert_eq!(
+        compile_and_run_classpath(work, "classes", Some("BundleBuiltName")),
+        "missing\n"
+    );
 }
 
 /// The binary grows with the resources the program names, not with the class path. A jar holding
@@ -1899,17 +2062,22 @@ fn check_keeps_its_resource_report_through_failures() {
     fs::write(
         work.join("App.java"),
         r#"
-import java.nio.file.*;
 public class App {
     public static void main(String[] args) throws Exception {
         System.out.println(App.class.getResourceAsStream("/data.txt") != null);
-        Path.of("a").toUri();
+        Gone.away();
     }
 }
 "#,
     )
     .expect("write source");
-    run_tool(work, "javac", &["-d", "classes", "App.java"]);
+    fs::write(
+        work.join("Gone.java"),
+        "class Gone { static void away() {} }",
+    )
+    .expect("write source");
+    run_tool(work, "javac", &["-d", "classes", "App.java", "Gone.java"]);
+    fs::remove_file(work.join("classes/Gone.class")).expect("remove the class");
     fs::create_dir(work.join("res")).expect("res dir");
     fs::write(work.join("res/data.txt"), "data").expect("data");
     fs::set_permissions(work.join("res/data.txt"), fs::Permissions::from_mode(0o000))
@@ -1923,7 +2091,7 @@ public class App {
         .expect("failed to run brolgac --check");
     let report = String::from_utf8_lossy(&check.stdout);
     let stderr = String::from_utf8_lossy(&check.stderr);
-    assert!(report.contains("toUri"), "{report}\n{stderr}");
+    assert!(report.contains("Gone.away"), "{report}\n{stderr}");
     assert!(
         report.contains("Class path resources:"),
         "{report}\n{stderr}"

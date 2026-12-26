@@ -25,6 +25,12 @@
 
    WAIT_WINDOW_REFUSE=pipe or thread makes every new pipe or thread fail.
 
+   WAIT_WINDOW_FEED=recv, accept4 or send acts as the peer of a socket after each such call that
+   found nothing to do: before the call reports that, a byte "g" is sent to the socket, a
+   connection is made to the listener, or what the socket has sent is read, and the shim waits
+   until the socket is ready. So the event comes between the try and the wait. The other end of
+   a connection must be in this process.
+
    WAIT_WINDOW_STOP stops a terminal's output before the first write to it of bytes that start
    with MARK, and then raises the signal, so that the write waits with nothing written. A stopped
    terminal of macOS still takes some bytes, so it is filled first. After 10 s the output is
@@ -43,6 +49,7 @@
 #include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -52,6 +59,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -90,8 +98,15 @@ struct block {
     int occurrence;
 };
 
+#ifdef __linux__
+static ssize_t (*real_recv)(int, void *, size_t, int);
+static ssize_t (*real_send)(int, const void *, size_t, int);
+static int (*real_accept4)(int, struct sockaddr *, socklen_t *, int);
+#endif
+
 static struct {
     const char *raise;
+    const char *feed;
     struct block block;
     int signo, input, stop, mark, nonblock;
     long late;
@@ -141,6 +156,12 @@ __attribute__((constructor)) static void prepare(void) {
                             const sigset_t *))SYSTEMS(pselect);
     real_fcntl = (int (*)(int, int, ...))SYSTEMS(fcntl);
     real_write = (ssize_t (*)(int, const void *, size_t))SYSTEMS(write);
+#ifdef __linux__
+    real_recv = (ssize_t (*)(int, void *, size_t, int))SYSTEMS(recv);
+    real_send = (ssize_t (*)(int, const void *, size_t, int))SYSTEMS(send);
+    real_accept4 = (int (*)(int, struct sockaddr *, socklen_t *, int))SYSTEMS(accept4);
+#endif
+    wanted.feed = getenv("WAIT_WINDOW_FEED");
     const char *signo = getenv("WAIT_WINDOW_SIGNAL");
     const char *site = getenv("WAIT_WINDOW_SITE");
     const char *late = getenv("WAIT_WINDOW_LATE");
@@ -567,3 +588,94 @@ int REPLACEMENT(access)(const char *path, int mode) {
     return real_access(path, mode);
 }
 REPLACE(access);
+
+#ifdef __linux__
+/* Whether `fd` is a socket bound to `address`. */
+static int bound_to(int fd, const struct sockaddr_storage *address, socklen_t length) {
+    struct sockaddr_storage local = {0};
+    socklen_t size = sizeof local;
+    return getsockname(fd, (struct sockaddr *)&local, &size) == 0 && size == length &&
+           memcmp(&local, address, size) == 0;
+}
+
+/* The socket of this process at the other end of `fd`. */
+static int other_end(int fd) {
+    struct sockaddr_storage far = {0}, near = {0}, theirs = {0};
+    socklen_t far_length = sizeof far, near_length = sizeof near;
+    if (getpeername(fd, (struct sockaddr *)&far, &far_length) != 0 ||
+        getsockname(fd, (struct sockaddr *)&near, &near_length) != 0) {
+        _exit(94);
+    }
+    for (int other = 3; other < 256; other++) {
+        socklen_t length = sizeof theirs;
+        if (other != fd && bound_to(other, &far, far_length) &&
+            getpeername(other, (struct sockaddr *)&theirs, &length) == 0 &&
+            length == near_length && memcmp(&theirs, &near, length) == 0) {
+            return other;
+        }
+    }
+    _exit(94);
+}
+
+static int ready_for(int fd, short events, int millis) {
+    struct pollfd polled = {.fd = fd, .events = events};
+    return poll(&polled, 1, millis) == 1;
+}
+
+static int feeds(const char *call) { return wanted.feed && strcmp(wanted.feed, call) == 0; }
+
+ssize_t recv(int fd, void *buffer, size_t length, int flags) {
+    prepare();
+    ssize_t got = real_recv(fd, buffer, length, flags);
+    if (got < 0 && errno == EAGAIN && feeds("recv")) {
+        if (real_send(other_end(fd), "g", 1, 0) != 1 || !ready_for(fd, POLLIN, 10000)) {
+            _exit(94);
+        }
+        record("fed recv");
+        errno = EAGAIN;
+    }
+    return got;
+}
+
+int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags) {
+    prepare();
+    int got = real_accept4(fd, address, length, flags);
+    if (got < 0 && errno == EAGAIN && feeds("accept4")) {
+        struct sockaddr_storage listener = {0};
+        socklen_t size = sizeof listener;
+        if (getsockname(fd, (struct sockaddr *)&listener, &size) != 0) {
+            _exit(94);
+        }
+        int client = socket(listener.ss_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (connect(client, (struct sockaddr *)&listener, size) != 0 ||
+            !ready_for(fd, POLLIN, 10000)) {
+            _exit(94);
+        }
+        record("fed accept4");
+        errno = EAGAIN;
+    }
+    return got;
+}
+
+ssize_t send(int fd, const void *bytes, size_t length, int flags) {
+    prepare();
+    ssize_t sent = real_send(fd, bytes, length, flags);
+    if (sent < 0 && errno == EAGAIN && feeds("send")) {
+        int other = other_end(fd);
+        static char drained[1 << 16];
+        while (!ready_for(fd, POLLOUT, 0)) {
+            if (real_recv(other, drained, sizeof drained, MSG_DONTWAIT) < 0 &&
+                (errno != EAGAIN || !ready_for(other, POLLIN, 10000))) {
+                _exit(94);
+            }
+        }
+        /* The first is enough to show the order. */
+        static int fed;
+        if (!__atomic_exchange_n(&fed, 1, __ATOMIC_SEQ_CST)) {
+            record("fed send");
+        }
+        errno = EAGAIN;
+    }
+    return sent;
+}
+#endif

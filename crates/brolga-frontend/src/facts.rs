@@ -80,6 +80,7 @@ impl ClassFacts {
             } else {
                 Visibility::Package
             };
+            let is_final = field.access_flags.contains(FieldAccessFlags::FINAL);
             if field.access_flags.contains(FieldAccessFlags::STATIC) {
                 let value =
                     match constant_value(cp, &field.attributes, &fdesc).map_err(|reason| {
@@ -97,6 +98,7 @@ impl ClassFacts {
                     descriptor: fdesc,
                     jvm_type,
                     visibility,
+                    is_final,
                 });
             } else {
                 instance_fields.push(FieldInfo {
@@ -104,6 +106,7 @@ impl ClassFacts {
                     descriptor: fdesc,
                     jvm_type,
                     visibility,
+                    is_final,
                 });
             }
         }

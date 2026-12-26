@@ -23,9 +23,9 @@ public abstract class MessageDigestSpi {
             return;
         }
         if (input.hasArray()) {
-            int start = input.position();
-            engineUpdate(input.array(), input.arrayOffset() + start, count);
-            input.position(start + count);
+            engineUpdate(input.array(), input.arrayOffset() + input.position(), count);
+            // An implementation that lowers the limit makes this throw, as on the JVM.
+            input.position(input.position() + count);
         } else {
             updateWithoutArray(input, count);
         }

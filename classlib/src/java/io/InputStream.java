@@ -19,6 +19,7 @@
  */
 package java.io;
 
+import brolga.internal.Streams;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -40,43 +41,35 @@ public abstract class InputStream extends Object implements Closeable {
 
     public int read(byte[] b, int off, int len) throws IOException {
         java.util.Objects.checkFromIndexSize(off, len, b.length);
-        if (len == 0) {
-            return 0;
-        }
-        int first = read();
-        if (first < 0) {
-            return -1;
-        }
-        b[off] = (byte) first;
-        int i = 1;
-        try {
-            for (; i < len; ++i) {
-                int bt = read();
-                if (bt < 0) {
-                    break;
+        int stored = 0;
+        while (stored < len) {
+            int next;
+            try {
+                next = read();
+            } catch (IOException e) {
+                // Only a failure to get the first byte reaches the caller.
+                if (stored == 0) {
+                    throw e;
                 }
-                b[off + i] = (byte) bt;
+                break;
             }
-        } catch (IOException e) {
-            // After the first byte a failure counts as the end of the data.
+            // Only -1 is the end: any other answer is stored (FlaggedRewrite "read answers -2").
+            if (next == -1) {
+                if (stored == 0) {
+                    return -1;
+                }
+                break;
+            }
+            b[off + stored++] = (byte) next;
         }
-        return i;
+        return stored;
     }
 
     public long skip(long n) throws IOException {
-        long remaining = n;
         if (n <= 0) {
             return 0;
         }
-        byte[] discard = new byte[(int) Math.min(BUFFER_SIZE, remaining)];
-        while (remaining > 0) {
-            int read = read(discard, 0, (int) Math.min(discard.length, remaining));
-            if (read < 0) {
-                break;
-            }
-            remaining -= read;
-        }
-        return n - remaining;
+        return Streams.discard(this, n);
     }
 
     public int available() throws IOException {
@@ -106,12 +99,9 @@ public abstract class InputStream extends Object implements Closeable {
         if (len < 0) {
             throw new IllegalArgumentException("len < 0");
         }
-        if (len == 0) {
-            return new byte[0];
-        }
-
+        // A length of 0 still reads once, so that a closed stream can say so.
         List<byte[]> buffers = null;
-        var buffer = new byte[BUFFER_SIZE];
+        var buffer = new byte[len == 0 ? 0 : BUFFER_SIZE];
         var positionInBuffer = 0;
         var totalBytesRead = 0;
         while (true) {
@@ -167,18 +157,20 @@ public abstract class InputStream extends Object implements Closeable {
     }
 
     public void skipNBytes(long n) throws IOException {
-        while (n > 0) {
-            long skipped = skip(n);
-            if (skipped > 0 && skipped <= n) {
-                n -= skipped;
-            } else if (skipped == 0) {
-                if (read() < 0) {
-                    throw new EOFException();
-                }
-                n--;
-            } else {
+        long remaining = n;
+        while (remaining > 0) {
+            long skipped = skip(remaining);
+            if (skipped < 0 || skipped > remaining) {
                 throw new IOException("Unable to skip exactly");
             }
+            if (skipped == 0) {
+                // One read tells a skip that made no progress from the end of the stream.
+                if (read() == -1) {
+                    throw new EOFException();
+                }
+                skipped = 1;
+            }
+            remaining -= skipped;
         }
     }
 
@@ -187,7 +179,9 @@ public abstract class InputStream extends Object implements Closeable {
         var buffer = new byte[COPY_CHUNK];
         var bytesTransferred = 0L;
         while (true) {
-            var bytesRead = read(buffer);
+            // brolgac: by probe the three-argument read is the one asked, so a subclass that
+            // overrides only read(byte[]) is not (the fixture IoStreams).
+            var bytesRead = read(buffer, 0, buffer.length);
             if (bytesRead < 0) {
                 break;
             }
@@ -197,84 +191,70 @@ public abstract class InputStream extends Object implements Closeable {
         return bytesTransferred;
     }
 
+    /**
+     * A stream at its end that throws once closed. Each override adds that check where the
+     * inherited method would answer without reading.
+     */
     public static InputStream nullInputStream() {
         return new InputStream() {
             private boolean closed;
 
-            @Override
-            public void close() {
-                closed = true;
-            }
-
-            @Override
-            public int available() throws IOException {
-                checkOpen();
-                return 0;
+            private void requireOpen() throws IOException {
+                if (closed) {
+                    throw new IOException("Stream closed");
+                }
             }
 
             @Override
             public int read() throws IOException {
-                checkOpen();
+                requireOpen();
                 return -1;
             }
 
             @Override
-            public int read(byte[] b, int off, int len) throws IOException {
-                java.util.Objects.checkFromIndexSize(off, len, b.length);
-                if (len == 0) {
-                    return 0;
-                }
-                checkOpen();
-                return -1;
-            }
-
-            @Override
-            public byte[] readAllBytes() throws IOException {
-                checkOpen();
-                return new byte[0];
+            public int available() throws IOException {
+                requireOpen();
+                return 0;
             }
 
             @Override
             public byte[] readNBytes(int len) throws IOException {
                 if (len < 0) {
-                    throw new IllegalArgumentException("len < 0");
+                    return super.readNBytes(len);
                 }
-                checkOpen();
+                requireOpen();
                 return new byte[0];
             }
 
             @Override
             public int readNBytes(byte[] b, int off, int len) throws IOException {
                 java.util.Objects.checkFromIndexSize(off, len, b.length);
-                checkOpen();
+                requireOpen();
                 return 0;
             }
 
             @Override
             public long skip(long n) throws IOException {
-                checkOpen();
+                requireOpen();
                 return 0;
             }
 
             @Override
             public void skipNBytes(long n) throws IOException {
-                checkOpen();
-                if (n > 0) {
-                    throw new EOFException();
-                }
+                requireOpen();
+                super.skipNBytes(n);
             }
 
             @Override
             public long transferTo(OutputStream out) throws IOException {
                 java.util.Objects.requireNonNull(out);
-                checkOpen();
+                requireOpen();
                 return 0;
             }
 
-            private void checkOpen() throws IOException {
-                if (closed) {
-                    throw new IOException("Stream closed");
-                }
+            @Override
+            public void close() {
+                closed = true;
             }
         };
     }

@@ -1,8 +1,8 @@
 //! A cache of `--run` compiles that the differential suites share for one verify run.
 //!
-//! Only the test build has it: `scripts/verify.py` turns on the `test-jit-cache` feature, so
+//! Only the test build has it: `scripts/guards/verify.py` turns on the `test-jit-cache` feature, so
 //! release and dist builds contain none of this. `BROLGAC_TEST_JIT_CACHE` names the folder.
-//! `scripts/verify.py` creates it empty and removes it at the end of the run.
+//! `scripts/guards/verify.py` creates it empty and removes it at the end of the run.
 //!
 //! A miss compiles as every `--run` does, with the JIT module wrapped in a [`Recorder`] that
 //! passes each call on unchanged and keeps a copy of each declaration and definition. The entry
@@ -144,7 +144,12 @@ impl Program<'_> {
         self.isa.hash(&mut h);
         self.entry_class.hash(&mut h);
         self.class_binaries.hash(&mut h);
-        self.opt_config.hash(&mut h);
+        // The number of jobs changes no byte of what is compiled.
+        let opt_config = OptConfig {
+            jobs: None,
+            ..self.opt_config.clone()
+        };
+        opt_config.hash(&mut h);
         self.settings.hash(&mut h);
         let digest = h.0.finalize();
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -546,6 +551,15 @@ mod tests {
             },
             ..opt.clone()
         };
+        let threaded = OptConfig {
+            jobs: std::num::NonZeroUsize::new(3),
+            ..opt.clone()
+        };
+        let same = Program {
+            opt_config: &threaded,
+            ..base
+        };
+        assert_eq!(same.key(), key, "the number of jobs is part of the key");
         let asserting = ProgramSettings {
             assertions: Assertions::Enabled,
             ..ProgramSettings::default()

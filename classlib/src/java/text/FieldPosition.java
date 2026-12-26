@@ -86,7 +86,6 @@ public class FieldPosition {
 
     @Override
     public String toString() {
-        // brolgac: the JDK's layout.
         return getClass().getName() + "[field=" + myField + ",attribute=" + myAttribute + ",beginIndex="
                 + beginIndex + ",endIndex=" + endIndex + "]";
     }

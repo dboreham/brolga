@@ -159,11 +159,12 @@ public class CompletableFuture<T> implements Future<T>, CompletionStage<T> {
     }
 
     public static CompletableFuture<Void> allOf(CompletableFuture<?>... cfs) {
-        CompletableFuture<Void> all = new CompletableFuture<>();
-        CompletableFuture<?>[] sources = cfs.clone();
-        for (CompletableFuture<?> source : sources) {
-            Objects.requireNonNull(source);
+        // The sources are copied one by one, so that a null anywhere leaves none with a dependent.
+        CompletableFuture<?>[] sources = new CompletableFuture<?>[cfs.length];
+        for (int i = 0; i < sources.length; i++) {
+            sources[i] = Objects.requireNonNull(cfs[i]);
         }
+        CompletableFuture<Void> all = new CompletableFuture<>();
         all.awaitAll(sources);
         return all;
     }

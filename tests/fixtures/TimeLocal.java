@@ -107,6 +107,22 @@ public class TimeLocal {
                 show("duration truncate " + v + " " + u, () -> v.truncatedTo(u));
             }
         }
+        // tests/probes/DurationTruncate.java: negative whole days with a fraction of a second are cut
+        // away from zero, a unit longer than a day is told apart by its whole seconds, and a unit of
+        // negative length cuts as its positive does.
+        for (Duration v : new Duration[] {Duration.ofSeconds(-86_400, 1), Duration.ofSeconds(-86_400, 999_999_999),
+                Duration.ofSeconds(-86_401, 1), Duration.ofSeconds(-172_800, 1), Duration.ofSeconds(-3600, 1), Duration.ofSeconds(-86_400),
+                Duration.ofSeconds(Long.MIN_VALUE, 1), Duration.ofSeconds(Long.MIN_VALUE, 999_999_999)}) {
+            for (TemporalUnit u : new TemporalUnit[] {ChronoUnit.NANOS, ChronoUnit.MILLIS, ChronoUnit.SECONDS, ChronoUnit.MINUTES,
+                    ChronoUnit.DAYS, unit("3ns", Duration.ofNanos(3)), unit("-3ns", Duration.ofNanos(-3))}) {
+                show("duration truncate " + v + " " + u, () -> v.truncatedTo(u));
+            }
+        }
+        for (Duration length : new Duration[] {Duration.ofDays(1).plusNanos(1), Duration.ofDays(1).plusSeconds(1), Duration.ofDays(-1),
+                Duration.ofDays(-2), Duration.ofSeconds(-7), Duration.ofSeconds(Long.MAX_VALUE), Duration.ofSeconds(Long.MIN_VALUE)}) {
+            show("duration truncate by " + length, () -> Duration.ofSeconds(-90_061, 5).truncatedTo(unit("odd", length)));
+        }
+        show("duration truncate null", () -> Duration.ZERO.truncatedTo(null));
         Duration[][] divisions = {{Duration.ofMinutes(1), Duration.ofSeconds(7)}, {Duration.ofSeconds(-10), Duration.ofSeconds(3)},
                 {Duration.ofSeconds(-1, 1), Duration.ofNanos(-3)}, {Duration.ofSeconds(1), Duration.ZERO}, {Duration.ZERO, Duration.ZERO},
                 {Duration.ofSeconds(Long.MAX_VALUE), Duration.ofNanos(1)}, {Duration.ofNanos(Long.MIN_VALUE), Duration.ofNanos(1)},

@@ -19,6 +19,7 @@
  */
 package java.util;
 
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 class CheckedCollection<E> implements Collection<E> {
     Collection<E> innerCollection;
@@ -31,7 +32,37 @@ class CheckedCollection<E> implements Collection<E> {
 
     @Override
     public Iterator<E> iterator() {
-        return innerCollection.iterator();
+        return new Elements<>(innerCollection.iterator());
+    }
+
+    // brolgac: the inner iterator may be a ListIterator, whose add and set check nothing, so it is
+    // never handed out (fixture CheckedIterators).
+    static final class Elements<E> implements Iterator<E> {
+        private final Iterator<E> inner;
+
+        Elements(Iterator<E> inner) {
+            this.inner = inner;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return inner.hasNext();
+        }
+
+        @Override
+        public E next() {
+            return inner.next();
+        }
+
+        @Override
+        public void remove() {
+            inner.remove();
+        }
+
+        @Override
+        public void forEachRemaining(Consumer<? super E> action) {
+            inner.forEachRemaining(action);
+        }
     }
 
     @Override
@@ -102,7 +133,8 @@ class CheckedCollection<E> implements Collection<E> {
     @SuppressWarnings("unchecked")
     @Override
     public boolean addAll(Collection<? extends E> c) {
-        Object[] items = c.toArray();
+        // brolgac: the argument is asked as on the JVM, with an Object[] for its E[] (fixture CollectionsCheckedQueues).
+        Object[] items = c.toArray(new Object[0]);
         for (int i = 0; i < items.length; ++i) {
             items[i] = check(type, items[i]);
         }
@@ -131,10 +163,11 @@ class CheckedCollection<E> implements Collection<E> {
 
     /** Returns {@code o}, or throws the JDK's exception when it is not an instance of {@code type}. */
     static <T> T check(Class<T> type, Object o) {
-        if (o != null && !type.isInstance(o)) {
+        try {
+            return type.cast(o);
+        } catch (ClassCastException e) {
             throw new ClassCastException("Attempt to insert " + o.getClass()
                     + " element into collection with element type " + type);
         }
-        return type.cast(o);
     }
 }

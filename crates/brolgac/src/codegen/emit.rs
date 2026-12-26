@@ -3,8 +3,12 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{collections::BTreeMap, sync::Arc};
 
+use brolga_frontend::java_dialect::CType;
 use brolga_frontend::{
-    java_dialect::{DispatchCall, ElemKind, JavaBinOpKind, ReceiverRule},
+    ChainId,
+    java_dialect::{
+        ByteOrder, DispatchCall, ElemKind, JavaBinOpKind, JavaCmpPred, NativeKind, ReceiverRule,
+    },
     mangle_method_symbol,
 };
 use brolga_rt::RemovedCheck;
@@ -16,8 +20,10 @@ use brolga_rt::gc::{
 use brolga_rt::proof_checks::DISPATCH_VTABLE;
 use brolga_rt::tasks::{THIN_COUNT_SHIFT, THIN_MAX};
 use cranelift_codegen::ir::{
-    AbiParam, Block as ClifBlock, BlockArg, GlobalValue, InstBuilder, MemFlagsData, Signature,
-    StackSlotData, StackSlotKind, Type as ClifType, Value as ClifValue, condcodes::IntCC, types,
+    AbiParam, Block as ClifBlock, BlockArg, GlobalValue, Inst, InstBuilder, MemFlagsData,
+    Signature, StackSlotData, StackSlotKind, Type as ClifType, Value as ClifValue,
+    condcodes::{FloatCC, IntCC},
+    types,
 };
 use cranelift_frontend::{FunctionBuilder, Switch, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
@@ -40,30 +46,34 @@ use super::{
     GC_ALLOC_FREE_LIST_STRIDE, GC_ALLOC_FREE_LISTS_OFFSET, GC_FREE_SLOT_HEADER_OFFSET,
     GC_FREE_SLOT_NEXT_OFFSET, GC_HEADER_BYTES, ITABLE_ENTRY_ID_OFFSET, ITABLE_ENTRY_METHODS_OFFSET,
     ITABLE_ENTRY_SIZE, IndexError, OBJECT_CLASS_META_OFFSET, OBJECT_HEADER_SIZE,
-    RUNTIME_CLASS_METAS_SYMBOL, SafepointTables, StringLiteralSlot, StringLiteralTable,
-    cmp_pred_to_intcc, compute_array_elem_addr, declare_runtime_import, emit_binop,
-    emit_euler_interval_check, emit_inline_bounds_check, emit_inline_null_check, emit_int_div,
-    emit_typed_load, emit_typed_store, emit_unary, emit_zero_array, emit_zero_payload_tail,
-    get_or_declare_local, get_or_define_string_data, inline_array_max_len, is_jrt_ptr,
-    pliron_to_clif_type, record_ssa_value,
+    RUNTIME_CLASS_METAS_SYMBOL, STRING_HASH_FIELD_OFFSET, SafepointTables, StringLiteralSlot,
+    StringLiteralTable, cmp_pred_to_intcc, compute_array_elem_addr, declare_runtime_import,
+    emit_binop, emit_class_id, emit_euler_interval_check, emit_id_in_interval,
+    emit_inline_bounds_check, emit_inline_null_check, emit_int_div, emit_typed_load,
+    emit_typed_store, emit_unary, emit_zero_array, emit_zero_payload_tail, get_or_declare_local,
+    get_or_define_string_data, inline_array_max_len, is_jrt_ptr, pliron_to_clif_type,
+    record_ssa_value,
 };
+use super::{NullLocations, frame_table};
 use crate::{
     CompilerError,
     jrt_dialect::{
         DispatchSlot, JrtAllocArrayOp, JrtAllocObjectOp, JrtArrayLengthOp, JrtArrayLoadOp,
-        JrtArrayStoreOp, JrtBinOp, JrtBrOp, JrtCallOp, JrtCallRuntimeOp, JrtCastProofCheckOp,
-        JrtCatchExceptionOp, JrtCheckCastArrayOp, JrtCheckCastClassOp, JrtCheckCastInterfaceOp,
-        JrtCheckExceptionOp, JrtCheckReceiverOp, JrtClassWordOp, JrtClearExceptionOp, JrtCondBrOp,
-        JrtConstClassOp, JrtConstF32Op, JrtConstF64Op, JrtConstI32Op, JrtConstI64Op,
-        JrtConstNullOp, JrtConstStringOp, JrtDispatchCheckOp, JrtEnumLabelOp, JrtFieldFactCheckOp,
-        JrtGlobalAddrOp, JrtICmpOp, JrtITableCallOp, JrtInitClassCheckOp, JrtInitClassOp,
-        JrtInstanceOfArrayOp, JrtInstanceOfClassOp, JrtInstanceOfFoldCheckOp,
-        JrtInstanceOfInterfaceOp, JrtLoadFieldOp, JrtLoadGlobalOp, JrtLocalLoadOp, JrtLocalStoreOp,
-        JrtMainArgsOp, JrtMonitorEnterOp, JrtMonitorExitOp, JrtMultiNewArrayOp,
-        JrtNonnullFieldCheckOp, JrtNonnullFoldCheckOp, JrtNonnullParamCheckOp,
-        JrtNonnullResultCheckOp, JrtNullCheckOp, JrtPollSignalOp, JrtPtrCmpOp,
-        JrtRegisterGlobalRootOp, JrtReturnOp, JrtStoreFieldOp, JrtStoreGlobalOp, JrtSwitchOp,
-        JrtThrowOp, JrtUnaryOp, JrtUnwindReturnOp, JrtVTableCallOp, TypeTestTarget,
+        JrtArrayStoreOp, JrtBinOp, JrtBrOp, JrtCCallOp, JrtCallOp, JrtCallRuntimeOp,
+        JrtCastProofCheckOp, JrtCatchExceptionOp, JrtCheckCastArrayOp, JrtCheckCastClassOp,
+        JrtCheckCastInterfaceOp, JrtCheckExceptionOp, JrtCheckReceiverOp, JrtClassSwitchOp,
+        JrtClassWordOp, JrtClearExceptionOp, JrtCondBrOp, JrtConstClassOp, JrtConstF32Op,
+        JrtConstF64Op, JrtConstI32Op, JrtConstI64Op, JrtConstNullOp, JrtConstPrimitiveClassOp,
+        JrtConstStringOp, JrtCurrentThreadOp, JrtDispatchCheckOp, JrtEnumLabelOp,
+        JrtFieldFactCheckOp, JrtGlobalAddrOp, JrtICmpOp, JrtITableCallOp, JrtInitClassCheckOp,
+        JrtInitClassOp, JrtInstanceOfArrayOp, JrtInstanceOfClassOp, JrtInstanceOfFoldCheckOp,
+        JrtInstanceOfInterfaceOp, JrtLoadCheckOp, JrtLoadFieldOp, JrtLoadGlobalOp, JrtLocalLoadOp,
+        JrtLocalStoreOp, JrtMainArgsOp, JrtMonitorEnterOp, JrtMonitorExitOp, JrtMultiNewArrayOp,
+        JrtNativeLoadOp, JrtNativeStoreOp, JrtNonnullFieldCheckOp, JrtNonnullFoldCheckOp,
+        JrtNonnullParamCheckOp, JrtNonnullResultCheckOp, JrtNullCheckOp, JrtPollSignalOp,
+        JrtPtrCmpOp, JrtRegisterGlobalRootOp, JrtReturnOp, JrtStoreFieldOp, JrtStoreGlobalOp,
+        JrtStringHashCodeOp, JrtSwitchOp, JrtThrowOp, JrtUnaryOp, JrtUnwindReturnOp,
+        JrtVTableCallOp, JrtViewLoadOp, JrtViewStoreOp, TypeTestTarget, is_primitive_array_meta,
     },
     layout::{ProgramLayout, offset_i32},
     lowering::JrtFrames,
@@ -87,6 +97,7 @@ pub(super) trait ModuleEmitter {
         writable: bool,
         tls: bool,
     ) -> Result<DataId, CompilerError>;
+    fn declare_local_data(&mut self) -> Result<DataId, CompilerError>;
     fn define_data(&mut self, id: DataId, desc: &DataDescription) -> Result<(), CompilerError>;
     fn declare_func_in_func(
         &mut self,
@@ -106,6 +117,18 @@ pub(super) trait ModuleEmitter {
 /// even when both name one item, and keeps a copy of each outside a loop.
 #[derive(Default)]
 pub(super) struct DataRefs(FxHashMap<DataId, GlobalValue>);
+
+/// The runtime's socket calls and name lookups that can wait.
+const SOCKET_WAITS: [&str; 8] = [
+    "jrt_names_lookup",
+    "jrt_names_reverse",
+    "jrt_net_urgent",
+    "jrt_net_accept",
+    "jrt_net_connect",
+    "jrt_net_read",
+    "jrt_net_write",
+    "jrt_net_close",
+];
 
 impl<M: Module> ModuleEmitter for M {
     fn pointer_type(&self) -> ClifType {
@@ -134,6 +157,11 @@ impl<M: Module> ModuleEmitter for M {
         tls: bool,
     ) -> Result<DataId, CompilerError> {
         Module::declare_data(self, name, linkage, writable, tls)
+            .map_err(|e| CompilerError::Codegen(e.to_string()))
+    }
+
+    fn declare_local_data(&mut self) -> Result<DataId, CompilerError> {
+        Module::declare_anonymous_data(self, false, false)
             .map_err(|e| CompilerError::Codegen(e.to_string()))
     }
 
@@ -200,9 +228,11 @@ struct NestedPath {
     step: i64,
 }
 
-/// The running task's thin word and thin-lock count, which the inline monitor paths read.
+/// What compiled code reads of the running task: its thin word and thin-lock count, which the
+/// inline monitor paths read, and its `Thread`.
 #[derive(Clone, Copy)]
-pub(super) struct MonitorData {
+pub(super) struct TaskData {
+    pub current_thread: DataId,
     pub tag: DataId,
     pub thin_locks: DataId,
 }
@@ -214,13 +244,27 @@ pub(super) struct ModuleCodegenState {
     pub stack_limit_data: DataId,
     /// `JRT_POLL_REQUESTED`, in a program that polls it.
     pub poll_requested_data: Option<DataId>,
-    /// `JRT_MONITOR_TAG` and `JRT_THIN_LOCKS`, in a program that can start a task.
-    pub monitor_data: Option<MonitorData>,
+    /// The program calls C, or loads a library, whose code runs as it loads.
+    pub calls_c: bool,
+    /// The program calls C and can register a hook, so a stop signal watches for a call that
+    /// does not return.
+    pub watches_c_calls: bool,
+    /// `JRT_CURRENT_THREAD`, `JRT_MONITOR_TAG` and `JRT_THIN_LOCKS`, in a program that can start a
+    /// task.
+    pub task_data: Option<TaskData>,
+    /// C calls Java, so each call to C records where it is made from.
+    pub upcalls: bool,
+    /// The calls to C of the function being compiled, by number: the frame chain, and in a
+    /// program with callbacks the data object that describes the call.
+    pub c_sites: Vec<(ChainId, Option<DataId>)>,
+    pub c_site_count: usize,
     pub gc_alloc_data: DataId,
     pub size_class_table_data: DataId,
     pub globals: FxHashMap<String, DataId>,
     pub meta_datas: FxHashMap<String, DataId>,
     pub string_datas: StringLiteralTable,
+    /// The slot of each primitive class literal the code loads, by descriptor letter.
+    pub primitive_classes: BTreeMap<char, DataId>,
     pub proof_checks: ProofChecks,
     /// The `ClassMeta` symbols of the classes reachability counted as never instantiated, when
     /// proof checks trap; empty otherwise.
@@ -300,6 +344,13 @@ pub(super) struct CodegenCx<'a, 'b> {
     /// Whether that check comes right after the current op, so the op needs none of its own.
     checked_next: bool,
     may_have_thrown: bool,
+    /// The indirect calls that go to C. No other indirect call of a function leaves its pending
+    /// exception as it was.
+    pub c_calls: FxHashSet<Inst>,
+    /// The current op's frame chain.
+    pub chain: Option<ChainId>,
+    /// The chain of its report of a null reference, when the exception has a message.
+    pub null_chain: Option<ChainId>,
 }
 
 impl<'a, 'b> CodegenCx<'a, 'b> {
@@ -338,6 +389,9 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
             handler_bb: None,
             checked_next: false,
             may_have_thrown: false,
+            c_calls: FxHashSet::default(),
+            chain: None,
+            null_chain: None,
         }
     }
 
@@ -481,17 +535,35 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
             .ins()
             .brif(requested, poll_bb, &[], cont_bb, &[]);
         self.builder.switch_to_block(poll_bb);
-        self.call_runtime_void("jrt_signal_poll", &[])?;
+        let poll = if self.state.watches_c_calls {
+            "jrt_signal_poll_c_calls"
+        } else {
+            "jrt_signal_poll"
+        };
+        self.call_runtime_void(poll, &[])?;
         self.builder.ins().jump(cont_bb, &[]);
         self.builder.switch_to_block(cont_bb);
         Ok(())
+    }
+
+    /// Loads `JRT_CURRENT_THREAD`. The load is neither `readonly` nor `can_move`, so Cranelift
+    /// takes every call as a write to it and loads it again after one.
+    fn emit_current_thread(&mut self) -> ClifValue {
+        let data = self
+            .state
+            .task_data
+            .expect("only a program that can start a task keeps a thread for each task");
+        let address = self.data_address(data.current_thread);
+        self.builder
+            .ins()
+            .load(self.state.ptr_ty, MemFlagsData::trusted(), address, 0)
     }
 
     /// Loads the lock word of `obj`, and gives the address of `JRT_THIN_LOCKS`.
     fn load_monitor_word(&mut self, obj: ClifValue) -> (MonitorWord, ClifValue) {
         let data = self
             .state
-            .monitor_data
+            .task_data
             .expect("only a program that can start a task lowers a monitor to calls");
         let tag_addr = self.data_address(data.tag);
         let count_addr = self.data_address(data.thin_locks);
@@ -667,13 +739,30 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
         )
     }
 
+    fn null_locations(&self) -> NullLocations {
+        NullLocations::new(self.chain, self.null_chain)
+    }
+
+    /// Calls `symbol`, which raises `NullPointerException` for a null reference, with the
+    /// exception's message on the call.
+    fn call_reporting_null<T>(&mut self, call: impl FnOnce(&mut Self) -> T) -> T {
+        self.builder
+            .set_srcloc(frame_table::chain_srcloc(self.null_chain.or(self.chain)));
+        let result = call(self);
+        self.builder
+            .set_srcloc(frame_table::chain_srcloc(self.chain));
+        result
+    }
+
     pub fn emit_null_check(&mut self, obj: ClifValue) -> Result<(), CompilerError> {
         let throw_bb = self.throw_target();
+        let locations = self.null_locations();
         emit_inline_null_check(
             &mut self.builder,
             self.module,
             &mut self.state.runtime_funcs,
             obj,
+            locations,
             throw_bb,
         )
     }
@@ -686,6 +775,7 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
         error: IndexError,
     ) -> Result<(), CompilerError> {
         let throw_bb = self.throw_target();
+        let locations = self.null_locations();
         emit_inline_bounds_check(
             &mut self.builder,
             self.module,
@@ -694,6 +784,7 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
             idx,
             skip_null,
             error,
+            locations,
             throw_bb,
         )
     }
@@ -789,6 +880,64 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
         Ok(())
     }
 
+    /// Numbers a call to C with frame chain `chain` among those of the function, and in a
+    /// program with callbacks gives the data object that will describe it.
+    fn number_c_call(&mut self, chain: ChainId) -> Result<(usize, Option<DataId>), CompilerError> {
+        let number = self.state.c_site_count;
+        self.state.c_site_count += 1;
+        if let Some(&(_, data)) = self.state.c_sites.get(number) {
+            self.state.c_sites[number] = (chain, data);
+            return Ok((number, data));
+        }
+        let data = if self.state.upcalls {
+            Some(self.module.declare_local_data()?)
+        } else {
+            None
+        };
+        self.state.c_sites.push((chain, data));
+        Ok((number, data))
+    }
+
+    /// Writes down the call to C that follows: the site first, then the frame pointer, which
+    /// makes the record valid. Returns the record's address.
+    fn record_c_call(&mut self, site: DataId) -> Result<ClifValue, CompilerError> {
+        let boundary = self
+            .module
+            .declare_data("JRT_C_BOUNDARY", Linkage::Import, true, false)?;
+        let boundary = self.data_address(boundary);
+        let site = self.data_address(site);
+        let frame = self.builder.ins().get_frame_pointer(self.state.ptr_ty);
+        let volatile = MemFlagsData::trusted().with_volatile(true);
+        self.builder.ins().store(volatile, site, boundary, 0);
+        self.builder.ins().store(volatile, frame, boundary, 8);
+        Ok(boundary)
+    }
+
+    /// Ends the program unless the call to C came back to the frame that made it, and clears
+    /// the record.
+    fn end_c_call(&mut self, boundary: ClifValue) -> Result<(), CompilerError> {
+        let volatile = MemFlagsData::trusted().with_volatile(true);
+        let recorded = self
+            .builder
+            .ins()
+            .load(self.state.ptr_ty, volatile, boundary, 8);
+        let frame = self.builder.ins().get_frame_pointer(self.state.ptr_ty);
+        let same = self.builder.ins().icmp(IntCC::Equal, recorded, frame);
+        let ok = self.builder.create_block();
+        let bad = self.builder.create_block();
+        self.builder.set_cold_block(bad);
+        self.builder.ins().brif(same, ok, &[], bad, &[]);
+        self.builder.switch_to_block(bad);
+        self.call_runtime_void("jrt_c_call_unbalanced", &[])?;
+        self.builder
+            .ins()
+            .trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
+        self.builder.switch_to_block(ok);
+        let zero = self.builder.ins().iconst(self.state.ptr_ty, 0);
+        self.builder.ins().store(volatile, zero, boundary, 8);
+        Ok(())
+    }
+
     pub fn emit_c_main_prologue(
         &mut self,
         layout: &ProgramLayout,
@@ -808,13 +957,29 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
             let fref = self.module.declare_func_in_func(func_id, self.builder.func);
             let address = self.builder.ins().func_addr(ptr_ty, fref);
             self.call_runtime_void("jrt_set_shutdown_runner", &[address])?;
+            // After the hooks' handler, which this one stands in front of.
+            if let Some(sites) = tables.c_call_sites {
+                let sites = self.data_address(sites);
+                self.call_runtime_void("jrt_watch_c_calls", &[sites])?;
+            }
+        }
+        if let Some(func_id) = self.state.java_func(crate::upcalls::RUN_SYMBOL.as_str()) {
+            let fref = self.module.declare_func_in_func(func_id, self.builder.func);
+            let address = self.builder.ins().func_addr(ptr_ty, fref);
+            self.call_runtime_void("jrt_upcalls_init", &[address])?;
         }
         let task_runner = self.state.java_func(crate::tasks::RUNNER_SYMBOL.as_str());
         if let Some(func_id) = task_runner {
             let fref = self.module.declare_func_in_func(func_id, self.builder.func);
             let address = self.builder.ins().func_addr(ptr_ty, fref);
-            let below_check =
-                i64::try_from(tables.below_check).expect("the stack below a check fits in i64");
+            // A task's stack keeps room for C the same way it keeps room below a check.
+            let c_stack = if tables.calls_c {
+                brolga_rt::limits::C_STACK
+            } else {
+                0
+            };
+            let below_check = i64::try_from(tables.below_check + c_stack)
+                .expect("the stack below a check fits in i64");
             let below_check = self.builder.ins().iconst(ptr_ty, below_check);
             // A program that can register a hook waits so that its hooks can run.
             let paths = if runner.is_some() {
@@ -852,6 +1017,21 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
                 "jrt_set_task_runner",
                 &[address, below_check, paths, name, tid],
             )?;
+            // With threads, a socket call that would block parks its thread instead. Every
+            // method is lowered before `main`, so the imports say which calls the program has.
+            if SOCKET_WAITS
+                .iter()
+                .any(|symbol| self.state.runtime_funcs.contains_key(*symbol))
+            {
+                let paths =
+                    self.module
+                        .declare_data("JRT_IO_PATHS", Linkage::Import, false, false)?;
+                let paths = self.data_address(paths);
+                self.call_runtime_void("jrt_set_io_paths", &[paths])?;
+            }
+            if tables.calls_c {
+                self.call_runtime_void("jrt_native_task_guard", &[])?;
+            }
         }
         let entries_ptr = match tables.entries_data {
             Some(id) => self.data_address(id),
@@ -872,6 +1052,15 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
             .expect("the frame table is emitted before the C-ABI `main`");
         let frame_table = self.data_address(frame_table);
         self.call_runtime_void("jrt_init_frame_table", &[frame_table])?;
+        for (data, init) in [
+            (tables.frame_classes, "jrt_init_frame_classes"),
+            (tables.frame_descriptors, "jrt_init_frame_descriptors"),
+        ] {
+            if let Some(data) = data {
+                let data = self.data_address(data);
+                self.call_runtime_void(init, &[data])?;
+            }
+        }
 
         // The runtime's class table comes first, because interning the literals below
         // allocates strings, which carry String's record.
@@ -898,6 +1087,25 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
             let obj =
                 self.call_runtime_helper("jrt_string_literal", &[str_ptr, len_val], ptr_ty)?;
             let slot_addr = self.data_address(slot.slot_id);
+            self.builder
+                .ins()
+                .store(MemFlagsData::trusted(), obj, slot_addr, 0);
+        }
+
+        // The runtime keeps every `Class` object alive, so the slots are not roots.
+        let primitive_classes: Vec<(char, DataId)> = self
+            .state
+            .primitive_classes
+            .iter()
+            .map(|(&descriptor, &slot_id)| (descriptor, slot_id))
+            .collect();
+        for (descriptor, slot_id) in primitive_classes {
+            let letter = self
+                .builder
+                .ins()
+                .iconst(types::I32, i64::from(u32::from(descriptor)));
+            let obj = self.call_runtime_helper("jrt_primitive_class", &[letter], ptr_ty)?;
+            let slot_addr = self.data_address(slot_id);
             self.builder
                 .ins()
                 .store(MemFlagsData::trusted(), obj, slot_addr, 0);
@@ -1069,6 +1277,38 @@ impl EmitCranelift for JrtClassWordOp {
             None => cx.builder.ins().iconst(types::I64, 0),
         };
         cx.bind(self.get_result(cx.ctx), word);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl EmitCranelift for JrtConstPrimitiveClassOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        assert!(
+            !cx.is_c_main,
+            "C main fills the primitive class slots and loads none"
+        );
+        let ptr_ty = cx.ptr_ty();
+        let descriptor = self.descriptor(cx.ctx);
+        let slot_id = match cx.state.primitive_classes.get(&descriptor) {
+            Some(&slot_id) => slot_id,
+            None => {
+                let name = format!("jprim_slot_{descriptor}");
+                let slot_id = cx.module.declare_data(&name, Linkage::Local, true, false)?;
+                let mut slot = DataDescription::new();
+                slot.set_align(8);
+                slot.define_zeroinit(8);
+                cx.module.define_data(slot_id, &slot)?;
+                cx.state.primitive_classes.insert(descriptor, slot_id);
+                slot_id
+            }
+        };
+        let slot_addr = cx.data_address(slot_id);
+        let obj = cx
+            .builder
+            .ins()
+            .load(ptr_ty, MemFlagsData::trusted(), slot_addr, 0);
+        cx.bind(self.get_result(cx.ctx), obj);
         Ok(())
     }
 }
@@ -1681,7 +1921,7 @@ impl EmitCranelift for JrtMultiNewArrayOp {
 impl EmitCranelift for JrtNullCheckOp {
     fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
         let obj = cx.operand(self, 0);
-        cx.emit_null_check(obj)
+        cx.null_check_unless_proven(obj, self.is_nonnull(cx.ctx))
     }
 }
 
@@ -1757,6 +1997,52 @@ impl EmitCranelift for JrtStoreFieldOp {
         let kind = self.kind(cx.ctx);
         cx.null_check_unless_proven(obj, self.is_nonnull(cx.ctx))?;
         emit_typed_store(&mut cx.builder, obj, offset, kind, val);
+        Ok(())
+    }
+}
+
+// --- Strings ---
+
+#[op_interface_impl]
+impl EmitCranelift for JrtStringHashCodeOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        let string = cx.operand(self, 0);
+        let load_bb = cx.builder.create_block();
+        let slow_bb = cx.builder.create_block();
+        let merge_bb = cx.builder.create_block();
+        cx.builder.append_block_param(merge_bb, types::I32);
+        cx.builder.set_cold_block(slow_bb);
+        if self.is_nonnull(cx.ctx) {
+            cx.trap_removed_null_check(string)?;
+            cx.builder.ins().jump(load_bb, &[]);
+        } else {
+            // The runtime throws for a null receiver.
+            cx.builder.ins().brif(string, load_bb, &[], slow_bb, &[]);
+        }
+
+        cx.builder.switch_to_block(load_bb);
+        let stored = cx.builder.ins().load(
+            types::I32,
+            MemFlagsData::trusted(),
+            string,
+            STRING_HASH_FIELD_OFFSET,
+        );
+        cx.builder
+            .ins()
+            .brif(stored, merge_bb, &[BlockArg::Value(stored)], slow_bb, &[]);
+
+        cx.builder.switch_to_block(slow_bb);
+        let computed = cx.call_reporting_null(|cx| {
+            cx.call_runtime_helper("jrt_string_hash_code", &[string], types::I32)
+        })?;
+        cx.check_thrown_in_slow_path();
+        cx.builder
+            .ins()
+            .jump(merge_bb, &[BlockArg::Value(computed)]);
+
+        cx.builder.switch_to_block(merge_bb);
+        let hash = cx.builder.block_params(merge_bb)[0];
+        cx.bind(self.get_result(cx.ctx), hash);
         Ok(())
     }
 }
@@ -2109,11 +2395,10 @@ fn emit_itable_lookup(
 ) -> Result<ClifValue, CompilerError> {
     let meta = cx.meta_addr(interface_meta, "interface meta")?;
     let slot_val = cx.builder.ins().iconst(types::I32, i64::from(slot));
-    let fn_ptr = cx.call_runtime_helper(
-        "jrt_itable_lookup",
-        &[receiver, meta, slot_val],
-        cx.ptr_ty(),
-    )?;
+    let ptr_ty = cx.ptr_ty();
+    let fn_ptr = cx.call_reporting_null(|cx| {
+        cx.call_runtime_helper("jrt_itable_lookup", &[receiver, meta, slot_val], ptr_ty)
+    })?;
     cx.test_pending();
     Ok(fn_ptr)
 }
@@ -2271,12 +2556,37 @@ impl EmitCranelift for JrtCallOp {
     }
 }
 
+/// The entry a program that calls C names in place of `symbol`, for one whose result would be
+/// wrong under a rounding mode that C can set.
+fn entry_for_c_calls(symbol: &str) -> Option<&'static str> {
+    match symbol {
+        "jrt_math_sin" => Some("jrt_math_sin_c_calls"),
+        "jrt_math_cos" => Some("jrt_math_cos_c_calls"),
+        "jrt_math_tan" => Some("jrt_math_tan_c_calls"),
+        _ => None,
+    }
+}
+
 #[op_interface_impl]
 impl EmitCranelift for JrtCallRuntimeOp {
     fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
         let src_op = self.get_operation();
-        let sym = self.symbol(cx.ctx);
-        let args = cx.operands(self);
+        let mut sym = self.symbol(cx.ctx);
+        if cx.state.calls_c
+            && let Some(entry) = entry_for_c_calls(&sym)
+        {
+            sym = entry.into();
+        }
+        let mut args = cx.operands(self);
+        if let Some(&(_, table)) = crate::lowering::RUNTIME_TABLE_ARGUMENTS
+            .iter()
+            .find(|&&(function, _)| function == sym)
+        {
+            let table = cx
+                .module
+                .declare_data(table, Linkage::Import, false, false)?;
+            args.push(cx.data_address(table));
+        }
         let arg_tys: Vec<ClifType> = args
             .iter()
             .map(|&v| cx.builder.func.dfg.value_type(v))
@@ -2298,7 +2608,8 @@ impl EmitCranelift for JrtCallRuntimeOp {
             ret_ty,
         )?;
         let callee_ref = cx.module.declare_func_in_func(callee_id, cx.builder.func);
-        let call_inst = cx.builder.ins().call(callee_ref, &args);
+        // An instance method the runtime implements checks its own receiver.
+        let call_inst = cx.call_reporting_null(|cx| cx.builder.ins().call(callee_ref, &args));
         if ret_ty.is_some() {
             let res = cx.builder.inst_results(call_inst)[0];
             let pliron_res = src_op.deref(cx.ctx).get_result(0);
@@ -2405,6 +2716,18 @@ impl EmitCranelift for JrtCheckCastClassOp {
     }
 }
 
+/// Whether the non-null `obj` has exactly the class record `meta`.
+fn emit_has_meta(cx: &mut CodegenCx<'_, '_>, obj: ClifValue, meta: ClifValue) -> ClifValue {
+    let ptr_ty = cx.ptr_ty();
+    let obj_meta = cx.builder.ins().load(
+        ptr_ty,
+        MemFlagsData::trusted(),
+        obj,
+        OBJECT_CLASS_META_OFFSET,
+    );
+    cx.builder.ins().icmp(IntCC::Equal, obj_meta, meta)
+}
+
 /// Branches to `yes_bb` when the non-null `obj` has exactly the class record `meta`, and to
 /// `no_bb` otherwise.
 fn emit_exact_meta_test(
@@ -2414,14 +2737,7 @@ fn emit_exact_meta_test(
     yes_bb: ClifBlock,
     no_bb: ClifBlock,
 ) {
-    let ptr_ty = cx.ptr_ty();
-    let obj_meta = cx.builder.ins().load(
-        ptr_ty,
-        MemFlagsData::trusted(),
-        obj,
-        OBJECT_CLASS_META_OFFSET,
-    );
-    let same = cx.builder.ins().icmp(IntCC::Equal, obj_meta, meta);
+    let same = emit_has_meta(cx, obj, meta);
     cx.builder.ins().brif(same, yes_bb, &[], no_bb, &[]);
 }
 
@@ -2430,9 +2746,8 @@ impl EmitCranelift for JrtInstanceOfArrayOp {
     fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
         let obj = cx.operand(self, 0);
         let meta = cx.meta_addr(&self.meta(cx.ctx), "array meta")?;
+        let exact = is_primitive_array_meta(&self.meta(cx.ctx));
         let test_bb = cx.builder.create_block();
-        let slow_bb = cx.builder.create_block();
-        let yes_bb = cx.builder.create_block();
         let merge_bb = cx.builder.create_block();
         cx.builder.append_block_param(merge_bb, types::I32);
 
@@ -2443,15 +2758,23 @@ impl EmitCranelift for JrtInstanceOfArrayOp {
             .brif(is_null, merge_bb, &[BlockArg::Value(zero)], test_bb, &[]);
 
         cx.builder.switch_to_block(test_bb);
-        emit_exact_meta_test(cx, obj, meta, yes_bb, slow_bb);
+        if exact {
+            let same = emit_has_meta(cx, obj, meta);
+            let res = cx.builder.ins().uextend(types::I32, same);
+            cx.builder.ins().jump(merge_bb, &[BlockArg::Value(res)]);
+        } else {
+            let slow_bb = cx.builder.create_block();
+            let yes_bb = cx.builder.create_block();
+            emit_exact_meta_test(cx, obj, meta, yes_bb, slow_bb);
 
-        cx.builder.switch_to_block(yes_bb);
-        let one = cx.builder.ins().iconst(types::I32, 1);
-        cx.builder.ins().jump(merge_bb, &[BlockArg::Value(one)]);
+            cx.builder.switch_to_block(yes_bb);
+            let one = cx.builder.ins().iconst(types::I32, 1);
+            cx.builder.ins().jump(merge_bb, &[BlockArg::Value(one)]);
 
-        cx.builder.switch_to_block(slow_bb);
-        let res = cx.call_runtime_helper("jrt_instanceof_array", &[obj, meta], types::I32)?;
-        cx.builder.ins().jump(merge_bb, &[BlockArg::Value(res)]);
+            cx.builder.switch_to_block(slow_bb);
+            let res = cx.call_runtime_helper("jrt_instanceof_array", &[obj, meta], types::I32)?;
+            cx.builder.ins().jump(merge_bb, &[BlockArg::Value(res)]);
+        }
 
         cx.builder.switch_to_block(merge_bb);
         let res = cx.builder.block_params(merge_bb)[0];
@@ -2466,8 +2789,8 @@ impl EmitCranelift for JrtCheckCastArrayOp {
         let ptr_ty = cx.ptr_ty();
         let obj = cx.operand(self, 0);
         let meta = cx.meta_addr(&self.meta(cx.ctx), "array meta")?;
+        let exact = is_primitive_array_meta(&self.meta(cx.ctx));
         let test_bb = cx.builder.create_block();
-        let slow_bb = cx.builder.create_block();
         let fail_bb = cx.builder.create_block();
         let ok_bb = cx.builder.create_block();
         cx.builder.set_cold_block(fail_bb);
@@ -2476,11 +2799,16 @@ impl EmitCranelift for JrtCheckCastArrayOp {
         cx.builder.ins().brif(is_null, ok_bb, &[], test_bb, &[]);
 
         cx.builder.switch_to_block(test_bb);
-        emit_exact_meta_test(cx, obj, meta, ok_bb, slow_bb);
+        if exact {
+            emit_exact_meta_test(cx, obj, meta, ok_bb, fail_bb);
+        } else {
+            let slow_bb = cx.builder.create_block();
+            emit_exact_meta_test(cx, obj, meta, ok_bb, slow_bb);
 
-        cx.builder.switch_to_block(slow_bb);
-        let fits = cx.call_runtime_helper("jrt_instanceof_array", &[obj, meta], types::I32)?;
-        cx.builder.ins().brif(fits, ok_bb, &[], fail_bb, &[]);
+            cx.builder.switch_to_block(slow_bb);
+            let fits = cx.call_runtime_helper("jrt_instanceof_array", &[obj, meta], types::I32)?;
+            cx.builder.ins().brif(fits, ok_bb, &[], fail_bb, &[]);
+        }
 
         cx.builder.switch_to_block(fail_bb);
         let _ = cx.call_runtime_helper("jrt_checkcast_array", &[obj, meta], ptr_ty)?;
@@ -2531,7 +2859,7 @@ impl EmitCranelift for JrtCheckCastInterfaceOp {
 impl EmitCranelift for JrtThrowOp {
     fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
         let exc = cx.operand(self, 0);
-        cx.call_runtime_void("jrt_throw", &[exc])
+        cx.call_reporting_null(|cx| cx.call_runtime_void("jrt_throw", &[exc]))
     }
 }
 
@@ -2568,6 +2896,15 @@ impl EmitCranelift for JrtPollSignalOp {
             "a poll stands in library code, in `{class}`"
         );
         cx.emit_signal_poll()
+    }
+}
+
+#[op_interface_impl]
+impl EmitCranelift for JrtCurrentThreadOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        let thread = cx.emit_current_thread();
+        cx.bind(self.get_result(cx.ctx), thread);
+        Ok(())
     }
 }
 
@@ -2629,17 +2966,199 @@ impl EmitCranelift for JrtBinOp {
     }
 }
 
+/// Flags for a load or store outside the heap. The address need not be aligned. The checks
+/// before it branch around it, so it must stay where it is: these flags do not let it move.
+fn native_flags() -> MemFlagsData {
+    MemFlagsData::new()
+}
+
+/// The flags of an access to an array's bytes at any index: inside the object, as the checks
+/// before it prove, and unaligned.
+fn view_flags() -> MemFlagsData {
+    MemFlagsData::new().with_notrap()
+}
+
+#[op_interface_impl]
+impl EmitCranelift for JrtViewLoadOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        let ptr_ty = cx.ptr_ty();
+        let array = cx.operand(self, 0);
+        let index = cx.operand(self, 1);
+        let (kind, swap) = (self.elem_kind(cx.ctx), self.order(cx.ctx) == ByteOrder::Big);
+        let address =
+            compute_array_elem_addr(&mut cx.builder, array, index, ElemKind::Byte, ptr_ty);
+        let bits = match kind {
+            ElemKind::Short | ElemKind::Char => types::I16,
+            ElemKind::Int | ElemKind::Float => types::I32,
+            ElemKind::Long | ElemKind::Double => types::I64,
+            other => panic!("no view of {other:?}"),
+        };
+        let mut v = cx.builder.ins().load(bits, view_flags(), address, 0);
+        if swap {
+            v = cx.builder.ins().bswap(v);
+        }
+        v = match kind {
+            ElemKind::Short => cx.builder.ins().sextend(types::I32, v),
+            ElemKind::Char => cx.builder.ins().uextend(types::I32, v),
+            ElemKind::Float => cx.builder.ins().bitcast(types::F32, MemFlagsData::new(), v),
+            ElemKind::Double => cx.builder.ins().bitcast(types::F64, MemFlagsData::new(), v),
+            _ => v,
+        };
+        cx.bind(self.get_result(cx.ctx), v);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl EmitCranelift for JrtViewStoreOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        let ptr_ty = cx.ptr_ty();
+        let array = cx.operand(self, 0);
+        let index = cx.operand(self, 1);
+        let mut v = cx.operand(self, 2);
+        let (kind, swap) = (self.elem_kind(cx.ctx), self.order(cx.ctx) == ByteOrder::Big);
+        let address =
+            compute_array_elem_addr(&mut cx.builder, array, index, ElemKind::Byte, ptr_ty);
+        v = match kind {
+            ElemKind::Short | ElemKind::Char => cx.builder.ins().ireduce(types::I16, v),
+            ElemKind::Float => cx.builder.ins().bitcast(types::I32, MemFlagsData::new(), v),
+            ElemKind::Double => cx.builder.ins().bitcast(types::I64, MemFlagsData::new(), v),
+            _ => v,
+        };
+        if swap {
+            v = cx.builder.ins().bswap(v);
+        }
+        cx.builder.ins().store(view_flags(), v, address, 0);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl EmitCranelift for JrtNativeLoadOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        let address = cx.operand(self, 0);
+        let flags = native_flags();
+        let ins = cx.builder.ins();
+        let v = match self.kind(cx.ctx) {
+            NativeKind::Byte => ins.sload8(types::I32, flags, address, 0),
+            NativeKind::Short => ins.sload16(types::I32, flags, address, 0),
+            NativeKind::Int => ins.load(types::I32, flags, address, 0),
+            NativeKind::Long => ins.load(types::I64, flags, address, 0),
+            NativeKind::Float => ins.load(types::F32, flags, address, 0),
+            NativeKind::Double => ins.load(types::F64, flags, address, 0),
+        };
+        cx.bind(self.get_result(cx.ctx), v);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl EmitCranelift for JrtNativeStoreOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        let address = cx.operand(self, 0);
+        let value = cx.operand(self, 1);
+        let flags = native_flags();
+        let ins = cx.builder.ins();
+        match self.kind(cx.ctx) {
+            NativeKind::Byte => ins.istore8(flags, value, address, 0),
+            NativeKind::Short => ins.istore16(flags, value, address, 0),
+            NativeKind::Int | NativeKind::Long | NativeKind::Float | NativeKind::Double => {
+                ins.store(flags, value, address, 0)
+            }
+        };
+        Ok(())
+    }
+}
+
+/// The type a C type has in a signature of the platform's C convention. A narrow one names how it
+/// is extended, which a convention that passes it in a register or a stack slot of its own size
+/// needs.
+fn c_param(ty: CType) -> AbiParam {
+    match ty {
+        CType::Bool => AbiParam::new(types::I8).uext(),
+        CType::I8 => AbiParam::new(types::I8).sext(),
+        CType::U16 => AbiParam::new(types::I16).uext(),
+        CType::I16 => AbiParam::new(types::I16).sext(),
+        CType::I32 => AbiParam::new(types::I32),
+        CType::I64 => AbiParam::new(types::I64),
+        CType::F32 => AbiParam::new(types::F32),
+        CType::F64 => AbiParam::new(types::F64),
+    }
+}
+
+#[op_interface_impl]
+impl EmitCranelift for JrtCCallOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        let signature = self.signature(cx.ctx);
+        let operands = cx.operands(self);
+        let (&address, values) = operands
+            .split_first()
+            .expect("jrt.c_call verifies that it has an address");
+
+        // The signature takes the module's default convention, which is the platform's C one.
+        let mut sig = cx.module.make_signature();
+        sig.params = signature.params.iter().map(|&ty| c_param(ty)).collect();
+        // C leaves the upper bits of a narrow result undefined, so none is promised here.
+        sig.returns = signature
+            .result
+            .map(|ty| AbiParam::new(c_param(ty).value_type))
+            .into_iter()
+            .collect();
+        let sig_ref = cx.builder.import_signature(sig);
+
+        let mut args = Vec::with_capacity(values.len());
+        for (&ty, &value) in signature.params.iter().zip(values) {
+            args.push(match ty {
+                // A `boolean` is its lowest bit, as in an array or a field.
+                CType::Bool => {
+                    let bit = cx.builder.ins().band_imm_u(value, 1);
+                    cx.builder.ins().ireduce(types::I8, bit)
+                }
+                CType::I8 => cx.builder.ins().ireduce(types::I8, value),
+                CType::U16 | CType::I16 => cx.builder.ins().ireduce(types::I16, value),
+                CType::I32 | CType::I64 | CType::F32 | CType::F64 => value,
+            });
+        }
+        let chain = *cx
+            .state
+            .frames
+            .op_chains
+            .get(&self.get_operation())
+            .expect("a call to C comes from a line of Java");
+        let (number, site) = cx.number_c_call(chain)?;
+        let boundary = site.map(|site| cx.record_c_call(site)).transpose()?;
+        cx.builder
+            .set_srcloc(crate::codegen::frame_table::c_call_srcloc(number));
+        let inst = cx.builder.ins().call_indirect(sig_ref, address, &args);
+        cx.builder
+            .set_srcloc(crate::codegen::frame_table::chain_srcloc(Some(chain)));
+        cx.c_calls.insert(inst);
+        if let Some(boundary) = boundary {
+            cx.end_c_call(boundary)?;
+        }
+        if let Some(ty) = signature.result {
+            let raw = cx.builder.inst_results(inst)[0];
+            let result = match ty {
+                // True when the low byte is not zero, as a JVM reads one.
+                CType::Bool => {
+                    let set = cx.builder.ins().icmp_imm_u(IntCC::NotEqual, raw, 0);
+                    cx.builder.ins().uextend(types::I32, set)
+                }
+                CType::I8 | CType::I16 => cx.builder.ins().sextend(types::I32, raw),
+                CType::U16 => cx.builder.ins().uextend(types::I32, raw),
+                CType::I32 | CType::I64 | CType::F32 | CType::F64 => raw,
+            };
+            cx.bind(self.get_operation().deref(cx.ctx).get_result(0), result);
+        }
+        Ok(())
+    }
+}
+
 #[op_interface_impl]
 impl EmitCranelift for JrtUnaryOp {
     fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
         let input = cx.operand(self, 0);
-        let v = emit_unary(
-            &mut cx.builder,
-            cx.module,
-            &mut cx.state.runtime_funcs,
-            self.kind(cx.ctx),
-            input,
-        )?;
+        let v = emit_unary(&mut cx.builder, self.kind(cx.ctx), input);
         cx.value_map.insert(self.get_result(cx.ctx), v);
         Ok(())
     }
@@ -2648,13 +3167,69 @@ impl EmitCranelift for JrtUnaryOp {
 #[op_interface_impl]
 impl EmitCranelift for JrtICmpOp {
     fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
-        let lhs = cx.operand(self, 0);
-        let rhs = cx.operand(self, 1);
-        let cc = cmp_pred_to_intcc(self.pred(cx.ctx));
-        let flag = cx.builder.ins().icmp(cc, lhs, rhs);
+        let pred = self.pred(cx.ctx);
+        let flag = match three_way_source(cx.ctx, self) {
+            Some(source) => emit_fused_compare(cx, source, pred),
+            _ => {
+                let lhs = cx.operand(self, 0);
+                let rhs = cx.operand(self, 1);
+                cx.builder.ins().icmp(cmp_pred_to_intcc(pred), lhs, rhs)
+            }
+        };
         let ext = cx.builder.ins().uextend(types::I32, flag);
         cx.value_map.insert(self.get_result(cx.ctx), ext);
         Ok(())
+    }
+}
+
+/// The `lcmp`, `fcmp` or `dcmp` that `compare` tests against zero, with its kind.
+fn three_way_source(ctx: &Context, compare: &JrtICmpOp) -> Option<(Ptr<Operation>, JavaBinOpKind)> {
+    let op = compare.get_operation().deref(ctx);
+    let zero = Operation::get_op::<JrtConstI32Op>(op.get_operand(1).defining_op()?, ctx)?;
+    let source = op.get_operand(0).defining_op()?;
+    let kind = Operation::get_op::<JrtBinOp>(source, ctx)?.kind(ctx);
+    let three_way = matches!(
+        kind,
+        JavaBinOpKind::Lcmp
+            | JavaBinOpKind::Fcmpl
+            | JavaBinOpKind::Fcmpg
+            | JavaBinOpKind::Dcmpl
+            | JavaBinOpKind::Dcmpg
+    );
+    (zero.value(ctx) == 0 && three_way).then_some((source, kind))
+}
+
+/// One comparison of the two values, for `compare(a, b) <pred> 0`. An unordered pair counts as
+/// less for `fcmpl` and `dcmpl`, and as greater for `fcmpg` and `dcmpg`.
+fn emit_fused_compare(
+    cx: &mut CodegenCx<'_, '_>,
+    (source, kind): (Ptr<Operation>, JavaBinOpKind),
+    pred: JavaCmpPred,
+) -> ClifValue {
+    let source = source.deref(cx.ctx);
+    let lhs = cx.value_map[&source.get_operand(0)];
+    let rhs = cx.value_map[&source.get_operand(1)];
+    if kind == JavaBinOpKind::Lcmp {
+        return cx.builder.ins().icmp(cmp_pred_to_intcc(pred), lhs, rhs);
+    }
+    let unordered_is_less = matches!(kind, JavaBinOpKind::Fcmpl | JavaBinOpKind::Dcmpl);
+    let cc = fused_float_cc(pred, unordered_is_less);
+    cx.builder.ins().fcmp(cc, lhs, rhs)
+}
+
+/// The condition on two floats that holds when `fcmp(a, b) <pred> 0` does.
+fn fused_float_cc(pred: JavaCmpPred, unordered_is_less: bool) -> FloatCC {
+    match (pred, unordered_is_less) {
+        (JavaCmpPred::Eq, _) => FloatCC::Equal,
+        (JavaCmpPred::Ne, _) => FloatCC::NotEqual,
+        (JavaCmpPred::Lt, true) => FloatCC::UnorderedOrLessThan,
+        (JavaCmpPred::Lt, false) => FloatCC::LessThan,
+        (JavaCmpPred::Le, true) => FloatCC::UnorderedOrLessThanOrEqual,
+        (JavaCmpPred::Le, false) => FloatCC::LessThanOrEqual,
+        (JavaCmpPred::Gt, true) => FloatCC::GreaterThan,
+        (JavaCmpPred::Gt, false) => FloatCC::UnorderedOrGreaterThan,
+        (JavaCmpPred::Ge, true) => FloatCC::GreaterThanOrEqual,
+        (JavaCmpPred::Ge, false) => FloatCC::UnorderedOrGreaterThanOrEqual,
     }
 }
 
@@ -2765,6 +3340,34 @@ impl EmitCranelift for JrtSwitchOp {
 }
 
 #[op_interface_impl]
+impl EmitCranelift for JrtClassSwitchOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        let obj = cx.operand(self, 0);
+        let succs: Vec<ClifBlock> = self
+            .get_operation()
+            .deref(cx.ctx)
+            .successors()
+            .map(|b| cx.block_map[&b])
+            .collect();
+        let ptr_ty = cx.ptr_ty();
+        let test_bb = cx.builder.create_block();
+        let is_null = cx.builder.ins().icmp_imm_s(IntCC::Equal, obj, 0);
+        cx.builder.ins().brif(is_null, succs[0], &[], test_bb, &[]);
+
+        cx.builder.switch_to_block(test_bb);
+        let id = emit_class_id(&mut cx.builder, obj, ptr_ty);
+        for ((low, high), &target) in self.intervals(cx.ctx).into_iter().zip(&succs[1..]) {
+            let next_bb = cx.builder.create_block();
+            let holds = emit_id_in_interval(&mut cx.builder, id, low, high);
+            cx.builder.ins().brif(holds, target, &[], next_bb, &[]);
+            cx.builder.switch_to_block(next_bb);
+        }
+        cx.builder.ins().jump(succs[0], &[]);
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
 impl EmitCranelift for JrtReturnOp {
     fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
         let ret_vals = cx.operands(self);
@@ -2833,6 +3436,32 @@ impl EmitCranelift for JrtFieldFactCheckOp {
 }
 
 #[op_interface_impl]
+impl EmitCranelift for JrtLoadCheckOp {
+    fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
+        assert_eq!(
+            cx.state.proof_checks,
+            ProofChecks::Trap,
+            "load checks exist only when proof checks trap"
+        );
+        let mut values = [cx.operand(self, 0), cx.operand(self, 1)];
+        for value in &mut values {
+            // A NaN is compared by its bits, as every other value is.
+            let ty = cx.builder.func.dfg.value_type(*value);
+            let bits = match ty {
+                types::F32 => types::I32,
+                types::F64 => types::I64,
+                _ => continue,
+            };
+            *value = cx.builder.ins().bitcast(bits, MemFlagsData::new(), *value);
+        }
+        let differ = cx.builder.ins().icmp(IntCC::NotEqual, values[0], values[1]);
+        let what = self.what(cx.ctx);
+        let name = format!("{}, reading {what}", cx.func_name);
+        cx.abort_naming(differ, RemovedCheck::Load, &name)
+    }
+}
+
+#[op_interface_impl]
 impl EmitCranelift for JrtNonnullParamCheckOp {
     fn emit(&self, cx: &mut CodegenCx<'_, '_>) -> Result<(), CompilerError> {
         if cx.state.proof_checks == ProofChecks::Trust {
@@ -2891,6 +3520,10 @@ fn emit_nonnull_type_test(
         }
         TypeTestTarget::Array { meta } => {
             let meta_val = cx.meta_addr(meta, "array meta")?;
+            if is_primitive_array_meta(meta) {
+                let same = emit_has_meta(cx, obj, meta_val);
+                return Ok(cx.builder.ins().uextend(types::I32, same));
+            }
             cx.call_runtime_helper("jrt_instanceof_array", &[obj, meta_val], types::I32)
         }
     }
@@ -2967,6 +3600,56 @@ impl EmitCranelift for JrtInstanceOfFoldCheckOp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Bytecode from `javac` uses only some pairs of compare and branch; other class files may use
+    // any of them.
+    #[test]
+    fn a_fused_float_compare_holds_exactly_when_the_three_way_result_does() {
+        use JavaCmpPred::{Eq, Ge, Gt, Le, Lt, Ne};
+        for pred in [Eq, Ne, Lt, Ge, Gt, Le] {
+            for unordered_is_less in [false, true] {
+                let cc = fused_float_cc(pred, unordered_is_less);
+                let unordered = if unordered_is_less { -1_i32 } else { 1 };
+                for (a, b, result) in [
+                    (1.0_f64, 2.0_f64, -1),
+                    (2.0, 2.0, 0),
+                    (2.0, 1.0, 1),
+                    (f64::NAN, 1.0, unordered),
+                    (1.0, f64::NAN, unordered),
+                    (f64::NAN, f64::NAN, unordered),
+                ] {
+                    let holds = match pred {
+                        Eq => result == 0,
+                        Ne => result != 0,
+                        Lt => result < 0,
+                        Ge => result >= 0,
+                        Gt => result > 0,
+                        Le => result <= 0,
+                    };
+                    use std::cmp::Ordering::{Equal, Greater, Less};
+                    let order = a.partial_cmp(&b);
+                    let fused = match cc {
+                        FloatCC::Equal => matches!(order, Some(Equal)),
+                        FloatCC::NotEqual => !matches!(order, Some(Equal)),
+                        FloatCC::LessThan => matches!(order, Some(Less)),
+                        FloatCC::LessThanOrEqual => matches!(order, Some(Less | Equal)),
+                        FloatCC::GreaterThan => matches!(order, Some(Greater)),
+                        FloatCC::GreaterThanOrEqual => matches!(order, Some(Greater | Equal)),
+                        FloatCC::UnorderedOrLessThan => matches!(order, None | Some(Less)),
+                        FloatCC::UnorderedOrLessThanOrEqual => {
+                            matches!(order, None | Some(Less | Equal))
+                        }
+                        FloatCC::UnorderedOrGreaterThan => matches!(order, None | Some(Greater)),
+                        FloatCC::UnorderedOrGreaterThanOrEqual => {
+                            matches!(order, None | Some(Greater | Equal))
+                        }
+                        other => panic!("{other:?} is not a condition a fused compare uses"),
+                    };
+                    assert_eq!(fused, holds, "{cc:?} on {a} and {b}");
+                }
+            }
+        }
+    }
     use crate::jrt_dialect::JrtGlobalOp;
     use cranelift_frontend::FunctionBuilderContext;
     use pliron::op::op_impls_static;
@@ -3011,9 +3694,11 @@ mod tests {
         assert!(op_impls_static::<JrtConstF32Op, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtConstF64Op, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtConstNullOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtCurrentThreadOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtConstStringOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtClassWordOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtConstClassOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtConstPrimitiveClassOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtLocalLoadOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtLocalStoreOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtLoadGlobalOp, dyn EmitCranelift>());
@@ -3028,6 +3713,7 @@ mod tests {
         assert!(op_impls_static::<JrtLoadFieldOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtStoreFieldOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtArrayLengthOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtStringHashCodeOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtArrayLoadOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtArrayStoreOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtVTableCallOp, dyn EmitCranelift>());
@@ -3036,6 +3722,7 @@ mod tests {
         assert!(op_impls_static::<JrtNonnullResultCheckOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtNonnullFieldCheckOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtFieldFactCheckOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtLoadCheckOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtNonnullParamCheckOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtNonnullFoldCheckOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtCastProofCheckOp, dyn EmitCranelift>());
@@ -3061,11 +3748,17 @@ mod tests {
         assert!(op_impls_static::<JrtUnwindReturnOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtBinOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtUnaryOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtNativeLoadOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtNativeStoreOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtViewLoadOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtViewStoreOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtCCallOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtICmpOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtPtrCmpOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtBrOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtCondBrOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtSwitchOp, dyn EmitCranelift>());
+        assert!(op_impls_static::<JrtClassSwitchOp, dyn EmitCranelift>());
         assert!(op_impls_static::<JrtReturnOp, dyn EmitCranelift>());
 
         assert!(!op_impls_static::<JrtGlobalOp, dyn EmitCranelift>());

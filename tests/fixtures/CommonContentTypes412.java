@@ -17,6 +17,10 @@ public class CommonContentTypes412 {
     public static void main(String[] args) throws Exception {
         for (String extension : EXTENSIONS) {
             System.out.println(extension + " " + Files.probeContentType(Path.of("x." + extension)));
+            System.out.println("x.y." + extension + " " + Files.probeContentType(Path.of("x.y." + extension)));
+        }
+        for (String name : new String[] {".RTF", "x..RTF", "x.RTF.", "x.y/z.RTF", "x.RTF/y", "RTF"}) {
+            System.out.println(name + " " + Files.probeContentType(Path.of(name)));
         }
     }
 }

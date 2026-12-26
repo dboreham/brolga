@@ -76,43 +76,43 @@ class CollectorImpl<T, A, R> implements Collector<T, A, R> {
      * Collections.unmodifiableSet, would make far more library code reachable for three values.
      */
     static Set<Characteristics> characteristics(boolean identityFinish, Characteristics... given) {
-        Characteristics[] all = Characteristics.values();
-        Characteristics[] chosen = new Characteristics[all.length];
-        int n = 0;
-        for (Characteristics c : all) {
-            boolean wanted = identityFinish && c == Characteristics.IDENTITY_FINISH;
-            for (Characteristics g : given) {
-                wanted |= Objects.requireNonNull(g) == c;
-            }
-            if (wanted) {
-                chosen[n++] = c;
-            }
+        int bits = identityFinish ? 1 << Characteristics.IDENTITY_FINISH.ordinal() : 0;
+        for (Characteristics one : given) {
+            bits |= 1 << one.ordinal();
         }
-        int size = n;
-        return new AbstractSet<>() {
-            @Override
-            public int size() {
-                return size;
-            }
-
+        int mask = bits;
+        return new AbstractSet<Characteristics>() {
             @Override
             public Iterator<Characteristics> iterator() {
-                return new Iterator<>() {
-                    private int i;
+                return new Iterator<Characteristics>() {
+                    private int left = mask;
 
                     @Override
                     public boolean hasNext() {
-                        return i < size;
+                        return left != 0;
                     }
 
                     @Override
                     public Characteristics next() {
-                        if (i >= size) {
+                        if (left == 0) {
                             throw new NoSuchElementException();
                         }
-                        return chosen[i++];
+                        int ordinal = Integer.numberOfTrailingZeros(left);
+                        // Clears the lowest set bit.
+                        left &= left - 1;
+                        return Characteristics.values()[ordinal];
                     }
                 };
+            }
+
+            @Override
+            public int size() {
+                return Integer.bitCount(mask);
+            }
+
+            @Override
+            public boolean contains(Object o) {
+                return o instanceof Characteristics one && (mask & 1 << one.ordinal()) != 0;
             }
         };
     }

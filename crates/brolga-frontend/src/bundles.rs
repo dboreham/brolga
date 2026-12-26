@@ -9,6 +9,16 @@ pub const RESOURCE_BUNDLE: &str = "java/util/ResourceBundle";
 /// The class the compiler generates to hold each base name's bundle classes.
 pub const BUNDLE_TABLE: &str = "brolga/internal/BundleTable";
 
+/// The library interface of a bundle class's factory. Its static `declared` lists what a direct
+/// `Control.newBundle` call can name, and the compiler replaces the interface for a program that
+/// makes such a call.
+pub const BUNDLE_FACTORY: &str = "brolga/internal/BundleFactory";
+
+pub const NEW_BUNDLE: &str = "newBundle";
+
+pub const NEW_BUNDLE_DESCRIPTOR: &str = "(Ljava/lang/String;Ljava/util/Locale;Ljava/lang/String;\
+     Ljava/lang/ClassLoader;Z)Ljava/util/ResourceBundle;";
+
 /// The library entry the table calls: `getBundle` with the found classes as a trailing
 /// `Object[]`.
 pub const HIDDEN_GET_BUNDLE: &str = "__jrtGetBundle";

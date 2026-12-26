@@ -23,7 +23,7 @@ import java.nio.ByteBuffer;
 
 /*
  * RFC 4648 and RFC 2045 codecs. The size checks, which input each decoder accepts and the text and
- * order of every error come from JVM probes (fixture Base64Codec):
+ * order of every error come from JVM probes (tests/probes/Base64Decode.java, fixture Base64Codec):
  * - a basic or URL decoder sizes its output from the input length and trailing '=';
  *   a MIME decoder from the alphabet characters before the first '=';
  * - a MIME decoder skips any other byte before the padding, and after it skips everything but
@@ -37,8 +37,6 @@ public final class Base64 {
     private static final byte[] CRLF = {'\r', '\n'};
     private static final int MIME_LINE = 76;
 
-    /** Character values per byte: the digit, PAD for '=', or -1. */
-    private static final int PAD = -2;
     private static final int[] BASIC_VALUES = values(BASIC);
     private static final int[] URL_VALUES = values(URL);
 
@@ -67,13 +65,14 @@ public final class Base64 {
     }
 
     private static int[] values(byte[] alphabet) {
-        int[] v = new int[256];
-        Arrays.fill(v, -1);
-        for (int i = 0; i < alphabet.length; i++) {
-            v[alphabet[i]] = i;
+        // Per byte, its 6 bits, or -1 outside the alphabet. The padding '=' is outside it, and the
+        // decoders look for it by name.
+        int[] values = new int[256];
+        Arrays.fill(values, -1);
+        for (int digit = 0; digit < alphabet.length; digit++) {
+            values[alphabet[digit]] = digit;
         }
-        v['='] = PAD;
-        return v;
+        return values;
     }
 
     public static Encoder getEncoder() {
@@ -90,17 +89,13 @@ public final class Base64 {
 
     /** The line length rounds down to a multiple of 4; below 4 lines are not split. */
     public static Encoder getMimeEncoder(int lineLength, byte[] lineSeparator) {
-        Objects.requireNonNull(lineSeparator);
         for (byte b : lineSeparator) {
-            if (BASIC_VALUES[b & 0xFF] != -1) {
-                throw new IllegalArgumentException("Illegal base64 line separator character 0x" + Integer.toString(b, 16));
+            // Table 1 of RFC 2045 lists the pad with the 64 digits.
+            if (BASIC_VALUES[b & 0xFF] >= 0 || b == '=') {
+                throw new IllegalArgumentException("Illegal base64 line separator character 0x" + Integer.toHexString(b));
             }
         }
-        int lineMax = lineLength / 4 * 4;
-        if (lineMax <= 0) {
-            return ENCODER;
-        }
-        return new Encoder(BASIC, lineSeparator.clone(), lineMax, true);
+        return lineLength < 4 ? ENCODER : new Encoder(BASIC, lineSeparator, lineLength & ~3, true);
     }
 
     public static Decoder getDecoder() {
@@ -214,90 +209,104 @@ public final class Base64 {
         /** The output size checked before decoding starts. */
         private int decodedLength(byte[] src, int from, int to) {
             int length = to - from;
-            if (length == 0) {
-                return 0;
-            }
-            if (mime) {
-                int digits = 0;
-                for (int i = from; i < to; i++) {
-                    int v = values[src[i] & 0xFF];
-                    if (v == PAD) {
-                        break;
-                    }
-                    if (v >= 0) {
-                        digits++;
-                    }
-                }
-                return 3 * (digits / 4) + (digits % 4 == 0 ? 0 : digits % 4 - 1);
-            }
-            if (length < 2) {
-                throw new IllegalArgumentException("Input byte[] should at least have 2 bytes for base64 bytes");
-            }
             int pad = 0;
-            if (src[to - 1] == '=') {
-                pad++;
-                if (src[to - 2] == '=') {
-                    pad++;
+            if (mime) {
+                length = 0;
+                for (int i = from; i < to && src[i] != '='; i++) {
+                    if (values[src[i] & 0xFF] >= 0) {
+                        length++;
+                    }
+                }
+            } else if (length > 0) {
+                if (length == 1) {
+                    throw new IllegalArgumentException("Input byte[] should at least have 2 bytes for base64 bytes");
+                }
+                if (src[to - 1] == '=') {
+                    pad = src[to - 2] == '=' ? 2 : 1;
                 }
             }
-            if (pad == 0 && (length & 3) != 0) {
-                pad = 4 - (length & 3);
+            int tail = length % 4;
+            if (pad > 0) {
+                // Padding counts against whole units, so a started unit counts as one.
+                return length / 4 * 3 + (tail == 0 ? 0 : 3) - pad;
             }
-            return (int) (3L * ((length + 3L) / 4) - pad);
+            return length / 4 * 3 + tail * 3 / 4;
         }
 
+        /**
+         * Decodes into {@code dst} and returns how many bytes it wrote. The input is units of four
+         * digits, the last of which may be short. Bytes are written as units are read, so those
+         * before an error stay written.
+         */
         private int decode(byte[] src, int from, int to, byte[] dst) {
+            // A full unit is written out below, not through writeUnit, for speed.
+            int at = from;
             int dp = 0;
-            int bits = 0;
-            int count = 0;
-            int i = from;
-            while (i < to) {
-                int v = values[src[i] & 0xFF];
-                if (v >= 0) {
-                    bits = bits << 6 | v;
-                    if (++count == 4) {
-                        dst[dp++] = (byte) (bits >> 16);
-                        dst[dp++] = (byte) (bits >> 8);
-                        dst[dp++] = (byte) bits;
-                        bits = 0;
-                        count = 0;
+            while (true) {
+                int bits = 0;
+                int count = 0;
+                while (count < 4 && at < to) {
+                    int value = values[src[at] & 0xFF];
+                    if (value >= 0) {
+                        bits = bits << 6 | value;
+                        count++;
+                    } else if (src[at] == '=') {
+                        break;
+                    } else if (!mime) {
+                        // The byte prints as a signed number (probe Base64Decode, "third byte").
+                        throw new IllegalArgumentException("Illegal base64 character " + Integer.toString(src[at], 16));
                     }
-                    i++;
-                } else if (v == PAD) {
-                    if (count == 0 || count == 2 && (i + 1 >= to || src[i + 1] != '=')) {
-                        throw new IllegalArgumentException("Input byte array has wrong 4-byte ending unit");
-                    }
-                    if (count == 1) {
-                        throw new IllegalArgumentException("Last unit does not have enough valid bits");
-                    }
-                    i += count == 2 ? 2 : 1;
-                    dp = finish(bits, count, dst, dp);
-                    for (int j = i; j < to; j++) {
-                        if (!mime || values[src[j] & 0xFF] >= 0) {
-                            throw new IllegalArgumentException(
-                                    "Input byte array has incorrect ending byte at " + (mime ? j + 1 : j));
-                        }
-                    }
-                    return dp;
-                } else if (mime) {
-                    i++;
-                } else {
-                    throw new IllegalArgumentException("Illegal base64 character " + Integer.toString(src[i], 16));
+                    at++;
                 }
+                if (count < 4) {
+                    return decodeLast(src, at, to, bits, count, dst, dp);
+                }
+                dst[dp] = (byte) (bits >> 16);
+                dst[dp + 1] = (byte) (bits >> 8);
+                dst[dp + 2] = (byte) bits;
+                dp += 3;
             }
+        }
+
+        /**
+         * The last unit, of {@code count} digits, fewer than four. It ends at {@code to}, or at
+         * {@code at} where {@code src[at]} is '=' and its padding starts.
+         */
+        private int decodeLast(byte[] src, int at, int to, int bits, int count, byte[] dst, int dp) {
             if (count == 1) {
                 throw new IllegalArgumentException("Last unit does not have enough valid bits");
             }
-            return finish(bits, count, dst, dp);
+            boolean padded = at < to;
+            // No digits take no padding, and two take two pads that touch (probe Base64Decode,
+            // "QUJD=" and "QQ=\r\n=").
+            if (padded && (count == 0 || count == 2 && (to - at < 2 || src[at + 1] != '='))) {
+                throw new IllegalArgumentException("Input byte array has wrong 4-byte ending unit");
+            }
+            int end = writeUnit(bits, count, dst, dp);
+            if (padded) {
+                checkAfterPadding(src, at + 4 - count, to);
+            }
+            return end;
         }
 
-        /** Writes the bytes of a unit of two or three characters; leftover low bits are ignored. */
-        private static int finish(int bits, int count, byte[] dst, int dp) {
-            if (count == 2) {
-                dst[dp++] = (byte) (bits >> 4);
-            } else if (count == 3) {
-                dst[dp++] = (byte) (bits >> 10);
-                dst[dp++] = (byte) (bits >> 2);
+        /** Only a MIME decoder accepts bytes after the padding, and no digits among them. */
+        private void checkAfterPadding(byte[] src, int from, int to) {
+            for (int i = from; i < to; i++) {
+                if (!mime || values[src[i] & 0xFF] >= 0) {
+                    // The MIME index is one higher (probe Base64Decode, "buffer" rows).
+                    throw new IllegalArgumentException("Input byte array has incorrect ending byte at " + (mime ? i + 1 : i));
+                }
+            }
+        }
+
+        /**
+         * Writes the {@code count - 1} bytes of a unit of {@code count} digits and returns the new
+         * end of the output. Leftover low bits are ignored (probe Base64Decode, "QR").
+         */
+        private static int writeUnit(int bits, int count, byte[] dst, int dp) {
+            int unit = bits << 6 * (4 - count);
+            for (int k = 1; k < count; k++) {
+                dst[dp++] = (byte) (unit >> 24 - 8 * k);
             }
             return dp;
         }
@@ -323,9 +332,10 @@ public final class Base64 {
         }
 
         public int decode(byte[] src, byte[] dst) {
-            int length = decodedLength(src, 0, src.length);
-            if (dst.length < length) {
-                throw new IllegalArgumentException("Output byte array is too small for decoding all input bytes");
+            // Nothing is written unless all of it fits.
+            if (decodedLength(src, 0, src.length) > dst.length) {
+                throw new IllegalArgumentException(
+                        "Output byte array is too small for decoding all input bytes");
             }
             return decode(src, 0, src.length, dst);
         }

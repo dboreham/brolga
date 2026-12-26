@@ -111,21 +111,18 @@ public class PatternSyntaxException extends IllegalArgumentException {
      */
     @Override
     public String getMessage() {
-        // brolgac: the JDK's layout, a description with the index, then the pattern, then a caret
-        // line that keeps the pattern's tabs so the caret lines up.
-        StringBuilder sb = new StringBuilder(desc);
-        if (index >= 0) {
-            sb.append(" near index ").append(index);
+        String where = index < 0 ? "" : " near index " + index;
+        String lines = desc + where + System.lineSeparator() + pattern;
+        if (index < 0 || pattern == null || index >= pattern.length()) {
+            return lines;
         }
-        sb.append(System.lineSeparator()).append(pattern);
-        if (index >= 0 && pattern != null && index < pattern.length()) {
-            sb.append(System.lineSeparator());
-            for (int i = 0; i < index; i++) {
-                sb.append(pattern.charAt(i) == '\t' ? '\t' : ' ');
-            }
-            sb.append('^');
+        // The mark stands under its character, so a tab before it is kept as a tab.
+        char[] under = new char[index + 1];
+        for (int i = 0; i < index; i++) {
+            under[i] = pattern.charAt(i) == '\t' ? '\t' : ' ';
         }
-        return sb.toString();
+        under[index] = '^';
+        return lines + System.lineSeparator() + new String(under);
     }
 
     /**

@@ -13,6 +13,8 @@
 - `ResourceBundle` and `ResourceBundle.Control` are written for this project. `PropertyResourceBundle`, `ListResourceBundle` and `MissingResourceException` are imported from TeaVM, the first two with edits.
 - `System.getLogger(String, ResourceBundle)` and the `LogRecord` and `Formatter` bundle support are added, which decision 0065 had left out.
 
+Added on 2026-12-24 (#744): a program that calls `ResourceBundle.Control.newBundle` itself carries a list of its own classes, because that call takes any name (principle 15). The list holds a factory for each bundle class that can be created, and the names of the other classes with the exception to throw for each. Its cost is bounded by the program's classes, and only programs with such a call pay it. In such a program `getBundle` finds a class bundle under a name built at run time too.
+
 ## Evidence
 
 - TeaVM's `ResourceBundle` discovers bundles only through `META-INF/services/java.util.ResourceBundle`, a file the JVM never reads and no surveyed jar ships, and its lookup has no candidate list: `getLocale` returns null and the Norwegian candidates (`nb`, `no`, `nn`) that joda-time and threeten-extra ship are never tried.
@@ -31,9 +33,11 @@
 - `Logger.getLogger(String, String)`, `setResourceBundle` and `logrb` are absent.
 - Key order of `getKeys` and `keySet` is not matched (decision 0068).
 - A `Control` subclass whose `newBundle` throws, or whose fallbacks loop, was not probed.
+- `newBundle` with the name of a library class answers null, where the JVM throws. Listing those classes would grow with the library.
 
 ## What would reopen it
 
 - A surveyed program that loads a bundle class by a name built at run time.
 - (Met by decision 0089: script-named bundles are found.)
 - Demand for the `java.util.logging` bundle methods or the module overloads.
+- A program that calls `newBundle` and for which compiling every bundle class costs too much.

@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.PrimitiveIterator;
 import java.util.Spliterator;
+import java.util.function.BiConsumer;
 import java.util.function.LongToDoubleFunction;
 import java.util.function.IntToDoubleFunction;
 import java.util.function.Function;
@@ -60,11 +61,21 @@ final class DoubleStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         DoubleReceiver wrap(DoubleReceiver r) {
             return new DoubleReceiver() {
                 @Override
                 public boolean take(double item) {
                     return !predicate.test(item) || r.take(item);
+                }
+
+                @Override
+                public boolean offer(double item) {
+                    return !predicate.test(item) || r.offer(item);
                 }
 
                 @Override
@@ -102,6 +113,11 @@ final class DoubleStages {
                 }
 
                 @Override
+                public boolean offer(double item) {
+                    return r.offer(mapper.applyAsDouble(item));
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -118,6 +134,11 @@ final class DoubleStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         long knownSize() {
             return up.knownSize();
         }
@@ -129,6 +150,12 @@ final class DoubleStages {
                 public boolean take(double item) {
                     action.accept(item);
                     return r.take(item);
+                }
+
+                @Override
+                public boolean offer(double item) {
+                    action.accept(item);
+                    return r.offer(item);
                 }
 
                 @Override
@@ -163,6 +190,11 @@ final class DoubleStages {
                 }
 
                 @Override
+                public boolean offer(double item) {
+                    return !seen.add(item) || r.offer(item);
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -171,8 +203,22 @@ final class DoubleStages {
     }
 
     static final class Sorted extends Stage {
+        /** Nothing below takes an element. The input is still read and sorted. */
+        private boolean untaken;
+
         Sorted(DoublePipe up) {
             super(up);
+        }
+
+        /** A sort of values already in natural order passes them on, as on the JVM. */
+        @Override
+        boolean isBarrier() {
+            return !up.inNaturalOrder();
+        }
+
+        @Override
+        boolean inNaturalOrder() {
+            return true;
         }
 
         @Override
@@ -188,11 +234,19 @@ final class DoubleStages {
 
         @Override
         void pushNone(DoubleReceiver r) {
+            if (!isBarrier()) {
+                up.pushNone(r);
+                return;
+            }
+            untaken = true;
             up.push(wrap(r));
         }
 
         @Override
         DoubleReceiver wrap(DoubleReceiver r) {
+            if (!isBarrier()) {
+                return r;
+            }
             return new DoubleReceiver() {
                 private double[] items = new double[16];
                 private int n;
@@ -209,7 +263,10 @@ final class DoubleStages {
                 @Override
                 public void done() {
                     Arrays.sort(items, 0, n);
-                    for (int i = 0; i < n && r.take(items[i]); i++) {
+                    int count = untaken ? 0 : n;
+                    // Each goes once, also when an iterator ends the source again after a throw.
+                    n = 0;
+                    for (int i = 0; i < count && r.take(items[i]); i++) {
                     }
                     r.done();
                 }
@@ -226,6 +283,16 @@ final class DoubleStages {
         }
 
         @Override
+        boolean isLimitZero() {
+            return max == 0;
+        }
+
+        @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         long knownSize() {
             return limitedSize(up.knownSize(), max);
         }
@@ -237,6 +304,19 @@ final class DoubleStages {
             } else {
                 up.push(wrap(r));
             }
+        }
+
+        /** limit(0) reads nothing from a source, so its one step only ends the stages. */
+        @Override
+        Cursor cursor(DoubleReceiver r) {
+            if (max != 0) {
+                return up.cursor(wrap(r));
+            }
+            DoubleReceiver sink = wrap(r);
+            return () -> {
+                up.pushNone(sink);
+                return false;
+            };
         }
 
         @Override
@@ -254,6 +334,15 @@ final class DoubleStages {
                 }
 
                 @Override
+                public boolean offer(double item) {
+                    if (taken == max) {
+                        return false;
+                    }
+                    taken++;
+                    return r.offer(item) && taken < max;
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -267,6 +356,11 @@ final class DoubleStages {
         Skip(DoublePipe up, long n) {
             super(up);
             this.n = n;
+        }
+
+        @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
         }
 
         @Override
@@ -289,6 +383,15 @@ final class DoubleStages {
                 }
 
                 @Override
+                public boolean offer(double item) {
+                    if (skipped < n) {
+                        skipped++;
+                        return true;
+                    }
+                    return r.offer(item);
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -305,11 +408,28 @@ final class DoubleStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         DoubleReceiver wrap(DoubleReceiver r) {
             return new DoubleReceiver() {
+                /** Set by offer only: take's caller does not come back after a false. */
+                private boolean ended;
+
                 @Override
                 public boolean take(double item) {
                     return predicate.test(item) && r.take(item);
+                }
+
+                @Override
+                public boolean offer(double item) {
+                    if (ended || !predicate.test(item)) {
+                        ended = true;
+                        return false;
+                    }
+                    return r.offer(item);
                 }
 
                 @Override
@@ -329,6 +449,11 @@ final class DoubleStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         DoubleReceiver wrap(DoubleReceiver r) {
             return new DoubleReceiver() {
                 private boolean dropping = true;
@@ -340,6 +465,15 @@ final class DoubleStages {
                     }
                     dropping = false;
                     return r.take(item);
+                }
+
+                @Override
+                public boolean offer(double item) {
+                    if (dropping && predicate.test(item)) {
+                        return true;
+                    }
+                    dropping = false;
+                    return r.offer(item);
                 }
 
                 @Override
@@ -378,6 +512,22 @@ final class DoubleStages {
                     } finally {
                         inner.close();
                     }
+                }
+
+                @Override
+                public boolean offer(double item) {
+                    if (!forward.stopped) {
+                        return take(item);
+                    }
+                    DoubleStream inner = mapper.apply(item);
+                    if (inner != null) {
+                        try {
+                            feed(inner, new Forward(new Refusing(), state));
+                        } finally {
+                            inner.close();
+                        }
+                    }
+                    return false;
                 }
 
                 @Override
@@ -447,6 +597,11 @@ final class DoubleStages {
                 }
 
                 @Override
+                public boolean offer(In item) {
+                    return r.offer(mapper.applyAsDouble(item));
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -480,6 +635,22 @@ final class DoubleStages {
                 }
 
                 @Override
+                public boolean offer(In item) {
+                    if (!forward.stopped) {
+                        return take(item);
+                    }
+                    DoubleStream inner = mapper.apply(item);
+                    if (inner != null) {
+                        try {
+                            feed(inner, new Forward(new Refusing(), state));
+                        } finally {
+                            inner.close();
+                        }
+                    }
+                    return false;
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -500,6 +671,12 @@ final class DoubleStages {
             this.keeps = keeps;
         }
 
+        /** boxed, asLong and asDouble keep the order; a mapper's results have none. */
+        @Override
+        boolean inNaturalOrder() {
+            return (keeps & Spliterator.SORTED) != 0 && up.inNaturalOrder();
+        }
+
         @Override
         int ownCharacteristics() {
             return super.ownCharacteristics() & keeps;
@@ -510,6 +687,11 @@ final class DoubleStages {
                 @Override
                 public boolean take(int item) {
                     return r.take(mapper.applyAsDouble(item));
+                }
+
+                @Override
+                public boolean offer(int item) {
+                    return r.offer(mapper.applyAsDouble(item));
                 }
 
                 @Override
@@ -553,6 +735,12 @@ final class DoubleStages {
             this.keeps = keeps;
         }
 
+        /** boxed, asLong and asDouble keep the order; a mapper's results have none. */
+        @Override
+        boolean inNaturalOrder() {
+            return (keeps & Spliterator.SORTED) != 0 && up.inNaturalOrder();
+        }
+
         @Override
         int ownCharacteristics() {
             return super.ownCharacteristics() & keeps;
@@ -563,6 +751,11 @@ final class DoubleStages {
                 @Override
                 public boolean take(long item) {
                     return r.take(mapper.applyAsDouble(item));
+                }
+
+                @Override
+                public boolean offer(long item) {
+                    return r.offer(mapper.applyAsDouble(item));
                 }
 
                 @Override
@@ -593,11 +786,69 @@ final class DoubleStages {
         }
     }
 
+    /** ObjStages.MapMulti for double streams. */
+    static final class MapMulti extends Stage {
+        private final DoubleStream.DoubleMapMultiConsumer mapper;
+
+        MapMulti(DoublePipe up, DoubleStream.DoubleMapMultiConsumer mapper) {
+            super(up);
+            this.mapper = mapper;
+        }
+
+        @Override
+        int ownCharacteristics() {
+            return super.ownCharacteristics() & MAPPED;
+        }
+
+        @Override
+        DoubleReceiver wrap(DoubleReceiver r) {
+            Emitter emitter = new Emitter(r);
+            return new DoubleReceiver() {
+                @Override
+                public boolean take(double item) {
+                    mapper.accept(item, emitter);
+                    return emitter.wanted;
+                }
+
+                @Override
+                public void done() {
+                    r.done();
+                }
+            };
+        }
+    }
+
+    /** Stream.mapMultiToDouble. */
+    static final class MapMultiFromObj<In> extends FromObj<In> {
+        private final BiConsumer<? super In, ? super DoubleConsumer> mapper;
+
+        MapMultiFromObj(ObjPipe<In> up, BiConsumer<? super In, ? super DoubleConsumer> mapper) {
+            super(up);
+            this.mapper = mapper;
+        }
+
+        @Override
+        Receiver<In> wrap(DoubleReceiver r) {
+            Emitter emitter = new Emitter(r);
+            return new Receiver<>() {
+                @Override
+                public boolean take(In item) {
+                    mapper.accept(item, emitter);
+                    return emitter.wanted;
+                }
+
+                @Override
+                public void done() {
+                    r.done();
+                }
+            };
+        }
+    }
+
     /** Passes values of a nested stream on, without passing on its done(). */
-    static final class Forward implements DoubleReceiver {
+    static final class Forward extends Pipe.Forwarding implements DoubleReceiver {
         private final DoubleReceiver r;
         final PipeState reader;
-        boolean stopped;
 
         /** reader is the state of the pipeline the values are passed to. */
         Forward(DoubleReceiver r, PipeState reader) {
@@ -615,7 +866,43 @@ final class DoubleStages {
         }
 
         @Override
+        public boolean offer(double item) {
+            return !stopped && take(item);
+        }
+
+        @Override
         public void done() {
+        }
+    }
+
+    /** Takes nothing, for a nested stream read after the stages below have stopped. */
+    private static final class Refusing implements DoubleReceiver {
+        @Override
+        public boolean take(double item) {
+            return false;
+        }
+
+        @Override
+        public void done() {
+        }
+    }
+
+    /** The consumer a mapMulti mapper gets. It passes each value on as it is given one. */
+    static final class Emitter implements DoubleConsumer {
+        private final DoubleReceiver r;
+
+        /** False once the stages behind want no more. The mapper's call still runs to its end. */
+        boolean wanted = true;
+
+        Emitter(DoubleReceiver r) {
+            this.r = r;
+        }
+
+        @Override
+        public void accept(double item) {
+            if (!r.offer(item)) {
+                wanted = false;
+            }
         }
     }
 

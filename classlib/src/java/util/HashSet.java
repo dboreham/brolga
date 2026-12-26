@@ -70,7 +70,7 @@ public class HashSet<E> extends AbstractSet<E> implements Set<E>, Cloneable, Ser
      */
     @SuppressWarnings("this-escape")
     public HashSet(Collection<? extends E> collection) {
-        this(HashMap.newHashMap(Math.max(collection.size(), 12)));
+        this(new HashMap<>(Math.max(HashMap.capacity(collection.size()), 16)));
         addAll(collection);
     }
 

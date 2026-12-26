@@ -1,6 +1,8 @@
 import java.text.NumberFormat;
+import java.text.SimpleDateFormat;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Date;
 import java.util.Locale;
 import java.util.Scanner;
 import java.util.function.Supplier;
@@ -34,6 +36,7 @@ public class DefaultLocaleMessage {
                         .parse("GMT")));
         show("offset, another locale", () -> ZoneOffset.from(
                 DateTimeFormatter.ofPattern("O").withLocale(Locale.FRANCE).parse("GMT")));
+        show("month", () -> new SimpleDateFormat("MMMM").format(new Date(0)).isEmpty());
         Locale.setDefault(Locale.GERMANY);
         show("set by the program", () -> String.format("%d", 3));
         Locale.setDefault(Locale.US);

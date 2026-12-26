@@ -20,6 +20,7 @@
 package java.io;
 
 import java.io.IOException;
+import java.util.Objects;
 
 public abstract class Writer implements Appendable, Closeable, Flushable {
     protected Object lock;
@@ -89,59 +90,60 @@ public abstract class Writer implements Appendable, Closeable, Flushable {
 
     public abstract void close() throws IOException;
 
+    /**
+     * A writer that discards what is written to it. It checks its arguments as a writer does,
+     * calls no more of a {@code CharSequence} than its length, and throws once closed.
+     */
     public static Writer nullWriter() {
         return new Writer() {
             private boolean closed;
 
-            @Override
-            public Writer append(char c) throws IOException {
-                write(0);
-                return this;
-            }
-
-            @Override
-            public Writer append(CharSequence csq) throws IOException {
-                write(0);
-                return this;
-            }
-
-            @Override
-            public Writer append(CharSequence csq, int start, int end) throws IOException {
-                write(0);
-                if (csq != null) {
-                    java.util.Objects.checkFromToIndex(start, end, csq.length());
-                }
-                return this;
-            }
-
-            @Override
-            public void write(int c) throws IOException {
+            private void checkOpen() throws IOException {
                 if (closed) {
                     throw new IOException("Stream closed");
                 }
             }
 
-            @Override
-            public void write(char[] cbuf, int off, int len) throws IOException {
-                java.util.Objects.checkFromIndexSize(off, len, cbuf.length);
-                write(0);
+            /** Drops {@code count} chars from {@code offset} of a source {@code length} chars long. */
+            private void discard(int offset, int count, int length) throws IOException {
+                Objects.checkFromIndexSize(offset, count, length);
+                checkOpen();
             }
 
             @Override
-            public void write(String str) throws IOException {
-                java.util.Objects.requireNonNull(str);
-                write(0);
+            public void write(char[] buf, int offset, int count) throws IOException {
+                discard(offset, count, buf.length);
             }
 
             @Override
-            public void write(String str, int off, int len) throws IOException {
-                java.util.Objects.checkFromIndexSize(off, len, str.length());
-                write(0);
+            public void write(String str, int offset, int count) throws IOException {
+                discard(offset, count, str.length());
+            }
+
+            @Override
+            public void write(int oneChar) throws IOException {
+                checkOpen();
+            }
+
+            @Override
+            public Writer append(CharSequence csq) throws IOException {
+                checkOpen();
+                return this;
+            }
+
+            @Override
+            public Writer append(CharSequence csq, int start, int end) throws IOException {
+                checkOpen();
+                // As on the JVM, a null sequence takes any range.
+                if (csq != null) {
+                    Objects.checkFromToIndex(start, end, csq.length());
+                }
+                return this;
             }
 
             @Override
             public void flush() throws IOException {
-                write(0);
+                checkOpen();
             }
 
             @Override

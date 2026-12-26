@@ -699,7 +699,7 @@ mod tests {
         assert_eq!(h.exit(o), Ok(()));
         assert_ne!(h.word(o), 0, "the record stays while main waits");
         h.terminate();
-        assert_eq!(h.next(), Next::Idle(10));
+        assert_eq!(h.next(), Next::Idle(Some(10)));
         h.set_time(10);
         h.resume(main, Wake::TimedOut);
         assert_eq!(depth(&h, o, main), 128);
@@ -933,7 +933,7 @@ mod tests {
         assert_eq!(h.wait(o, Timeout::At(10)), Ok(Outcome::Blocked));
         h.run(main);
         assert_eq!(h.sleep(5), Outcome::Blocked);
-        assert_eq!(h.next(), Next::Idle(5));
+        assert_eq!(h.next(), Next::Idle(Some(5)));
         h.set_time(10);
         h.resume(main, Wake::TimedOut);
         assert_eq!(
@@ -1108,12 +1108,12 @@ mod tests {
         let n = h.object();
         assert_eq!(h.enter(m), Outcome::Done(Wake::Granted));
         assert_eq!(h.wait(m, Timeout::At(10)), Ok(Outcome::Blocked));
-        assert_eq!(h.next(), Next::Idle(10));
+        assert_eq!(h.next(), Next::Idle(Some(10)));
         h.set_time(10);
         h.resume(main, Wake::TimedOut);
         assert_eq!(h.enter(n), Outcome::Done(Wake::Granted));
         assert_eq!(h.wait(n, Timeout::At(20)), Ok(Outcome::Blocked));
-        assert_eq!(h.next(), Next::Idle(20));
+        assert_eq!(h.next(), Next::Idle(Some(20)));
         h.set_time(20);
         h.resume(main, Wake::TimedOut);
         assert_eq!(h.s.tasks[main.id()].owned_monitors, 2);
@@ -1131,7 +1131,7 @@ mod tests {
         let o = h.object();
         h.inline_enter(o);
         assert_eq!(h.wait(o, Timeout::At(10)), Ok(Outcome::Blocked));
-        assert_eq!(h.next(), Next::Idle(10));
+        assert_eq!(h.next(), Next::Idle(Some(10)));
         h.set_time(10);
         h.resume(main, Wake::TimedOut);
         assert_eq!(depth(&h, o, main), 1);
@@ -1202,7 +1202,7 @@ mod tests {
         let n = h.object();
         assert_eq!(h.enter(m), Outcome::Done(Wake::Granted));
         assert_eq!(h.wait(m, Timeout::At(10)), Ok(Outcome::Blocked));
-        assert_eq!(h.next(), Next::Idle(10));
+        assert_eq!(h.next(), Next::Idle(Some(10)));
         h.set_time(10);
         h.resume(main, Wake::TimedOut);
         assert_eq!(h.enter(n), Outcome::Done(Wake::Granted));

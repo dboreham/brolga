@@ -23,7 +23,9 @@ Prototypes at `38638b6`, with equal output. The numbers are changes in executed 
 | `BenchInterfaceCall elements` | 0.0% | 0.0% | +14.3% |
 | `BenchInterfaceCall table` | 0.0% | +2.4% | +16.9% |
 
-Cranelift 0.138.1 was used. In 0.139.0 the addresses of functions in the same module are computed again at each use, and data addresses are not. That was read in its source and not measured.
+Cranelift 0.138.1 was used.
+
+Cranelift 0.139.1 no longer moves anything out of a block marked cold, and it computes the addresses of functions in the same module again at each use. The address of a data item used in a hot block is still moved out of the loop. `BenchLibrary lock` executes 17% fewer instructions with 0.139.1 than with 0.138.1, on one source tree. Undoing either of the two changes alone leaves that gain in place, so what brings it is not known.
 
 ## What is given up
 

@@ -1,5 +1,8 @@
 package brolga.internal;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * The zone each English zone name parses to, in the short and the full style of
  * {@code DateTimeFormatterBuilder.appendZoneText}.
@@ -675,19 +678,15 @@ public final class ZoneParseNames {
     }
 
     private static Name[] read(String table) {
-        // Plain scans, so that reading the table links no pattern matching.
-        int count = 0;
-        for (int at = table.indexOf('\n'); at >= 0; at = table.indexOf('\n', at + 1)) {
-            count++;
-        }
-        Name[] names = new Name[count];
-        int start = 0;
-        for (int i = 0; i < count; i++) {
-            int zone = table.indexOf('\t', start) + 1;
+        List<Name> names = new ArrayList<>();
+        for (int at = 0; at < table.length(); ) {
+            int zone = table.indexOf('\t', at) + 1;
             int kind = table.indexOf('\t', zone) + 1;
-            names[i] = new Name(table.substring(start, zone - 1), table.substring(zone, kind - 1), table.charAt(kind) - '0');
-            start = kind + 2;
+            names.add(new Name(table.substring(at, zone - 1), table.substring(zone, kind - 1),
+                    table.charAt(kind) - '0'));
+            // Past the kind's digit and the line's end.
+            at = kind + 2;
         }
-        return names;
+        return names.toArray(new Name[0]);
     }
 }

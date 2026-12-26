@@ -5,6 +5,14 @@ import java.util.stream.*;
 public class StreamLaziness {
     static void say(String s) { System.out.println(s); }
 
+    static boolean unread() { throw new IllegalStateException("read"); }
+
+    /** Pulls a stream that has no elements through both pull APIs. */
+    static void pull(String name, java.util.function.Supplier<BaseStream<?, ?>> make) {
+        section(name + " iterator", () -> { Iterator<?> it = make.get().iterator(); say("has " + it.hasNext() + " " + it.hasNext()); });
+        section(name + " spliterator", () -> { Spliterator<?> s = make.get().spliterator(); say("advanced " + s.tryAdvance(x -> say("got " + x)) + " " + s.tryAdvance(x -> say("got " + x))); });
+    }
+
     static void section(String name, Runnable r) {
         say("== " + name);
         try { r.run(); } catch (RuntimeException e) { say("threw " + e.getClass().getName()); }
@@ -26,6 +34,29 @@ public class StreamLaziness {
         section("peek anyMatch", () -> say("any " + Stream.of(1, 2, 3, 4).peek(x -> say("peek " + x)).anyMatch(x -> x == 2)));
         section("peek allMatch", () -> say("all " + Stream.of(1, 2, 3, 4).peek(x -> say("peek " + x)).allMatch(x -> x < 2)));
         section("peek noneMatch", () -> say("none " + Stream.of(1, 2, 3, 4).peek(x -> say("peek " + x)).noneMatch(x -> x == 3)));
+        section("empty match", () -> say("" + Stream.<Integer>empty().anyMatch(x -> { say("p"); return true; }) + " "
+            + IntStream.empty().allMatch(x -> { say("p"); return false; }) + " "
+            + LongStream.empty().noneMatch(x -> { say("p"); return true; }) + " "
+            + DoubleStream.empty().anyMatch(x -> { say("p"); return true; })));
+        section("match after mapMulti", () -> say("any " + Stream.of(1, 2)
+            .<Integer>mapMulti((x, sink) -> { for (int i = 0; i < 3; i++) { say("emit " + (x * 10 + i)); sink.accept(x * 10 + i); } })
+            .peek(x -> say("peek " + x)).anyMatch(x -> { say("test " + x); return x == 11; })));
+        section("primitive match after mapMulti", () -> say(""
+            + IntStream.of(1, 2).mapMulti((x, sink) -> { sink.accept(x); sink.accept(x + 10); }).allMatch(x -> { say("int " + x); return false; }) + " "
+            + LongStream.of(1, 2).mapMulti((x, sink) -> { sink.accept(x); sink.accept(x + 10); }).noneMatch(x -> { say("long " + x); return true; }) + " "
+            + DoubleStream.of(1, 2).mapMulti((x, sink) -> { sink.accept(x); sink.accept(x + 10); }).anyMatch(x -> { say("double " + x); return true; })));
+        section("flatMap match", () -> say("none " + Stream.of(1, 2, 3)
+            .flatMap(x -> Stream.of(x * 10, x * 10 + 1).peek(y -> say("inner " + y)).onClose(() -> say("inner close " + x)))
+            .noneMatch(y -> y == 20)));
+        section("sorted match", () -> say("all " + Stream.of(3, 1, 2).peek(x -> say("before " + x)).sorted()
+            .peek(x -> say("after " + x)).allMatch(x -> x < 2)));
+        section("gather finisher match", () -> say("any " + Stream.of(1).gather(Gatherer.<Integer, int[], Integer>of(
+            () -> new int[1], (state, x, down) -> true, (l, r) -> l,
+            (state, down) -> { say("push " + down.push(3)); say("push " + down.push(4)); }))
+            .anyMatch(x -> { say("test " + x); return true; })));
+        section("limit 0 match", () -> say("all " + Stream.of(3, 1).peek(x -> say("before " + x)).sorted().limit(0)
+            .allMatch(x -> false)));
+        section("modify during match", () -> { List<Integer> l = new ArrayList<>(List.of(3, 4)); l.stream().anyMatch(x -> { say("test " + x); l.add(9); return true; }); });
         section("distinct", () -> Stream.of(1, 2, 1, 3, 2).peek(x -> say("before " + x)).distinct().forEach(x -> say("each " + x)));
         section("skip", () -> Stream.of(1, 2, 3, 4).peek(x -> say("before " + x)).skip(2).forEach(x -> say("each " + x)));
         section("flatMap findFirst", () -> say("got " + Stream.of(1, 2).flatMap(x -> { say("flat " + x); return Stream.of(x * 10, x * 10 + 1, x * 10 + 2).peek(y -> say("inner " + y)).onClose(() -> say("inner close " + x)); }).findFirst().get()));
@@ -61,5 +92,26 @@ public class StreamLaziness {
         section("concat iterator", () -> say("next " + Stream.concat(Stream.of(1, 2).peek(y -> say("a " + y)), Stream.of(3).peek(y -> say("b " + y))).iterator().next()));
         section("concat limit", () -> say("got " + Stream.concat(Stream.of(1, 2).peek(y -> say("a " + y)), Stream.of(3, 4).peek(y -> say("b " + y))).limit(3).toList()));
         section("iterator", () -> { Iterator<Integer> it = Stream.of(1, 2).peek(x -> say("peek " + x)).iterator(); say("got iterator"); say("next " + it.next()); });
+        pull("limit 0", () -> Stream.generate(() -> unread()).filter(x -> false).limit(0));
+        pull("int limit 0", () -> IntStream.generate(() -> unread() ? 1 : 0).filter(x -> false).limit(0));
+        pull("long limit 0", () -> LongStream.generate(() -> unread() ? 1 : 0).filter(x -> false).limit(0));
+        pull("double limit 0", () -> DoubleStream.generate(() -> unread() ? 1 : 0).filter(x -> false).limit(0));
+        pull("limit 0 under map", () -> Stream.generate(() -> unread()).limit(0).map(x -> x).sorted());
+        pull("limit 0 over skip and flatMap", () -> Stream.generate(() -> unread()).skip(1).flatMap(x -> Stream.of(x)).limit(2).limit(0));
+        pull("sorted before limit 0", () -> Stream.of(2, 1).peek(x -> say("sorting " + x)).sorted().limit(0));
+        pull("int sorted before limit 0", () -> IntStream.of(2, 1).peek(x -> say("sorting " + x)).sorted().limit(0));
+        pull("concat of limit 0", () -> Stream.concat(Stream.generate(() -> unread()).limit(0), Stream.of(3).peek(x -> say("second " + x))).limit(0));
+        // sorted passes nothing on to a limit of zero.
+        pull("sorted under limit 0", () -> Stream.of(2, 1).sorted().peek(x -> say("passed " + x)).limit(0));
+        section("sorted under limit 0, toList", () -> {
+            Stream.of(2, 1).sorted().peek(x -> say("passed " + x)).limit(0).toList();
+            IntStream.of(2, 1).sorted().peek(x -> say("passed " + x)).limit(0).sum();
+            LongStream.of(2, 1).sorted().peek(x -> say("passed " + x)).limit(0).sum();
+            DoubleStream.of(2, 1).sorted().peek(x -> say("passed " + x)).limit(0).sum();
+            Stream.of(2, 1).sorted((x, y) -> {
+                say("compared");
+                return x - y;
+            }).map(x -> x).limit(0).toList();
+        });
     }
 }

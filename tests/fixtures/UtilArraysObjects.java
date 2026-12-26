@@ -273,8 +273,43 @@ public class UtilArraysObjects {
             + " " + ids.equals(Map.of(k2, 6)) + " " + same.equals(new java.util.HashMap<>(ids)));
     }
 
+    // Which refusal wins for a range, and copyOfRange where to - from does not fit an int.
+    static void ranges() {
+        int min = Integer.MIN_VALUE;
+        int max = Integer.MAX_VALUE;
+        int[][] checked = {{0, 3}, {3, 3}, {2, 1}, {-1, 2}, {-1, -2}, {-2, -1}, {0, 4}, {-1, 4}, {4, 4}, {5, 4},
+            {min, 0}, {0, min}, {min, max}, {max, min}, {max, max}};
+        for (int[] range : checked) {
+            int from = range[0];
+            int to = range[1];
+            t("fill " + from + " " + to, () -> Arrays.fill(new int[3], from, to, 1));
+            t("equals " + from + " " + to, () -> Arrays.equals(new int[3], from, to, new int[3], 0, 0));
+            t("stream " + from + " " + to, () -> Arrays.stream(new int[3], from, to));
+        }
+        int[][] copied = {{2, 1}, {min, 0}, {min, 1}, {-1, max}, {-2, max}, {-max, 2}, {min, min}, {-1, 0}, {-1, -1},
+            {max, max}, {max, min}};
+        for (int[] range : copied) {
+            int from = range[0];
+            int to = range[1];
+            String at = " copyOfRange " + from + " " + to;
+            for (int length : new int[] {0, 1}) {
+                t(length + " String" + at, () -> Arrays.copyOfRange(new String[length], from, to));
+                t(length + " typed" + at, () -> Arrays.copyOfRange(new String[length], from, to, Object[].class));
+                t(length + " boolean" + at, () -> Arrays.copyOfRange(new boolean[length], from, to));
+                t(length + " byte" + at, () -> Arrays.copyOfRange(new byte[length], from, to));
+                t(length + " char" + at, () -> Arrays.copyOfRange(new char[length], from, to));
+                t(length + " short" + at, () -> Arrays.copyOfRange(new short[length], from, to));
+                t(length + " int" + at, () -> Arrays.copyOfRange(new int[length], from, to));
+                t(length + " long" + at, () -> Arrays.copyOfRange(new long[length], from, to));
+                t(length + " float" + at, () -> Arrays.copyOfRange(new float[length], from, to));
+                t(length + " double" + at, () -> Arrays.copyOfRange(new double[length], from, to));
+            }
+        }
+    }
+
     public static void main(String[] args) {
         arrays();
+        ranges();
         systemAndClass();
         clones();
         objectsAndIterators();

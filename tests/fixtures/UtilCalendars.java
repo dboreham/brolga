@@ -3,9 +3,11 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.WeekFields;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.GregorianCalendar;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
@@ -102,6 +104,15 @@ public class UtilCalendars {
         weekDates();
         names();
         misc();
+        availableLocales();
+    }
+
+    static void availableLocales() {
+        Locale[] locales = Calendar.getAvailableLocales();
+        List<Locale> listed = Arrays.asList(locales);
+        System.out.println("available ROOT " + listed.contains(Locale.ROOT) + ", US " + listed.contains(Locale.US));
+        locales[0] = null;
+        System.out.println("available after a write " + Arrays.asList(Calendar.getAvailableLocales()).contains(null));
     }
 
     static void weekRules() {

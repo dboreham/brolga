@@ -102,6 +102,28 @@ pub extern "C" fn jrt_int_bits_to_float(bits: i32) -> f32 {
     f32::from_bits(bits as u32)
 }
 
+/// `sin`, `cos` and `tan` for a program that calls C, whose rounding mode C can have changed.
+/// `libm` finds the multiple of π/2 to take from their argument by adding and subtracting a large
+/// number, which needs round-to-nearest. In another mode the rest falls outside the range of its
+/// polynomials, and the result can be wrong in its first digit. So they round to nearest whatever
+/// the mode. Other programs call the entries above, which don't ask.
+macro_rules! to_nearest {
+    ($($name:ident => $f:path),* $(,)?) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $name(a: f64) -> f64 {
+                crate::fp_control::in_ieee(|| $f(a))
+            }
+        )*
+    };
+}
+
+to_nearest!(
+    jrt_math_sin_c_calls => libm::sin,
+    jrt_math_cos_c_calls => libm::cos,
+    jrt_math_tan_c_calls => libm::tan,
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

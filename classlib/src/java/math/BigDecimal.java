@@ -822,13 +822,19 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
         return -distance;
     }
 
-    // brolgac: scales further apart than an int can span are refused with the JDK's message.
+    // brolgac: this scale less the other's, for add and subtract. Scales further apart than an int
+    // can span are refused with the JDK's message, unless the operand with the smaller scale is
+    // zero. That one is never rescaled, so the result saturates and only its sign is used.
     private int checkScaleDistance(BigDecimal other) {
         long distance = (long) scale - other.scale;
-        if (distance != (int) distance) {
+        if (distance >= Integer.MIN_VALUE && distance <= Integer.MAX_VALUE) {
+            return (int) distance;
+        }
+        BigDecimal smallerScale = distance < 0 ? this : other;
+        if (!smallerScale.isZero()) {
             throw new ArithmeticException("Underflow");
         }
-        return (int) distance;
+        return distance < 0 ? Integer.MIN_VALUE : Integer.MAX_VALUE;
     }
 
     public BigDecimal add(BigDecimal augend) {
@@ -1014,7 +1020,8 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
         }
         /* Let be: this = [u1,s1] and multiplicand = [u2,s2] so:
          * this x multiplicand = [ s1 * s2 , s1 + s2 ] */
-        if (this.bitLength + multiplicand.bitLength < 64) {
+        // brolgac: two negative powers of two reach +2^(sum of bit lengths), so 63 does not fit a long.
+        if (this.bitLength + multiplicand.bitLength < 63) {
             return valueOf(this.smallValue * multiplicand.smallValue, toIntScale(newScale));
         }
         return new BigDecimal(this.getUnscaledValue().multiply(

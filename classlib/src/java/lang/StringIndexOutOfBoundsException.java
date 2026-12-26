@@ -31,6 +31,6 @@ public class StringIndexOutOfBoundsException extends IndexOutOfBoundsException {
     }
 
     public StringIndexOutOfBoundsException(int index) {
-        super(new StringBuilder().append("String index out of range: ").append(index).toString());
+        super("String index out of range: " + index);
     }
 }

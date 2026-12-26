@@ -97,7 +97,7 @@ impl<C: Clock> Scheduler<C> {
                     Block::Wait { monitor, .. } => Some(ListId::WaitSet(monitor)),
                     Block::Enter { monitor, .. } => Some(ListId::Entry(monitor)),
                     Block::ClassInit(key) => Some(ListId::ClassInit(key)),
-                    Block::Park | Block::Sleep | Block::Stopped(_) => None,
+                    Block::Park | Block::Sleep | Block::Io(_) | Block::Stopped(_) => None,
                 },
             };
             assert_eq!(list, expected, "task {id} in state {:?}", task.state);
@@ -123,6 +123,12 @@ impl<C: Clock> Scheduler<C> {
         assert_eq!(non_daemons, self.non_daemons);
         let hooks = self.tasks.iter().filter(|(_, t)| t.hook).count();
         assert_eq!(hooks, self.shutdown.hooks_running);
+        let in_io = self
+            .tasks
+            .iter()
+            .filter(|(_, t)| matches!(t.state, State::Blocked(Block::Io(_))))
+            .count();
+        assert_eq!(in_io, self.io_blocked);
     }
 
     /// Each live registration has one heap entry, and stale entries stay bounded.
@@ -141,7 +147,11 @@ impl<C: Clock> Scheduler<C> {
                 matches!(
                     task.state,
                     State::Blocked(
-                        Block::Park | Block::Sleep | Block::Join(_) | Block::Wait { .. }
+                        Block::Park
+                            | Block::Sleep
+                            | Block::Join(_)
+                            | Block::Wait { .. }
+                            | Block::Io(_)
                     )
                 ),
                 "task {id} with a timer is in a timed block"

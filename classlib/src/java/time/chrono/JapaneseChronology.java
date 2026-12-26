@@ -505,7 +505,8 @@ public final class JapaneseChronology extends AbstractChronology implements Seri
                                 fieldValues.remove(ALIGNED_DAY_OF_WEEK_IN_MONTH));
                         JapaneseDate date = date(y, moy, 1).plus((aw - 1) * 7 + (ad - 1), DAYS);
                         if (resolverStyle == ResolverStyle.STRICT && date.get(MONTH_OF_YEAR) != moy) {
-                            throw new DateTimeException("Strict mode rejected date parsed to a different month");
+                            throw new DateTimeException(
+                                    "Strict mode rejected resolved date as it is in a different month");
                         }
                         return date;
                     }
@@ -514,15 +515,17 @@ public final class JapaneseChronology extends AbstractChronology implements Seri
                         if (resolverStyle == ResolverStyle.LENIENT) {
                             long months = Math.subtractExact(fieldValues.remove(MONTH_OF_YEAR), 1);
                             long weeks = Math.subtractExact(fieldValues.remove(ALIGNED_WEEK_OF_MONTH), 1);
-                            long days = Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1);
-                            return date(y, 1, 1).plus(months, MONTHS).plus(weeks, WEEKS).plus(days, DAYS);
+                            JapaneseDate weekStart = date(y, 1, 1).plus(months, MONTHS).plus(weeks, WEEKS);
+                            return (JapaneseDate) onCountedDay(
+                                    weekStart, Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1));
                         }
                         int moy = MONTH_OF_YEAR.checkValidIntValue(fieldValues.remove(MONTH_OF_YEAR));
                         int aw = ALIGNED_WEEK_OF_MONTH.checkValidIntValue(fieldValues.remove(ALIGNED_WEEK_OF_MONTH));
                         int dow = DAY_OF_WEEK.checkValidIntValue(fieldValues.remove(DAY_OF_WEEK));
                         JapaneseDate date = date(y, moy, 1).plus(aw - 1, WEEKS).with(nextOrSame(DayOfWeek.of(dow)));
                         if (resolverStyle == ResolverStyle.STRICT && date.get(MONTH_OF_YEAR) != moy) {
-                            throw new DateTimeException("Strict mode rejected date parsed to a different month");
+                            throw new DateTimeException(
+                                    "Strict mode rejected resolved date as it is in a different month");
                         }
                         return date;
                     }
@@ -550,7 +553,8 @@ public final class JapaneseChronology extends AbstractChronology implements Seri
                             fieldValues.remove(ALIGNED_DAY_OF_WEEK_IN_YEAR));
                     JapaneseDate date = date(y, 1, 1).plusDays((aw - 1) * 7 + (ad - 1));
                     if (resolverStyle == ResolverStyle.STRICT && date.get(YEAR) != y) {
-                        throw new DateTimeException("Strict mode rejected date parsed to a different year");
+                        throw new DateTimeException(
+                                "Strict mode rejected resolved date as it is in a different year");
                     }
                     return date;
                 }
@@ -558,14 +562,16 @@ public final class JapaneseChronology extends AbstractChronology implements Seri
                     int y = YEAR.checkValidIntValue(fieldValues.remove(YEAR));
                     if (resolverStyle == ResolverStyle.LENIENT) {
                         long weeks = Math.subtractExact(fieldValues.remove(ALIGNED_WEEK_OF_YEAR), 1);
-                        long days = Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1);
-                        return date(y, 1, 1).plus(weeks, WEEKS).plus(days, DAYS);
+                        JapaneseDate weekStart = date(y, 1, 1).plus(weeks, WEEKS);
+                        return (JapaneseDate) onCountedDay(
+                                weekStart, Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1));
                     }
                     int aw = ALIGNED_WEEK_OF_YEAR.checkValidIntValue(fieldValues.remove(ALIGNED_WEEK_OF_YEAR));
                     int dow = DAY_OF_WEEK.checkValidIntValue(fieldValues.remove(DAY_OF_WEEK));
                     JapaneseDate date = date(y, 1, 1).plus(aw - 1, WEEKS).with(nextOrSame(DayOfWeek.of(dow)));
                     if (resolverStyle == ResolverStyle.STRICT && date.get(YEAR) != y) {
-                        throw new DateTimeException("Strict mode rejected date parsed to a different month");
+                        throw new DateTimeException(
+                                "Strict mode rejected resolved date as it is in a different year");
                     }
                     return date;
                 }

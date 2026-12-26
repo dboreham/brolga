@@ -1,8 +1,10 @@
 //! Files, descriptors, byte and character streams, standard input and scanners.
 
 use std::{
+    ffi::CString,
     fs,
     io::Write,
+    os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -16,8 +18,9 @@ use super::common::{
     assert_fixture_parity_all_modes, assert_fixture_parity_keeping_ir,
     assert_fixture_parity_with_args, assert_fixture_parity_with_stdin, assert_same_output,
     collect_files_with_ext, compile_java_stages, compile_program_to_executable_with_opts,
-    fixtures_dir, iso_8859_15_locale_is_installed, join_rethrowing, optimizer_runs, run_tool,
-    runtime_staticlib, stdlib_classes, under_asan, under_gc_stress,
+    fixtures_dir, iso_8859_15_locale_is_installed, javac_with_stdlib, join_rethrowing,
+    optimizer_runs, run_fixture_natively, run_tool, runtime_staticlib, stdlib_classes, under_asan,
+    under_gc_stress, workspace_root,
 };
 use crate::{
     oracle,
@@ -55,6 +58,212 @@ fn assert_fixture_parity_in_scratch_dir(class_name: &str, env: &[(&str, &str)], 
     );
 }
 
+/// The environment of the URI fixtures, which print text outside US-ASCII and name files by it.
+const UTF_8_LOCALE: &[(&str, &str)] = &[("LC_ALL", "C.UTF-8")];
+
+/// Runs a URI fixture with all of its generated cases, or one in fifty under GC stress and ASan.
+fn assert_uri_fixture_parity(class_name: &str) {
+    let step = if under_gc_stress() || under_asan() {
+        "50"
+    } else {
+        "1"
+    };
+    assert_fixture_parity_all_modes(class_name, &[("LC_ALL", "C.UTF-8"), ("URI_STEP", step)]);
+}
+
+#[test]
+fn a_uri_reads_the_same_parts_from_a_string_as_on_the_jvm() {
+    assert_uri_fixture_parity("UriParsing");
+}
+
+#[test]
+fn uri_constructors_and_operations_match_the_jvm() {
+    assert_uri_fixture_parity("UriOperations");
+}
+
+#[test]
+fn a_file_takes_and_refuses_the_uris_the_jvm_does() {
+    assert_fixture_parity_all_modes("UriConversions", UTF_8_LOCALE);
+}
+
+#[test]
+fn files_available_and_ready_answer_as_on_the_jvm() {
+    if !on_linux("needs a macOS port: reads fifos, `/proc` and `/sys`") {
+        return;
+    }
+    assert_fixture_parity_in_scratch_dir("FilesAvailable", &[], |workdir| {
+        let made = Command::new("mkfifo")
+            .args(["nio", "fis"])
+            .current_dir(workdir)
+            .status()
+            .expect("failed to run mkfifo");
+        assert!(made.success(), "mkfifo failed");
+    });
+}
+
+#[test]
+fn readers_and_writers_end_close_and_fail_as_on_the_jvm() {
+    assert_fixture_parity_all_modes("ReadersAndWriters", &[]);
+}
+
+#[test]
+fn url_encoding_and_decoding_match_the_jvm() {
+    assert_uri_fixture_parity("UrlCoding");
+}
+
+#[test]
+fn files_and_paths_convert_to_and_from_file_uris_as_on_the_jvm() {
+    assert_fixture_parity_in_scratch_dir("UriFiles", UTF_8_LOCALE, |dir| {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        fs::create_dir_all(dir.join("folder/inner")).expect("create folders");
+        for name in [
+            "plain.txt",
+            "with space",
+            "a%b",
+            "a#b",
+            "a?b",
+            "a[1]",
+            "a:b",
+            "back\\slash",
+            "\u{e9} \u{fc}",
+            "\u{65e5}\u{672c}",
+            "emoji \u{1f600}",
+            "new\nline",
+        ] {
+            fs::write(dir.join(name), name).expect("create file");
+        }
+        if on_linux("needs a macOS port: the JVM lists a decomposed name in its composed form") {
+            fs::write(dir.join("e\u{301}"), "decomposed").expect("create file");
+        }
+        // Linux names are bytes; these two are not UTF-8.
+        if on_linux("needs a macOS port: a name that is not UTF-8 cannot be created") {
+            let raw = std::ffi::OsStr::from_bytes;
+            fs::write(dir.join(raw(b"bad-\xff")), "bytes").expect("create file");
+            fs::create_dir(dir.join(raw(b"dir-\xfe"))).expect("create folder");
+        }
+        symlink("folder", dir.join("link-to-folder")).expect("link a folder");
+        symlink("plain.txt", dir.join("link-to-file")).expect("link a file");
+        symlink("nowhere", dir.join("dangling")).expect("link nothing");
+    });
+}
+
+#[test]
+fn a_path_uri_escapes_each_byte_of_a_name_as_on_the_jvm() {
+    if !iso_8859_15_locale_is_installed() {
+        eprintln!("SKIP locale: {ISO_8859_15_LOCALE} is not installed");
+        return;
+    }
+    assert_fixture_parity_all_modes(
+        "UriFiles",
+        &[("LC_ALL", ISO_8859_15_LOCALE), ("URI_BYTES", "1")],
+    );
+}
+
+#[test]
+fn a_path_uri_escape_is_read_in_the_charset_of_file_names_as_on_the_jvm() {
+    if !iso_8859_15_locale_is_installed() {
+        eprintln!("SKIP locale: {ISO_8859_15_LOCALE} is not installed");
+        return;
+    }
+    assert_fixture_parity_all_modes("PathFromUriBytes", &[("LC_ALL", ISO_8859_15_LOCALE)]);
+}
+
+/// A path holds text, so `Path.of(URI)` refuses escaped bytes that are none, where a JVM keeps
+/// them.
+#[test]
+fn a_path_uri_that_is_not_text_is_refused() {
+    let forms = |uri: &str, result: &str| {
+        ["Path.of", "Paths.get", "File"].map(|call| format!("{call} {uri} {result}"))
+    };
+    let replaced = "file:///no/%EF%BF%BD";
+    let mut locales = vec![("C.UTF-8", "UTF-8")];
+    if on_linux("needs a macOS expectation: file names there are UTF-8 in every locale") {
+        locales.push(("C", "US-ASCII"));
+    }
+    for (locale, charset) in locales {
+        let ascii = charset == "US-ASCII";
+        let refused = format!(
+            "IllegalArgumentException: Escaped bytes are not {charset} text, \
+             so a path cannot hold them"
+        );
+        // `File` decodes as `URI` does, and US-ASCII has no U+FFFD to hold the result.
+        let decoded = if ascii {
+            "InvalidPathException"
+        } else {
+            replaced
+        };
+        let kept = |uri: &'static str| if ascii { refused.as_str() } else { uri };
+        let mut expected = Vec::new();
+        for uri in [
+            "file:///no/%FF",
+            "file:///no/%FE",
+            "file:///no/%E9",
+            "file:///no/%ED%A0%80",
+            "file:///no/%C0%AF",
+            "file:///no/%FF/",
+            "file:////no/%FF",
+        ] {
+            let file = if uri == "file:///no/%C0%AF" && !ascii {
+                "file:///no/%EF%BF%BD%EF%BF%BD"
+            } else {
+                decoded
+            };
+            let [path, paths, _] = forms(uri, &refused);
+            let [.., of_file] = forms(uri, file);
+            expected.extend([path, paths, of_file]);
+        }
+        let nul = "file:///%FF/%00";
+        let [path, paths, _] = forms(nul, "IllegalArgumentException: Nul character not allowed");
+        let [.., of_file] = forms(nul, "InvalidPathException");
+        expected.extend([path, paths, of_file]);
+        for (uri, text) in [
+            ("file:///no/%C3%A9", "file:///no/%C3%A9"),
+            ("file:///no/%EF%BF%BD", replaced),
+        ] {
+            let [path, paths, _] = forms(uri, kept(text));
+            let [.., of_file] = forms(uri, if ascii { "InvalidPathException" } else { text });
+            expected.extend([path, paths, of_file]);
+        }
+        expected.extend(forms("file:///no/a+%41", "file:///no/a+A"));
+        expected.extend(forms("file:/no/%FF", decoded));
+        expected.extend(forms("FILE:///no/%FF", decoded));
+        assert_eq!(
+            run_fixture_natively("PathFromUriNotText", &[("LC_ALL", locale)], &[]).trim_end(),
+            expected.join("\n"),
+            "{locale}"
+        );
+    }
+}
+
+/// `File` and `Path` convert to and from `URI`, and a program that uses neither conversion links
+/// none of `java.net`.
+#[test]
+fn a_program_using_files_without_uris_links_no_uri_code() {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    compile_java_stages(
+        &[vec![fixtures_dir().join("UriUnused.java")]],
+        workdir.path(),
+    );
+    let (unopt, opt) = assert_class_dir_parity_in(
+        workdir.path(),
+        "UriUnused",
+        &[Invocation::default()],
+        Default::default(),
+        Some(|_| {}),
+        IrText::Keep,
+    );
+    for artifacts in [unopt, opt] {
+        let ir = artifacts.java_ir_before_opt();
+        for prefix in [
+            "jm_java_net_",
+            "jm_brolga_internal_FileUris_",
+            "jm_brolga_internal_Normalization",
+        ] {
+            assert!(!ir.contains(prefix), "{prefix}");
+        }
+    }
+}
+
 /// Which monitor each public method of the print, buffered and character streams takes, and
 /// whether its callbacks into the stream below run under it, row for row against the JVM's lock
 /// map.
@@ -64,8 +273,25 @@ fn streams_lock_what_the_jvm_locks() {
 }
 
 #[test]
+fn utf8_encoding_and_line_counting_match_openjdk_at_every_boundary() {
+    assert_fixture_parity_all_modes("TextLoops", &[]);
+}
+
+#[test]
+fn small_library_methods_behave_as_on_the_jvm() {
+    assert_fixture_parity_all_modes("FlaggedMethods", &[]);
+}
+
+#[test]
 fn rewritten_library_callbacks_match_openjdk() {
     assert_fixture_parity_all_modes("Rewrite464Callbacks", &[]);
+}
+
+/// What `Files.copy` from a stream refuses first, calls on the stream and the options, leaves at
+/// the target and returns.
+#[test]
+fn files_copy_from_a_stream_matches_openjdk() {
+    assert_fixture_parity_all_modes("FilesCopyStream", &[]);
 }
 
 #[test]
@@ -78,6 +304,43 @@ fn checksum_values_match_openjdk() {
 #[test]
 fn checksums_over_buffers_match_openjdk() {
     assert_fixture_parity_all_modes("ChecksumBuffers", &[]);
+}
+
+#[test]
+fn inflater_calls_match_openjdk() {
+    assert_fixture_parity_all_modes("InflaterCalls", &[]);
+}
+
+/// Headers, trailers and members, and the calls each stream makes on the one below it.
+#[test]
+fn gzip_and_inflater_streams_match_openjdk() {
+    assert_fixture_parity_all_modes("GzipStreams", &[]);
+}
+
+#[test]
+fn inflater_stream_skip_matches_openjdk() {
+    assert_fixture_parity_all_modes("InflaterSkip", &[]);
+}
+
+#[test]
+fn closing_an_inflater_stream_that_fails_matches_openjdk() {
+    assert_fixture_parity_all_modes("InflaterClose", &[]);
+}
+
+/// Streams written bit by bit: each error message, the limits of codes and distances, copies that
+/// wrap the window, and random streams.
+#[test]
+fn crafted_deflate_streams_decode_as_openjdk_does() {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    let folder = fixtures_dir().join("packages/inflate");
+    compile_java_stages(
+        &[vec![
+            folder.join("InflateStreams.java"),
+            folder.join("deflate/Bits.java"),
+        ]],
+        workdir.path(),
+    );
+    assert_class_dir_parity_all_modes(workdir.path(), "InflateStreams", &[], None);
 }
 
 #[test]
@@ -95,6 +358,14 @@ fn stream_tokenizer_matches_openjdk() {
 #[test]
 fn printed_lines_stay_whole_when_the_target_yields() {
     assert_fixture_parity_all_modes("PrintWhole", &[]);
+}
+
+/// What a `PrintWriter` asks of the writer it wraps and of its own overridable methods, under
+/// which monitor, and what `checkError` says after failures, after `close` and over another
+/// `PrintWriter` or a `PrintStream`.
+#[test]
+fn print_writer_calls_what_the_jvm_calls() {
+    assert_fixture_parity_all_modes("PrintWriterCalls", &[]);
 }
 
 #[test]
@@ -663,10 +934,29 @@ fn closing_secure_stream_during_permission_iteration_does_not_use_its_descriptor
     assert_eq!(output.stdout, b"closed\n");
 }
 
+/// `Reader.of`, `Reader.nullReader` and `Writer.nullWriter`: what each answers open and closed,
+/// which calls a sequence gets, and what a call back into the reader leaves behind.
+#[test]
+fn empty_streams_and_sequence_readers_match_openjdk() {
+    assert_fixture_parity_all_modes("EmptyStreamsAndCursors", &[]);
+}
+
+/// A `StreamHandler` whose formatter publishes, closes or switches streams, and which of its
+/// calls run under its lock; what `SimpleFormatter` asks a record and a level.
+#[test]
+fn handler_callbacks_match_openjdk() {
+    assert_fixture_parity_all_modes("HandlerCallbacks", &[]);
+}
+
 #[test]
 fn glob_generated_errors_match_openjdk() {
     assert_fixture_parity_all_modes("GlobRandom412", &[]);
     assert_fixture_parity_all_modes("GlobClasses412", &[]);
+}
+
+#[test]
+fn glob_bracket_expressions_match_openjdk() {
+    assert_fixture_parity_all_modes("GlobBrackets", &[]);
 }
 
 #[test]
@@ -677,6 +967,24 @@ fn file_time_fractional_units_match_openjdk() {
 #[test]
 fn creation_times_and_changes_in_an_open_folder_match_openjdk() {
     assert_fixture_parity_all_modes("FileAttributes548", &[]);
+}
+
+#[test]
+fn times_that_a_program_sets_match_openjdk() {
+    assert_fixture_parity_all_modes("FileTimesSet548", &[]);
+}
+
+/// The JVM on macOS passes on the two numbers that mean "now" and "leave it", and can answer with
+/// another name of the same file.
+#[test]
+fn a_file_gets_the_time_asked_for_and_keeps_its_name() {
+    let out = run_fixture_natively("FileDifferences548", &[], &[]);
+    assert_eq!(out, "ok\nok\nok\nZeta\nBeta\nAlpha\nMid\n");
+}
+
+#[test]
+fn real_paths_have_the_names_that_are_stored() {
+    assert_fixture_parity_all_modes("RealNames548", &[]);
 }
 
 #[test]
@@ -775,9 +1083,51 @@ fn text_streams_write_what_and_when_the_jvm_does() {
     assert_fixture_parity_all_modes("IoText", &[]);
 }
 
+/// What a block read asks of its source, and what it leaves behind when the source throws.
+#[test]
+fn a_buffered_block_read_calls_its_source_as_openjdks_does() {
+    assert_fixture_parity_all_modes("BufferedReaderBlockReads", &[]);
+}
+
 #[test]
 fn charsets_match_openjdk() {
     assert_fixture_parity_all_modes("Charsets", &[]);
+}
+
+#[test]
+fn coder_results_are_one_object_for_each_kind_and_length() {
+    assert_fixture_parity_all_modes("CoderResults", &[]);
+}
+
+/// What a program that only prints a constant string does not hold: the maps of `java.util`,
+/// which `CoderResult`'s factories have no use for, and the UTF-16 charsets, which no locale
+/// selects.
+#[test]
+fn printing_links_no_hash_map_and_no_utf_16() {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    compile_java_stages(
+        &[vec![workspace_root().join("tests/budget/Hello.java")]],
+        workdir.path(),
+    );
+    let (unopt, opt) = assert_class_dir_parity_in(
+        workdir.path(),
+        "Hello",
+        &[Invocation::default()],
+        Default::default(),
+        None,
+        IrText::Keep,
+    );
+    for artifacts in [&unopt, &opt] {
+        let ir = artifacts.java_ir_before_opt();
+        assert!(ir.contains("jm_java_io_PrintStream__println"), "{ir}");
+        for held in [
+            "jm_java_util_HashMap",
+            "jm_java_util_AbstractMap",
+            "jm_java_nio_charset_Utf16Charset",
+        ] {
+            assert!(!ir.contains(held), "Hello holds {held}");
+        }
+    }
 }
 
 #[test]
@@ -931,6 +1281,49 @@ fn locked_files(dir: &Path) {
 #[test]
 fn java_io_files_match_openjdk() {
     assert_fixture_parity_in_scratch_dir("JavaIoFiles", &[], locked_files);
+}
+
+#[test]
+fn a_file_output_stream_subclass_sees_the_calls_it_sees_on_openjdk() {
+    assert_fixture_parity_in_scratch_dir("FileOutputCalls", &[], |_| {});
+}
+
+#[test]
+fn closed_standard_streams_behave_as_on_openjdk() {
+    assert_fixture_parity_in_scratch_dir("StandardStreamsClosed", &[], |_| {});
+}
+
+#[test]
+fn standard_output_closed_with_a_full_descriptor_table_keeps_its_number() {
+    let (tmp, binaries) = javac_with_stdlib(&[fixtures_dir().join("FullDescriptorTable.java")]);
+    let run_dir = TempDir::new().expect("scratch dir");
+    let limited = |command: &Command| {
+        let mut shell = Command::new("sh");
+        shell
+            .current_dir(run_dir.path())
+            .args(["-c", "ulimit -n 256 && exec \"$@\"", "sh"])
+            .arg(command.get_program())
+            .args(command.get_args());
+        shell
+    };
+    let mut java = oracle::java();
+    java.arg("-cp").arg(tmp.path()).arg("FullDescriptorTable");
+    let jvm = oracle::Java::wrap(limited(&java.into_command()))
+        .output()
+        .expect("run the JVM");
+    assert!(String::from_utf8_lossy(&jvm.stderr).contains("1 is taken: true"));
+    let exe = tmp.path().join("full");
+    compile_program_to_executable_with_opts(
+        &binaries,
+        "FullDescriptorTable",
+        runtime_staticlib(),
+        &exe,
+        OptConfig::all_enabled(),
+    )
+    .expect("brolgac compilation failed");
+    let native = limited(&Command::new(&exe)).test_output("FullDescriptorTable");
+    assert_same_output("FullDescriptorTable", &native, &jvm);
+    assert_eq!(native.stderr, jvm.stderr);
 }
 
 #[test]
@@ -1438,4 +1831,233 @@ fn queue_status_matches_openjdk() {
         Some(queue_status_setup),
         IrText::Drop,
     );
+}
+
+/// An `InputStreamReader` keeps the bytes of an unfinished char when its stream's read fails.
+#[test]
+fn a_failed_read_keeps_an_unfinished_character() {
+    assert_fixture_parity_all_modes("FailedReadDecoding", &[]);
+}
+
+/// An `InputStreamReader` reads its stream again after the stream's end.
+#[test]
+fn a_reader_reads_on_after_an_end_of_input() {
+    assert_fixture_parity_all_modes("ReadAfterEnd", &[]);
+}
+
+/// A `BufferedReader` gives what OpenJDK's does after its reader fails, and still skips the `\n`
+/// of a line that ended with `\r`.
+#[test]
+fn a_failed_read_leaves_a_buffered_reader_as_on_openjdk() {
+    assert_fixture_parity_all_modes("FailedReadBuffering", &[]);
+}
+
+/// Reads literals and bytes, classifies and compares addresses, with no socket.
+#[test]
+fn socket_addresses_are_read_and_compared_as_on_openjdk() {
+    if on_linux("needs a macOS port: name lookups are refused there") {
+        assert_fixture_parity_all_modes("SocketAddresses", &[]);
+    }
+}
+
+/// Runs a fixture with the library built from `source` in front of the system, in a fresh working
+/// directory that `setup` fills, once for each of `invocations`.
+fn assert_preload_parity(
+    class: &str,
+    source: &str,
+    invocations: &[&[&str]],
+    env: &[(&str, &str)],
+    setup: fn(&Path),
+) {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    compile_java_stages(
+        &[vec![fixtures_dir().join(format!("{class}.java"))]],
+        workdir.path(),
+    );
+    fs::write(workdir.path().join("preload.c"), source).expect("write the library's source");
+    run_tool(
+        workdir.path(),
+        "cc",
+        &["-shared", "-fPIC", "-o", "preload.so", "preload.c", "-ldl"],
+    );
+    let library = workdir.path().join("preload.so");
+    let mut all = vec![("LD_PRELOAD", library.to_str().expect("a UTF-8 temp dir"))];
+    let asan;
+    if under_asan() {
+        asan = match std::env::var("ASAN_OPTIONS") {
+            Ok(options) => format!("{options}:verify_asan_link_order=0"),
+            Err(_) => "verify_asan_link_order=0".to_owned(),
+        };
+        all.push(("ASAN_OPTIONS", &asan));
+    }
+    all.extend_from_slice(env);
+    let invocations: Vec<_> = invocations
+        .iter()
+        .map(|&args| Invocation {
+            env: &all,
+            args,
+            ..Default::default()
+        })
+        .collect();
+    assert_class_dir_parity_in(
+        workdir.path(),
+        class,
+        &invocations,
+        Default::default(),
+        Some(setup),
+        IrText::Drop,
+    );
+}
+
+/// [`assert_preload_parity`] with `resolver.c`, in a folder with the FIFOs its lookups wait on,
+/// on a machine named `hostname`.
+fn assert_resolver_parity(
+    class: &str,
+    hostname: &str,
+    invocations: &[&[&str]],
+    env: &[(&str, &str)],
+) {
+    let mut all = vec![("RESOLVER_DIR", "."), ("RESOLVER_HOSTNAME", hostname)];
+    all.extend_from_slice(env);
+    assert_preload_parity(
+        class,
+        include_str!("resolver.c"),
+        invocations,
+        &all,
+        resolver_fifos,
+    );
+}
+
+fn resolver_fifos(dir: &Path) {
+    for name in ["a", "av", "f", "fv", "c", "cv", "reverse"] {
+        let path = CString::new(dir.join(name).into_os_string().into_vec()).expect("no NUL");
+        // SAFETY: The path is a C string.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "{name}");
+    }
+}
+
+/// Names, literals, scopes, reverse lookups and the sockets made from names, with the calls that
+/// reach the resolver counted by what it logs.
+#[test]
+fn names_are_looked_up_as_on_openjdk() {
+    if on_linux("needs a macOS port: name lookups are refused there") {
+        assert_resolver_parity(
+            "SocketNames",
+            "two.invalid",
+            &[&[], &["ipv6"]],
+            &[("RESOLVER_LOG", "1")],
+        );
+    }
+}
+
+/// A connect to `0.0.0.0` or `::` goes to the address of the machine's name, on machines whose name
+/// resolves as it does here, to another address than loopback's, and not at all.
+#[test]
+fn a_connect_to_the_wildcard_address_goes_where_it_does_on_openjdk() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_fixture_parity_all_modes("SocketWildcard", &[]);
+        assert_resolver_parity("SocketWildcard", "two.invalid", &[&[]], &[]);
+        assert_resolver_parity("SocketWildcard", "nosuch.invalid", &[&[]], &[]);
+        // The lookup is kept a while, so each of these has a run of its own.
+        assert_resolver_parity(
+            "SocketWildcard",
+            "hold-a.invalid",
+            &[
+                &["wait", "platform"],
+                &["wait", "virtual"],
+                &["timeout", "platform"],
+                &["timeout", "virtual"],
+                &["close", "platform"],
+                &["close", "virtual"],
+                &["interrupt", "platform"],
+                &["interrupt", "virtual"],
+            ],
+            &[],
+        );
+    }
+}
+
+#[test]
+fn a_lookup_holds_only_the_threads_that_want_its_answer_as_on_openjdk() {
+    if on_linux("needs a macOS port: name lookups are refused there") {
+        assert_resolver_parity("SocketLookups", "two.invalid", &[&[]], &[]);
+        assert_resolver_parity(
+            "SocketLookups",
+            "two.invalid",
+            &[&[]],
+            &[("JRT_GC_STRESS", "1")],
+        );
+    }
+}
+
+#[test]
+fn socket_options_read_back_as_on_openjdk() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_fixture_parity_all_modes("SocketOptionValues", &[]);
+    }
+}
+
+#[test]
+fn an_option_the_system_refuses_throws_as_on_openjdk() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_preload_parity(
+            "SocketRefused",
+            include_str!("refused_options.c"),
+            &[&[]],
+            &[("REFUSE_OPTIONS", "1")],
+            |_| {},
+        );
+    }
+}
+
+#[test]
+fn shut_down_streams_and_urgent_data_behave_as_on_openjdk() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_fixture_parity_all_modes("SocketShutdown", &[]);
+        assert_fixture_parity_all_modes("SocketShutdown", &[("JRT_GC_STRESS", "1")]);
+    }
+}
+
+/// A program with no threads makes plain blocking calls.
+#[test]
+fn one_thread_talks_to_itself_over_loopback_as_on_openjdk() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_fixture_parity_all_modes("SocketLoopback", &[]);
+    }
+}
+
+#[test]
+fn socket_calls_that_cannot_be_made_throw_as_on_openjdk() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_fixture_parity_all_modes("SocketErrors", &[]);
+    }
+}
+
+/// Waits for connections, bytes and room, beside a thread that keeps running.
+#[test]
+fn threads_wait_on_sockets_beside_running_threads_as_on_openjdk() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_fixture_parity_all_modes("SocketThreads", &[]);
+    }
+}
+
+#[test]
+fn a_close_an_interrupt_and_a_time_limit_end_socket_calls_as_on_openjdk() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_fixture_parity_all_modes("SocketEnds", &[]);
+    }
+}
+
+/// A collection moves nothing and frees nothing that a waiting call uses.
+#[test]
+fn a_collection_beside_waiting_socket_calls_leaves_their_arrays() {
+    if on_linux("needs a macOS port: sockets are refused there") {
+        assert_fixture_parity_all_modes("SocketCollect", &[]);
+        assert_fixture_parity_all_modes("SocketCollect", &[("JRT_GC_STRESS", "1")]);
+    }
+}
+
+#[test]
+fn line_number_marks_match_openjdk() {
+    assert_fixture_parity_all_modes("LineNumberMarks", &[]);
 }

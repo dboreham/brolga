@@ -1588,12 +1588,8 @@ pub(crate) enum Compiled<'a> {
     Jit,
 }
 
-/// Compiles a fixture with brolgac alone and runs it, for output the JVM does not share.
-pub(crate) fn run_fixture_natively(
-    class_name: &str,
-    env: &[(&str, &str)],
-    unset: &[&str],
-) -> String {
+/// Builds `class_name` with the optimizer on, and returns the folder that holds the program.
+pub(crate) fn build_fixture_natively(class_name: &str) -> (TempDir, PathBuf) {
     let workdir = TempDir::new().expect("failed to create temp dir");
     compile_java_stages(
         &[vec![fixtures_dir().join(format!("{class_name}.java"))]],
@@ -1614,6 +1610,16 @@ pub(crate) fn run_fixture_natively(
         OptConfig::all_enabled(),
     )
     .unwrap_or_else(|e| panic!("{class_name} compilation failed: {e}"));
+    (workdir, exe_path)
+}
+
+/// Compiles a fixture with brolgac alone and runs it, for output the JVM does not share.
+pub(crate) fn run_fixture_natively(
+    class_name: &str,
+    env: &[(&str, &str)],
+    unset: &[&str],
+) -> String {
+    let (_workdir, exe_path) = build_fixture_natively(class_name);
     let mut command = Command::new(&exe_path);
     command.envs(env.iter().copied());
     for name in unset {

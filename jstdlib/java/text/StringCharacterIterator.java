@@ -18,13 +18,14 @@ public final class StringCharacterIterator implements CharacterIterator {
     }
 
     public StringCharacterIterator(String string, int start, int stop, int cursor) {
-        this.string = Objects.requireNonNull(string);
+        Objects.requireNonNull(string, "text must not be null");
         if (start < 0 || start > stop || stop > string.length()) {
             throw new IllegalArgumentException("Invalid substring range");
         }
         if (cursor < start || cursor > stop) {
             throw new IllegalArgumentException("Invalid position");
         }
+        this.string = string;
         this.start = start;
         this.stop = stop;
         this.cursor = cursor;
@@ -65,21 +66,19 @@ public final class StringCharacterIterator implements CharacterIterator {
 
     @Override
     public char next() {
-        if (cursor < stop - 1) {
-            cursor++;
-            return string.charAt(cursor);
-        }
-        cursor = stop;
-        return DONE;
+        // One up, but not past the end, where current() answers DONE.
+        cursor = Math.min(cursor + 1, stop);
+        return current();
     }
 
     @Override
     public char previous() {
-        if (cursor > start) {
-            cursor--;
-            return string.charAt(cursor);
+        // At the first index the step is refused and the index stays.
+        if (cursor == start) {
+            return DONE;
         }
-        return DONE;
+        cursor--;
+        return current();
     }
 
     @Override

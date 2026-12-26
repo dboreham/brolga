@@ -48,6 +48,7 @@ import zipfile
 from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "guards"))
 import corpus_lib  # noqa: E402
 import demand_history  # noqa: E402
 import tz_tables  # noqa: E402
@@ -1270,8 +1271,9 @@ def battery_html(battery):
     exact = battery["compared"] - allowed
     return (f"<p>{battery['compared']:,} cases of {battery['battery_cases']:,} compared line by line with "
             f"OpenJDK: {exact:,} identical, {allowed:,} differ only where the library reports an unsupported "
-            "construct. No other difference is allowed, and the count per kind is pinned.</p>"
-            "<table><thead><tr><th>Unsupported construct</th><th>Cases</th></tr></thead>"
+            "construct, or in the index of a syntax error in a pattern with a quotation. No other "
+            "difference is allowed, and the count per kind is pinned.</p>"
+            "<table><thead><tr><th>Cause</th><th>Cases</th></tr></thead>"
             f"<tbody>{rows}</tbody></table><details><summary>Per kind of difference</summary>"
             f"<table><tbody>{kinds}</tbody></table></details>")
 
@@ -1676,7 +1678,7 @@ def selftest():
     assert replacement_example_problems(replacement_rows, page_text, fixture) == []
     for name, old, new in [
         ("ForkJoin", "pool.invokeAll", "pool.madeUp"),
-        ("SecureRandom", "in.readNBytes(16)", "in.nonexistent().readNBytes(16)"),
+        ("SecureRandom", "random.nextBytes(key)", "random.nonexistent().nextBytes(key)"),
     ]:
         changed = {**page_text, name: page_text[name].replace(old, new)}
         found = replacement_example_problems(replacement_rows, changed, fixture)
@@ -1720,10 +1722,12 @@ def main():
         problems = demand_history.check()
         doc_path = demand_history.DIFFERENCES.relative_to(REPO).as_posix()
         doc = demand_history.DIFFERENCES.read_text()
-        if left_out_block(features) not in doc:
+        # A full run rewrites these tables at its end, so they may be old when it starts.
+        rewrites = not (args.check_evidence or args.no_differences)
+        if not rewrites and left_out_block(features) not in doc:
             problems.append(f"{doc_path}'s tables of library areas left out do not match features.toml; "
                             "run `just status`, or `status.py --left-out` for the block")
-        if differences_block(differences) not in doc:
+        if not rewrites and differences_block(differences) not in doc:
             problems.append(f"{doc_path}'s table of differences from OpenJDK does not match features.toml; "
                             "run `just status`")
         if problems:

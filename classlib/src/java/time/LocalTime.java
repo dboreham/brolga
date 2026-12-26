@@ -338,11 +338,7 @@ public final class LocalTime
      * @return the local time, not null
      */
     public static LocalTime ofInstant(Instant instant, ZoneId zone) {
-        Objects.requireNonNull(instant, "instant");
-        Objects.requireNonNull(zone, "zone");
-        ZoneOffset offset = zone.getRules().getOffset(instant);
-        long localSecond = instant.getEpochSecond() + offset.getTotalSeconds();
-        return ofNanoOfDay(Math.floorMod(localSecond, SECONDS_PER_DAY) * NANOS_PER_SECOND + instant.getNano());
+        return OffsetTime.ofInstant(instant, zone).toLocalTime();
     }
 
     /**

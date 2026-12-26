@@ -24,6 +24,8 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
     private final TextEncoder text;
     private boolean failed;
     private boolean inClose;
+    /** Whether {@link #close} has ended the encoder and has not yet reached the stream below. */
+    private boolean encoderEnded;
 
     public PrintStream(OutputStream out) {
         this(out, false);
@@ -35,7 +37,8 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
 
     public PrintStream(OutputStream out, boolean autoFlush, String encoding)
             throws UnsupportedEncodingException {
-        this(out, autoFlush, charsetFor(encoding));
+        // The stream is checked before the name is looked up (FlaggedFacts "null out, unknown").
+        this(Objects.requireNonNull(out, "Null output stream"), autoFlush, charsetFor(encoding));
     }
 
     public PrintStream(OutputStream out, boolean autoFlush, Charset charset) {
@@ -86,24 +89,33 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
         }
     }
 
-    private void ensureOpen() throws IOException {
+    /** Whether there is still a stream to use. Asking when there is none is an error of this stream. */
+    private boolean writable() {
         if (out == null) {
-            throw new IOException("Stream closed");
+            failed = true;
+            return false;
         }
+        return true;
     }
 
     @Override
     public void flush() {
         synchronized (this) {
-            try {
-                ensureOpen();
-                out.flush();
-            } catch (IOException e) {
-                failed = true;
+            if (writable()) {
+                try {
+                    out.flush();
+                } catch (IOException e) {
+                    failed = true;
+                }
             }
         }
     }
 
+    /**
+     * Writes what the encoder still holds, calls {@link #flush} and closes the stream below. A
+     * call during this one, or after one that threw, does nothing. As on the JVM, printing any
+     * text before the stream below is asked to close throws {@code IllegalStateException}.
+     */
     @Override
     public void close() {
         synchronized (this) {
@@ -111,11 +123,20 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
                 return;
             }
             inClose = true;
+            encoderEnded = true;
             try {
-                text.finish(this);
+                try {
+                    text.finish(this);
+                } catch (IOException e) {
+                    failed = true;
+                }
                 flush();
-                // Subclasses see a nested close() call here, as on the JVM.
+                // As on the JVM, an override of close is called again before the target closes.
                 close();
+            } finally {
+                encoderEnded = false;
+            }
+            try {
                 out.close();
             } catch (IOException e) {
                 failed = true;
@@ -142,8 +163,10 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
     @Override
     public void write(int b) {
         synchronized (this) {
+            if (!writable()) {
+                return;
+            }
             try {
-                ensureOpen();
                 out.write(b);
                 if (b == '\n' && autoFlush) {
                     out.flush();
@@ -157,8 +180,10 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
     @Override
     public void write(byte[] buf, int off, int len) {
         synchronized (this) {
+            if (!writable()) {
+                return;
+            }
             try {
-                ensureOpen();
                 out.write(buf, off, len);
                 if (autoFlush) {
                     out.flush();
@@ -180,8 +205,16 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
 
     private void writeText(CharBuffer chars, boolean endLine) {
         synchronized (this) {
+            // Once close has begun the encoder takes no more text, even if close threw.
+            if (inClose) {
+                if (!encoderEnded) {
+                    failed = true;
+                } else if (endLine || chars.hasRemaining()) {
+                    throw new IllegalStateException("Current state = FLUSHED, new state = CODING");
+                }
+                return;
+            }
             try {
-                ensureOpen();
                 boolean flush = autoFlush && (endLine || indexOfNewLine(chars));
                 text.encode(chars, this);
                 if (endLine) {
@@ -392,9 +425,16 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
         return format(Locale.getDefault(Locale.Category.FORMAT), format, args);
     }
 
-    /** Formats into this stream through a Formatter that appends here. */
+    /**
+     * Formats into this stream through a Formatter that appends here. A closed stream only notes the
+     * error: by probe it asks no argument for its text and reads no format (fixture IoText).
+     */
     public PrintStream format(Locale l, String format, Object... args) {
         synchronized (this) {
+            if (out == null) {
+                failed = true;
+                return this;
+            }
             new Formatter((Appendable) this, l).format(l, format, args);
             return this;
         }

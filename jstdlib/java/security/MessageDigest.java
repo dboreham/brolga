@@ -1,6 +1,7 @@
 package java.security;
 
 import java.nio.ByteBuffer;
+import java.util.Objects;
 import brolga.internal.MessageDigests;
 
 /**
@@ -32,18 +33,18 @@ public abstract class MessageDigest extends MessageDigestSpi {
 
     public static MessageDigest getInstance(String algorithm, String provider)
             throws NoSuchAlgorithmException, NoSuchProviderException {
-        if (algorithm == null) {
-            throw new NullPointerException("null algorithm name");
-        }
+        Objects.requireNonNull(algorithm, "null algorithm name");
         if (provider == null || provider.isEmpty()) {
             throw new IllegalArgumentException("missing provider");
         }
-        if (!"SUN".equals(provider)) {
+        // The built-in digests are the JVM's "SUN" ones, and there is no other provider.
+        if (!provider.equals("SUN")) {
             throw new NoSuchProviderException("no such provider: " + provider);
         }
         MessageDigest md = MessageDigests.create(algorithm);
         if (md == null) {
-            throw new NoSuchAlgorithmException("no such algorithm: " + algorithm + " for provider SUN");
+            throw new NoSuchAlgorithmException(
+                    "no such algorithm: " + algorithm + " for provider SUN");
         }
         md.builtIn = true;
         return md;
@@ -104,22 +105,28 @@ public abstract class MessageDigest extends MessageDigestSpi {
                 + (updated ? ", <in progress>\n" : ", <initialized>\n");
     }
 
+    /**
+     * Whether both hold the same bytes, or both are null. The time depends on the length of
+     * {@code digesta} alone: each of its bytes is read once, against some byte of
+     * {@code digestb}, and a difference only sets bits that are looked at after the last one.
+     */
     public static boolean isEqual(byte[] digesta, byte[] digestb) {
-        if (digesta == digestb) {
-            return true;
-        }
         if (digesta == null || digestb == null) {
-            return false;
+            return digesta == digestb;
         }
-        boolean sameLength = digesta.length == digestb.length;
-        // The time may depend only on digesta's length, so a digest of another length costs a full
-        // pass too: digesta is then compared with itself.
-        byte[] other = sameLength ? digestb : digesta;
-        int differing = 0;
-        for (int i = 0; i < digesta.length; i++) {
-            differing |= digesta[i] ^ other[i];
+        // An array of no bytes has nothing to read, so one zero stands in for it. It is made for
+        // every call, so that an empty array costs no allocation that another does not.
+        byte[] standIn = new byte[1];
+        byte[] other = digestb.length == 0 ? standIn : digestb;
+        int differences = digesta.length ^ digestb.length;
+        int at = 0;
+        for (byte one : digesta) {
+            differences |= one ^ other[at];
+            // Around {@code other} without a branch: the subtraction is negative while the next
+            // index is inside, and its sign keeps the index; past the end the mask is 0.
+            at = (at + 1) & ((at + 1 - other.length) >> 31);
         }
-        return sameLength && differing == 0;
+        return differences == 0;
     }
 
     public void reset() {

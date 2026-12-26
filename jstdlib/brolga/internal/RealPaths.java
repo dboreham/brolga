@@ -74,11 +74,15 @@ public final class RealPaths {
      * the name before it, unless that name is a link or another {@code ..}, because removing it
      * could change the file named. A name is looked up only where that decides what to do with a
      * {@code ..}, and the result once, so an exception names the path being looked up.
+     *
+     * <p>Where a file is found under another case or Unicode form of its name, the result has the
+     * name its folder stores, as {@code Path.toRealPath} asks. A folder on the way that cannot be
+     * listed is then an exception, as on the JVM.
      */
     public static String unresolved(String absolute) throws IOException {
         List<String> names = new ArrayList<>();
         long[] attributes = new long[NativeFiles.ATTR_SLOTS];
-        for (String name : absolute.split("/")) {
+        for (String name : Pieces.of(absolute, '/')) {
             if (name.isEmpty() || name.equals(".")) {
                 continue;
             }
@@ -102,7 +106,28 @@ public final class RealPaths {
         if (!names.isEmpty()) {
             look(names, attributes);
         }
-        return "/" + String.join("/", names);
+        return stored("/" + String.join("/", names));
+    }
+
+    private static String stored(String absolute) throws IOException {
+        byte[] path = NativeFiles.path(absolute);
+        byte[] out = new byte[1024];
+        int length = NativeFiles.storedNames(path, out);
+        if (length > out.length) {
+            out = new byte[length];
+            length = NativeFiles.storedNames(path, out);
+        }
+        if (length == 0) {
+            return absolute;
+        }
+        if (length > 0) {
+            return new String(out, 0, length, NativeFiles.pathCharset());
+        }
+        int end = 0;
+        while (end < out.length && out[end] != 0) {
+            end++;
+        }
+        throw NativeFiles.nioException(-length, new String(out, 0, end, NativeFiles.pathCharset()), null);
     }
 
     /** The kind of what {@code names} spell, without following a last link. */

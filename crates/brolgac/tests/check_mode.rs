@@ -2,6 +2,7 @@ use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     os::unix::fs::PermissionsExt,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -30,6 +31,8 @@ mod javac_cache;
 mod oracle;
 mod platform;
 mod test_stdlib;
+
+use platform::on_linux;
 
 use gated::{
     check_program_bytes_with_stdlib, check_reachable_program_bytes_with_stdlib,
@@ -406,6 +409,180 @@ fn all_program_findings(report: &CheckReport) -> Vec<&Finding> {
         .collect()
 }
 
+/// A lookup whose class the program does not name is a finding, as is a method reference to a
+/// lookup.
+#[test]
+fn a_lookup_of_an_unnamed_class_is_a_finding() {
+    // Explanation example: a lookup on `target.getClass()` reports this finding.
+    // Explanation example: `Finder find = lookup::findStatic;` reports this finding.
+    let source = workspace_root().join("tests/fixtures/findings/DynamicMethodLookup.java");
+    let (_dir, paths) = compile_java_sources(&[source], &[]);
+    let report = check_program_bytes_with_stdlib(&read_classes(&paths), stdlib_classes())
+        .expect("the check runs");
+    let mut found: Vec<String> = all_program_findings(&report)
+        .iter()
+        .map(|finding| format!("{:?}", finding.kind))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            r#"DynamicMethodLookup { method: "findStatic" }"#,
+            r#"DynamicMethodLookup { method: "findVirtual" }"#,
+            r#"MethodLookupReference { method: "Lookup.findStatic" }"#,
+        ]
+    );
+}
+
+/// A helper that a handle, a method reference or a lambda can also call has callers that name
+/// any class, so its lookup names none.
+#[test]
+fn a_lookup_in_a_helper_with_other_callers_is_a_finding() {
+    let source = workspace_root().join("tests/fixtures/findings/HelperThroughHandle.java");
+    let (_dir, paths) = compile_java_sources(&[source], &[]);
+    let report = check_program_bytes_with_stdlib(&read_classes(&paths), stdlib_classes())
+        .expect("the check runs");
+    let mut found: Vec<(String, String)> = all_program_findings(&report)
+        .iter()
+        .map(|finding| {
+            assert!(
+                matches!(finding.kind, FindingKind::DynamicMethodLookup { .. }),
+                "{:?}",
+                finding.kind
+            );
+            (
+                finding.location.class.clone(),
+                finding.location.method_name.clone(),
+            )
+        })
+        .collect();
+    found.sort();
+    let at = |class: &str, method: &str| (class.to_owned(), method.to_owned());
+    assert_eq!(
+        found,
+        [
+            at("HelperThroughHandle", "captured"),
+            at("HelperThroughHandle", "handled"),
+            at("HelperThroughHandle$Base", "referred"),
+        ]
+    );
+}
+
+/// A helper whose handle a lookup itself can give has a caller that names any class, so its
+/// lookup names none.
+#[test]
+fn a_lookup_in_a_helper_that_a_lookup_can_give_is_a_finding() {
+    let source = workspace_root().join("tests/fixtures/findings/HelperThroughLookup.java");
+    let (_dir, paths) = compile_java_sources(&[source], &[]);
+    let report = check_program_bytes_with_stdlib(&read_classes(&paths), stdlib_classes())
+        .expect("the check runs");
+    let found = all_program_findings(&report);
+    assert!(
+        found.iter().any(|finding| {
+            matches!(finding.kind, FindingKind::DynamicMethodLookup { .. })
+                && finding.location.method_name == "call"
+        }),
+        "{:?}",
+        found.iter().map(|f| &f.kind).collect::<Vec<_>>()
+    );
+}
+
+/// A lookup by a computed name is a performance finding, and one by a constant name is not.
+/// `MethodHandleNames` has a method for each way a name is or is not a constant.
+#[test]
+fn a_computed_lookup_is_a_performance_finding() {
+    let computed = |fixture: &str| {
+        let source = workspace_root().join(format!("tests/fixtures/{fixture}.java"));
+        let (_dir, paths) = compile_java_sources(&[source], &[]);
+        let report = check_reachable_program_performance_with_stdlib(
+            &read_classes(&paths),
+            stdlib_classes(),
+            fixture,
+        )
+        .expect("the check runs");
+        let Some(PerformanceSection::Analyzed(performance)) = &report.performance else {
+            panic!("{fixture}: the program is analyzed");
+        };
+        performance
+            .program_findings
+            .iter()
+            .filter(|finding| finding.kind == PerfKind::ComputedLookup)
+            .map(|finding| finding.location.method_name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(computed("MethodHandleAnalyses"), ["through"]);
+    // The lambda that passes a null name, which narrows nothing.
+    let null_name = computed("MethodHandleLookups");
+    assert!(
+        matches!(&null_name[..], [lambda] if lambda.starts_with("lambda$main$")),
+        "{null_name:?}"
+    );
+    let mut names = computed("MethodHandleNames");
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "computedHelper",
+            "constantType",
+            // The lambdas that pass a null name and a lone surrogate.
+            "lambda$refusals$10",
+            "lambda$refusals$7",
+            "notInlined",
+            "oneBranch",
+            "sideBySide",
+            "twoBranches",
+        ]
+    );
+}
+
+/// A field lookup with a computed argument is a performance finding, and one with constant
+/// arguments is not.
+#[test]
+fn a_computed_field_lookup_is_a_performance_finding() {
+    let computed = |fixture: &str| {
+        let source = workspace_root().join(format!("tests/fixtures/{fixture}.java"));
+        let (_dir, paths) = compile_java_sources(&[source], &[]);
+        let report = check_reachable_program_performance_with_stdlib(
+            &read_classes(&paths),
+            stdlib_classes(),
+            fixture,
+        )
+        .expect("the check runs");
+        let Some(PerformanceSection::Analyzed(performance)) = &report.performance else {
+            panic!("{fixture}: the program is analyzed");
+        };
+        performance
+            .program_findings
+            .iter()
+            .filter(|finding| finding.kind == PerfKind::ComputedFieldLookup)
+            .count()
+    };
+    assert_ne!(computed("VarHandleSearch"), 0);
+    assert_eq!(computed("VarHandleModes"), 0);
+}
+
+/// With constant arguments, a lookup of a JDK field the library lacks is a finding at build time.
+#[test]
+fn a_constant_lookup_of_a_field_the_library_lacks_is_a_finding() {
+    let source = workspace_root().join("tests/fixtures/findings/LacksFieldLookup.java");
+    let (_dir, paths) = compile_java_sources(&[source], &[]);
+    let report = check_reachable_program_bytes_with_stdlib(
+        &read_classes(&paths),
+        stdlib_classes(),
+        "LacksFieldLookup",
+    )
+    .expect("the check runs");
+    let findings: Vec<String> = all_program_findings(&report)
+        .iter()
+        .map(|finding| format!("{:?}", finding.kind))
+        .collect();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0].starts_with("UnresolvedField") && findings[0].contains("global"),
+        "{findings:?}"
+    );
+}
+
 /// A library addition must retire its release refusal probe in the same change.
 #[test]
 fn release_refusals_still_name_missing_apis() {
@@ -544,6 +721,32 @@ fn assert_classes_check_clean(class_paths: &[PathBuf], what: &str) {
     assert_report_clean(&report, what);
 }
 
+/// Checks that `report` holds findings, all of a kind that `expected` accepts.
+fn assert_only_refused(report: &CheckReport, what: &str, expected: impl Fn(&FindingKind) -> bool) {
+    let findings: Vec<&Finding> = report
+        .program_classes
+        .iter()
+        .chain(&report.stdlib_issues)
+        .flat_map(|class| &class.methods)
+        .flat_map(|method| &method.findings)
+        .collect();
+    assert!(
+        !findings.is_empty() && findings.iter().all(|finding| expected(&finding.kind)),
+        "expected {what} to be refused for this system alone, got:\n{}",
+        report.format_text()
+    );
+}
+
+fn is_socket_refusal(kind: &FindingKind) -> bool {
+    matches!(kind, FindingKind::SocketsUnsupported { .. })
+}
+
+/// C calls back into Java on x86-64 only.
+fn is_callback_refusal(kind: &FindingKind) -> bool {
+    matches!(kind, FindingKind::MissingImplementation { owner, name, .. }
+        if owner == "java/lang/foreign/Linker" && name == "upcallStub")
+}
+
 fn assert_report_clean(report: &CheckReport, what: &str) {
     assert_eq!(
         report.summary.program_findings,
@@ -625,9 +828,9 @@ fn check_mode_reports_all_gaps_across_methods_and_classes() {
             line: Some(12),
             kind: FindingKind::UnresolvedMethod {
                 call_kind: CallKind::Static,
-                owner: "java/lang/System".to_owned(),
-                name: "mapLibraryName".to_owned(),
-                descriptor: "(Ljava/lang/String;)Ljava/lang/String;".to_owned(),
+                owner: "java/lang/Character".to_owned(),
+                name: "getName".to_owned(),
+                descriptor: "(I)Ljava/lang/String;".to_owned(),
                 missing_class: None,
             },
         },
@@ -860,7 +1063,7 @@ fn check_mode_attributes_missing_dependency_and_separates_stdlib_bugs() {
     let bad_stdlib_src = tmp.path().join("FakeStdlibBug.java");
     fs::write(
         &bad_stdlib_src,
-        "public class FakeStdlibBug { public static long bad() { return System.mapLibraryName(\"HOME\").length(); } }\n",
+        "public class FakeStdlibBug { public static long bad() { return Character.getName(65).length(); } }\n",
     )
     .expect("write FakeStdlibBug.java");
     let (_std_dir, std_paths) = compile_java_sources(&[bad_stdlib_src], &[]);
@@ -890,9 +1093,9 @@ fn check_mode_attributes_missing_dependency_and_separates_stdlib_bugs() {
             .kind,
         FindingKind::UnresolvedMethod {
             call_kind: CallKind::Static,
-            owner: "java/lang/System".to_owned(),
-            name: "mapLibraryName".to_owned(),
-            descriptor: "(Ljava/lang/String;)Ljava/lang/String;".to_owned(),
+            owner: "java/lang/Character".to_owned(),
+            name: "getName".to_owned(),
+            descriptor: "(I)Ljava/lang/String;".to_owned(),
             missing_class: None,
         }
     );
@@ -964,7 +1167,7 @@ fn check_mode_matches_normal_compile_rejection_findings() {
     let lowering_src = tmp.path().join("LoweringReject.java");
     fs::write(
         &lowering_src,
-        "public class LoweringReject {\n    public static void main(String[] args) {\n        long t = System.mapLibraryName(\"HOME\").length();\n        System.out.println(t);\n    }\n}\n",
+        "public class LoweringReject {\n    public static void main(String[] args) {\n        long t = Character.getName(65).length();\n        System.out.println(t);\n    }\n}\n",
     )
     .unwrap();
     let (_dir2, paths2) = compile_java_sources(&[lowering_src], &[]);
@@ -1252,6 +1455,9 @@ fn check_mode_clean_on_all_differential_fixtures() {
     // `resource_bundles_match_java_cp` checks it.
     let bundles_dir = fixtures_dir.join("resourcebundle");
     let gaps_dir = fixtures_dir.join("gaps");
+    // Fixtures under `library/` are classes of the library's packages, which their own tests
+    // compile into java.base.
+    let library_dir = fixtures_dir.join("library");
     // Fixtures under `findings/` stop at a finding on purpose; their own tests assert it.
     let findings_dir = fixtures_dir.join("findings");
     // Task fixtures compile with `lib/Tasks` and against the JVM's `TestHooks`, whose class the
@@ -1261,6 +1467,7 @@ fn check_mode_clean_on_all_differential_fixtures() {
         tasks_dir.join("lib/Tasks.java"),
         tasks_dir.join("jvm/brolga/internal/TestHooks.java"),
     ];
+    let sockets = on_linux("needs a macOS port: sockets are refused there");
     let check_fixture = |fixture: &Path| {
         let task = fixture.starts_with(&tasks_dir);
         let mut sources = vec![fixture.to_path_buf()];
@@ -1276,19 +1483,36 @@ fn check_mode_clean_on_all_differential_fixtures() {
             .map(|p| fs::read(p).expect("failed to read .class"))
             .collect();
         let what = fixture.display().to_string();
+        let entry = fixture.file_stem().and_then(|s| s.to_str()).expect("stem");
+        let calls_back = !cfg!(target_arch = "x86_64")
+            && fs::read_to_string(fixture)
+                .expect("a fixture's source")
+                .contains("upcallStub");
+        let opens_sockets =
+            !sockets && (entry.starts_with("Socket") || entry == "ForeignUpcallSockets");
         // Fixtures under `gaps/` have gaps only in code that cannot execute.
         if !fixture.starts_with(&gaps_dir) {
             let whole = check_program_bytes_with_stdlib(&binaries, stdlib_classes())
                 .expect("check mode must not fail with hard error");
-            assert_report_clean(&whole, &what);
+            if calls_back {
+                assert_only_refused(&whole, &what, is_callback_refusal);
+            } else {
+                assert_report_clean(&whole, &what);
+            }
         }
-        let entry = fixture.file_stem().and_then(|s| s.to_str()).expect("stem");
         // With `--why`, reachability records its edges and asserts that every item it reached
         // has a recorded path from the root, so an edge added without recording fails here.
         let reachable =
             check_reachable_program_why_with_stdlib(&binaries, stdlib_classes(), entry, entry)
                 .expect("reachable check must not fail with hard error");
-        assert_report_clean(&reachable, &format!("{what} (reachable)"));
+        let what_reached = format!("{what} (reachable)");
+        if calls_back || opens_sockets {
+            assert_only_refused(&reachable, &what_reached, |kind| {
+                calls_back && is_callback_refusal(kind) || opens_sockets && is_socket_refusal(kind)
+            });
+        } else {
+            assert_report_clean(&reachable, &what_reached);
+        }
         assert!(
             matches!(reachable.why, Some(brolgac::why::WhyAnswer::Reached { .. })),
             "{what}: the entry class is reached: {:?}",
@@ -1307,6 +1531,7 @@ fn check_mode_clean_on_all_differential_fixtures() {
                 && !f.starts_with(&file_type_detectors_dir)
                 && !f.starts_with(&bundles_dir)
                 && !f.starts_with(&findings_dir)
+                && !f.starts_with(&library_dir)
                 && (!f.starts_with(&tasks_dir) || f.parent() == Some(tasks_dir.as_path()))
         })
         .map(|f| Box::new(move || check_fixture(f)) as Box<dyn Fn() + Sync>)
@@ -1333,15 +1558,22 @@ fn check_mode_clean_on_all_differential_fixtures() {
 fn run_in_parallel(jobs: &[Box<dyn Fn() + Sync + '_>]) {
     const WORKERS: usize = 8;
     let next = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..WORKERS.min(jobs.len()) {
             scope.spawn(|| {
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    job();
+                    // A job's panic has printed its message. The worker goes on, so that one run
+                    // shows every failure.
+                    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                        failed.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             });
         }
     });
+    let failed = failed.into_inner();
+    assert_eq!(failed, 0, "{failed} of {} jobs failed", jobs.len());
 }
 
 /// Compiles the `java.base` sources under `root`, which change classes of the JDK. Returns the
@@ -1978,7 +2210,7 @@ fn first_mistakes_say_what_to_do() {
         (
             "Connects",
             "public class Connects { public static void main(String[] args) throws Exception { \
-             new java.net.Socket().close(); } }",
+             new java.net.DatagramSocket().close(); } }",
         ),
     ]
     .map(|(name, text)| {
@@ -3626,6 +3858,132 @@ public class StrandEdge {{
 /// but the call it holds does not.
 const STRAND_EDGE_PADDING: usize = 43;
 
+/// A call in a loop names the limit that refused it: the larger one for a callee that calls
+/// nothing, and the usual one for a callee with a call.
+#[test]
+fn an_uninlined_call_in_a_loop_names_the_limit_of_its_callee() {
+    // One block a case, and few operations.
+    let cases = |count: usize| {
+        let arms: String = (0..count)
+            .map(|i| format!("            case {i} -> {};\n", i * 7 + 1))
+            .collect();
+        format!("        x = switch (x) {{\n{arms}            default -> 0;\n        }};\n")
+    };
+    let source = format!(
+        "public class OftenLimits {{
+    static int leaf(int x) {{
+{wide}        return x;
+    }}
+    static int inRange(int x) {{
+{middle}        return x;
+    }}
+    static int caller(int x) {{
+{middle}        return down(x);
+    }}
+    static int down(int x) {{
+        return x <= 0 ? 0 : down(x - 1) + 1;
+    }}
+    public static void main(String[] args) {{
+        int s = 0;
+        for (int i = 0; i < 100; i++) {{
+            s += leaf(i);
+            s += inRange(i);
+            s += caller(i);
+        }}
+        System.out.println(s);
+    }}
+}}
+",
+        wide = cases(21),
+        middle = cases(10),
+    );
+    let dir = TempDir::new().expect("failed to create temp dir");
+    let path = dir.path().join("OftenLimits.java");
+    fs::write(&path, &source).expect("write generated source");
+    let (_out, class_paths) = compile_java_sources(&[path], &[]);
+    let binaries: Vec<Vec<u8>> = class_paths.iter().map(|p| fs::read(p).unwrap()).collect();
+    let report =
+        check_reachable_program_performance_with_stdlib(&binaries, stdlib_classes(), "OftenLimits")
+            .expect("performance check succeeds");
+    let lines: Vec<String> = source.lines().map(str::to_owned).collect();
+    let at = |text: &str| {
+        let line = line_of(&lines, text);
+        analyzed(&report)
+            .program_findings
+            .iter()
+            .filter(|f| f.kind == PerfKind::CallNotInlined && f.location.line == Some(line))
+            .map(|f| f.blocker.clone())
+            .collect::<Vec<_>>()
+    };
+    let too_many_blocks = |limit: usize, found: Vec<Option<Blocker>>| {
+        assert!(
+            matches!(
+                found.as_slice(),
+                [Some(Blocker::Inline(InlineBlocker::CalleeTooManyBlocks {
+                    limit: named,
+                    ..
+                }))] if *named == limit
+            ),
+            "limit {limit}: {found:?}"
+        );
+    };
+    too_many_blocks(20, at("s += leaf(i);"));
+    assert_eq!(at("s += inRange(i);"), Vec::new());
+    too_many_blocks(8, at("s += caller(i);"));
+}
+
+/// What a callee would inline compiled alone includes a larger callee in its own loop, so a
+/// caller without room for both leaves the callee a call. `run` comes first, so it is inlined
+/// into before `inner` is.
+#[test]
+fn inlining_reserves_room_for_a_larger_callee_in_a_callees_loop() {
+    let cases: String = (0..10)
+        .map(|i| format!("            case {i} -> {};\n", i * 7 + 1))
+        .collect();
+    // Each statement adds four operations: this many leave room for `inner`, not for `leaf` too.
+    let padding: String = (0..92)
+        .map(|i| format!("        s = s * {} + {i};\n", 2 * i + 3))
+        .collect();
+    let source = format!(
+        "public class StrandLoop {{
+    static int run(int n) {{
+        int s = n;
+{padding}        return s + inner(n);
+    }}
+    static int inner(int n) {{
+        int s = 0;
+        for (int i = 0; i < n; i++) {{
+            s += leaf(i);
+        }}
+        return s;
+    }}
+    static int leaf(int x) {{
+        x = switch (x) {{
+{cases}            default -> 0;
+        }};
+        return x;
+    }}
+    public static void main(String[] args) {{
+        System.out.println(run(41));
+    }}
+}}
+"
+    );
+    let dir = TempDir::new().expect("failed to create temp dir");
+    let path = dir.path().join("StrandLoop.java");
+    fs::write(&path, &source).expect("write generated source");
+    let (_out, class_paths) = compile_java_sources(&[path], &[]);
+    let binaries: Vec<Vec<u8>> = class_paths.iter().map(|p| fs::read(p).unwrap()).collect();
+    let report =
+        check_reachable_program_performance_with_stdlib(&binaries, stdlib_classes(), "StrandLoop")
+            .expect("performance check succeeds");
+    let findings = &analyzed(&report).program_findings;
+    assert!(
+        findings.iter().all(|f| f.kind != PerfKind::CallNotInlined),
+        "{findings:#?}"
+    );
+}
+
 fn analyzed(report: &CheckReport) -> &PerformanceReport {
     match &report.performance {
         Some(PerformanceSection::Analyzed(perf)) => perf,
@@ -3863,7 +4221,7 @@ fn performance_check_does_not_run_on_a_program_that_does_not_compile() {
     let src = tmp.path().join("Rejected.java");
     fs::write(
         &src,
-        "public class Rejected {\n    public static void main(String[] args) {\n        System.out.println(System.mapLibraryName(\"HOME\").length());\n    }\n}\n",
+        "public class Rejected {\n    public static void main(String[] args) {\n        System.out.println(Character.getName(65).length());\n    }\n}\n",
     )
     .unwrap();
     let (_dir, class_paths) = compile_java_sources(&[src], &[]);
@@ -4968,7 +5326,6 @@ fn explanation_selectors_cover_missing_calls_beyond_the_status_probes() {
     for cause in [
         "HijrahCalendar",
         "URIAndURL",
-        "StreamGatherers",
         "ScheduledExecutors",
         "CompletableFuture",
         "ClassLookup",
@@ -8243,7 +8600,7 @@ fn check_and_run_exit_3_exactly_when_the_build_would_be_refused() {
         (
             "Connects",
             "public class Connects { public static void main(String[] args) throws Exception { \
-             new java.net.Socket().close(); } }",
+             new java.net.DatagramSocket().close(); } }",
         ),
         (
             "Clean",
@@ -8336,7 +8693,7 @@ fn check_and_run_exit_3_exactly_when_the_build_would_be_refused() {
         &["--perf"],
         &["--check-exceptions=immediate"],
         &["--check-exceptions=transitive"],
-        &["--why=java.net.Socket"],
+        &["--why=java.net.DatagramSocket"],
         &["--throws-all"],
         &["--throws=Connects.main"],
     ] {

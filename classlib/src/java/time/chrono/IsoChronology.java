@@ -529,7 +529,8 @@ public final class IsoChronology extends AbstractChronology implements Serializa
                                 fieldValues.remove(ALIGNED_DAY_OF_WEEK_IN_MONTH));
                         LocalDate date = LocalDate.of(y, moy, 1).plusDays((aw - 1) * 7 + (ad - 1));
                         if (resolverStyle == ResolverStyle.STRICT && date.get(MONTH_OF_YEAR) != moy) {
-                            throw new DateTimeException("Strict mode rejected date parsed to a different month");
+                            throw new DateTimeException(
+                                    "Strict mode rejected resolved date as it is in a different month");
                         }
                         return date;
                     }
@@ -538,15 +539,17 @@ public final class IsoChronology extends AbstractChronology implements Serializa
                         if (resolverStyle == ResolverStyle.LENIENT) {
                             long months = Math.subtractExact(fieldValues.remove(MONTH_OF_YEAR), 1);
                             long weeks = Math.subtractExact(fieldValues.remove(ALIGNED_WEEK_OF_MONTH), 1);
-                            long days = Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1);
-                            return LocalDate.of(y, 1, 1).plusMonths(months).plusWeeks(weeks).plusDays(days);
+                            LocalDate weekStart = LocalDate.of(y, 1, 1).plusMonths(months).plusWeeks(weeks);
+                            return (LocalDate) onCountedDay(
+                                    weekStart, Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1));
                         }
                         int moy = MONTH_OF_YEAR.checkValidIntValue(fieldValues.remove(MONTH_OF_YEAR));
                         int aw = ALIGNED_WEEK_OF_MONTH.checkValidIntValue(fieldValues.remove(ALIGNED_WEEK_OF_MONTH));
                         int dow = DAY_OF_WEEK.checkValidIntValue(fieldValues.remove(DAY_OF_WEEK));
                         LocalDate date = LocalDate.of(y, moy, 1).plusWeeks(aw - 1).with(nextOrSame(DayOfWeek.of(dow)));
                         if (resolverStyle == ResolverStyle.STRICT && date.get(MONTH_OF_YEAR) != moy) {
-                            throw new DateTimeException("Strict mode rejected date parsed to a different month");
+                            throw new DateTimeException(
+                                    "Strict mode rejected resolved date as it is in a different month");
                         }
                         return date;
                     }
@@ -574,7 +577,8 @@ public final class IsoChronology extends AbstractChronology implements Serializa
                             fieldValues.remove(ALIGNED_DAY_OF_WEEK_IN_YEAR));
                     LocalDate date = LocalDate.of(y, 1, 1).plusDays((aw - 1) * 7 + (ad - 1));
                     if (resolverStyle == ResolverStyle.STRICT && date.get(YEAR) != y) {
-                        throw new DateTimeException("Strict mode rejected date parsed to a different year");
+                        throw new DateTimeException(
+                                "Strict mode rejected resolved date as it is in a different year");
                     }
                     return date;
                 }
@@ -582,14 +586,16 @@ public final class IsoChronology extends AbstractChronology implements Serializa
                     int y = YEAR.checkValidIntValue(fieldValues.remove(YEAR));
                     if (resolverStyle == ResolverStyle.LENIENT) {
                         long weeks = Math.subtractExact(fieldValues.remove(ALIGNED_WEEK_OF_YEAR), 1);
-                        long days = Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1);
-                        return LocalDate.of(y, 1, 1).plusWeeks(weeks).plusDays(days);
+                        LocalDate weekStart = LocalDate.of(y, 1, 1).plusWeeks(weeks);
+                        return (LocalDate) onCountedDay(
+                                weekStart, Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1));
                     }
                     int aw = ALIGNED_WEEK_OF_YEAR.checkValidIntValue(fieldValues.remove(ALIGNED_WEEK_OF_YEAR));
                     int dow = DAY_OF_WEEK.checkValidIntValue(fieldValues.remove(DAY_OF_WEEK));
                     LocalDate date = LocalDate.of(y, 1, 1).plusWeeks(aw - 1).with(nextOrSame(DayOfWeek.of(dow)));
                     if (resolverStyle == ResolverStyle.STRICT && date.get(YEAR) != y) {
-                        throw new DateTimeException("Strict mode rejected date parsed to a different month");
+                        throw new DateTimeException(
+                                "Strict mode rejected resolved date as it is in a different year");
                     }
                     return date;
                 }

@@ -333,6 +333,16 @@ public class BlockingQueueDifferences {
             System.out.println((array ? "array" : "linked") + " iterator made before an add, then remove: " + seen
                     + " " + removed + " " + q);
         }
+        for (boolean array : new boolean[] {true, false}) {
+            BlockingQueue<Integer> q = array ? new ArrayBlockingQueue<>(10) : new LinkedBlockingQueue<>(10);
+            for (int i = 0; i < 10; i++) {
+                q.add(i);
+            }
+            Spliterator<Integer> rest = q.spliterator();
+            Spliterator<Integer> prefix = rest.trySplit();
+            System.out.println((array ? "array" : "linked") + " split of ten: " + prefix.estimateSize() + " and "
+                    + rest.estimateSize());
+        }
     }
 
     static final long TURNS = 200_000_000L;

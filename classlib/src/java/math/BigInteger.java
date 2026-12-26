@@ -151,7 +151,7 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
      * @param bitLength
      *            length of the new {@code BigInteger} in bits.
      * @param certainty
-     *            tolerated primality uncertainty.
+     *            tolerated primality uncertainty. A value above 512 counts as 512.
      * @param rnd
      *            is an optional random generator to be used.
      * @throws ArithmeticException
@@ -1263,7 +1263,8 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
         if (bitLength() < 64) {
             // Estimate using existing sqrt implementation for double
             long val = longValueExact();
-            long candidate = (long) Math.floor(Math.sqrt(val));
+            // brolgac: Newton's steps only come down, so the start is one above the double's root.
+            long candidate = (long) Math.sqrt(val) + 1;
 
             // Improve estimate using Newton's method
             do {
@@ -1290,7 +1291,8 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
         }
 
         double shiftedVal = shiftRight((int) shiftCount).doubleValue();
-        BigInteger candidate = valueOf((long) Math.ceil(Math.sqrt(shiftedVal)));
+        // brolgac: two above, because the shift dropped low bits and the start must not lie below the root.
+        BigInteger candidate = valueOf((long) Math.sqrt(shiftedVal) + 2);
 
         candidate = candidate.shiftLeft((int) shiftCount >> 1);
 
@@ -1569,7 +1571,7 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
      * returns true.
      *
      * @param certainty
-     *            tolerated primality uncertainty.
+     *            tolerated primality uncertainty. A value above 512 counts as 512.
      * @return {@code true}, if {@code this} is probably prime, {@code false}
      *         otherwise.
      */
@@ -1580,7 +1582,7 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     /**
      * Returns the smallest integer {@code x > this} which is probably prime as
      * a {@code BigInteger} instance. The probability that the returned
-     * {@code BigInteger} is prime is beyond (1-1/2^80).
+     * {@code BigInteger} is composite does not exceed 2^-100.
      *
      * @return smallest integer &gt; {@code this} which is robably prime.
      * @throws ArithmeticException
@@ -1596,16 +1598,14 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     /**
      * Returns a random positive {@code BigInteger} instance in the range [0,
      * 2^(bitLength)-1] which is probably prime. The probability that the
-     * returned {@code BigInteger} is prime is beyond (1-1/2^80).
-     * <p>
-     * <b>Implementation Note:</b> Currently {@code rnd} is ignored.
+     * returned {@code BigInteger} is composite does not exceed 2^-100.
      *
      * @param bitLength
      *            length of the new {@code BigInteger} in bits.
      * @param rnd
      *            random generator used to generate the new {@code BigInteger}.
      * @return probably prime random {@code BigInteger} instance.
-     * @throws IllegalArgumentException
+     * @throws ArithmeticException
      *             if {@code bitLength < 2}.
      */
     public static BigInteger probablePrime(int bitLength, Random rnd) {

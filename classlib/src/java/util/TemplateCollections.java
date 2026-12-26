@@ -19,7 +19,6 @@
  */
 package java.util;
 
-import java.util.Arrays;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.RandomAccess;
@@ -36,6 +35,11 @@ public final class TemplateCollections {
 
 
     private TemplateCollections() {
+    }
+
+    /** Where probing for the key starts. One slot needs no hash code, and the JVM asks for none. */
+    private static int home(Object key, int slots) {
+        return slots == 1 ? 0 : Math.floorMod(key.hashCode(), slots);
     }
 
     /**
@@ -113,10 +117,10 @@ public final class TemplateCollections {
 
         @Override
         public T get(int index) {
-            if (index == 0) {
-                return value;
+            if (index != 0) {
+                throw new IndexOutOfBoundsException("Index: " + index + ", Size: 1");
             }
-            throw new IndexOutOfBoundsException("Index: " + index + " Size: " + size());
+            return value;
         }
 
         @Override
@@ -167,7 +171,7 @@ public final class TemplateCollections {
             } else if (index == 1) {
                 return second;
             }
-            throw new IndexOutOfBoundsException("Index: " + index + " Size: " + size());
+            throw new IndexOutOfBoundsException("Index: " + index + " Size: 2");
         }
 
         @Override
@@ -307,48 +311,19 @@ public final class TemplateCollections {
          * Throws an exception on duplicate elements.
          */
         @SafeVarargs
-        @SuppressWarnings("varargs")
+        @SuppressWarnings({"unchecked", "varargs"})
         NElementSet(T... data) {
-            // brolgac: one element needs no table, so it is not hashed.
-            if (data.length == 1) {
-                Objects.requireNonNull(data[0]);
-                this.data = data.clone();
-                return;
-            }
-            T[] table = data.clone();
-            Arrays.fill(table, null);
-
+            T[] table = (T[]) new Object[data.length];
             for (T element : data) {
-                Objects.requireNonNull(element);
-
-                int suggestedIndex = Math.floorMod(element.hashCode(), data.length);
-                int index = suggestedIndex;
-                boolean found = false;
-                while (index < data.length) {
-                    T existingElement = table[index];
-                    if (existingElement == null) {
-                        found = true;
-                        break;
-                    } else if (element.equals(existingElement)) {
+                int index = home(Objects.requireNonNull(element), table.length);
+                while (table[index] != null) {
+                    if (element.equals(table[index])) {
                         throw new IllegalArgumentException("duplicate element: " + element);
                     }
-                    ++index;
-                }
-                if (!found) {
-                    index = 0;
-                    while (index < suggestedIndex) {
-                        T existingElement = table[index];
-                        if (existingElement == null) {
-                            break;
-                        } else if (element.equals(existingElement)) {
-                            throw new IllegalArgumentException("duplicate element: " + element);
-                        }
-                        ++index;
-                    }
+                    index = (index + 1) % table.length;
                 }
                 table[index] = element;
             }
-
             this.data = table;
         }
 
@@ -515,7 +490,7 @@ public final class TemplateCollections {
         TwoEntriesMap(K k1, V v1, K k2, V v2) {
             this.first = new ImmutableEntry<>(Objects.requireNonNull(k1), Objects.requireNonNull(v1));
             this.second = new ImmutableEntry<>(Objects.requireNonNull(k2), Objects.requireNonNull(v2));
-            if (Objects.equals(k2, k1)) {
+            if (k2.equals(k1)) {
                 throw new IllegalArgumentException("duplicate key: " + k2);
             }
         }
@@ -602,40 +577,18 @@ public final class TemplateCollections {
         @SuppressWarnings({"unchecked", "rawtypes"})
         private Entry<K, V>[] toEntryArray(Entry<K, V>[] entries) {
             Entry<K, V>[] table = new Entry[entries.length];
-            Arrays.fill(table, null);
-
             for (Entry<K, V> entry : entries) {
-                Objects.requireNonNull(entry.getKey());
-                Objects.requireNonNull(entry.getValue());
-
-                int suggestedIndex = Math.floorMod(entry.getKey().hashCode(), entries.length);
-                int index = suggestedIndex;
-                boolean found = false;
-                while (index < entries.length) {
-                    Entry<K, V> existingEntry = table[index];
-                    if (existingEntry == null) {
-                        found = true;
-                        break;
-                    } else if (entry.getKey().equals(existingEntry.getKey())) {
-                        throw new IllegalArgumentException("duplicate key: " + entry.getKey());
+                K key = Objects.requireNonNull(entry.getKey());
+                V value = Objects.requireNonNull(entry.getValue());
+                int index = home(key, table.length);
+                while (table[index] != null) {
+                    if (key.equals(table[index].getKey())) {
+                        throw new IllegalArgumentException("duplicate key: " + key);
                     }
-                    ++index;
+                    index = (index + 1) % table.length;
                 }
-                if (!found) {
-                    index = 0;
-                    while (index < suggestedIndex) {
-                        Entry<K, V> existingElement = table[index];
-                        if (existingElement == null) {
-                            break;
-                        } else if (entry.getKey().equals(existingElement.getKey())) {
-                            throw new IllegalArgumentException("duplicate key: " + entry.getKey());
-                        }
-                        ++index;
-                    }
-                }
-                table[index] = new ImmutableEntry<>(entry.getKey(), entry.getValue());
+                table[index] = new ImmutableEntry<>(key, value);
             }
-
             return table;
         }
 
@@ -840,7 +793,7 @@ public final class TemplateCollections {
 
                 @Override
                 public Map.Entry<K, V> next() {
-                    if (index == entries.length) {
+                    if (index >= entries.length) {
                         throw new NoSuchElementException();
                     }
                     return entries[index++];
@@ -866,12 +819,11 @@ public final class TemplateCollections {
     static abstract class AbstractImmutableList<T> extends AbstractList<T> implements RandomAccess {
         @Override
         public Object[] toArray() {
-            int size = size();
-            Object[] result = new Object[size];
-            for (int i = 0; i < size; i++) {
-                result[i] = get(i);
+            Object[] array = new Object[size()];
+            for (int i = 0; i < array.length; i++) {
+                array[i] = get(i);
             }
-            return result;
+            return array;
         }
 
         @Override

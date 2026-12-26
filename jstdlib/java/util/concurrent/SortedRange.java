@@ -304,17 +304,17 @@ final class SortedRange<K, V> extends AbstractMap<K, V> implements ConcurrentNav
         if (!(o instanceof Map<?, ?> other) || other.size() != size()) {
             return false;
         }
+        boolean up = !descending;
         try {
-            for (Node<K, V> node = end(true); node != null; node = step(node, true)) {
-                V mapped = node.value;
-                if (!mapped.equals(other.get(node.key))) {
+            for (Node<K, V> node = end(up); node != null; node = step(node, up)) {
+                if (!node.value.equals(other.get(node.key))) {
                     return false;
                 }
             }
-            return true;
         } catch (ClassCastException | NullPointerException e) {
             return false;
         }
+        return true;
     }
 
     @Override
@@ -414,28 +414,33 @@ final class SortedRange<K, V> extends AbstractMap<K, V> implements ConcurrentNav
      * the lower may not come after the upper.
      */
     private SortedRange<K, V> narrow(K from, boolean fromInclusive, K to, boolean toInclusive) {
-        if (from == null) {
-            from = lo;
-            fromInclusive = loInclusive;
-        } else if (lo != null) {
-            int order = entries.compare(from, lo);
-            if (order < 0 || (order == 0 && !loInclusive && fromInclusive)) {
-                throw new IllegalArgumentException("key out of range");
-            }
+        if (from != null) {
+            refuseOutside(from, fromInclusive, lo, loInclusive, 1);
         }
-        if (to == null) {
-            to = hi;
-            toInclusive = hiInclusive;
-        } else if (hi != null) {
-            int order = entries.compare(to, hi);
-            if (order > 0 || (order == 0 && !hiInclusive && toInclusive)) {
-                throw new IllegalArgumentException("key out of range");
-            }
+        if (to != null) {
+            refuseOutside(to, toInclusive, hi, hiInclusive, -1);
         }
-        if (from != null && to != null && entries.compare(from, to) > 0) {
+        K low = from != null ? from : lo;
+        K high = to != null ? to : hi;
+        if (low != null && high != null && entries.compare(low, high) > 0) {
             throw new IllegalArgumentException("inconsistent range");
         }
-        return new SortedRange<>(entries, from, fromInclusive, to, toInclusive, descending);
+        return new SortedRange<>(entries, low, from != null ? fromInclusive : loInclusive,
+                high, to != null ? toInclusive : hiInclusive, descending);
+    }
+
+    /**
+     * Refuses a new bound outside the one it replaces, if there is one. {@code inward} is the
+     * sign that a key inside the old bound compares to it with.
+     */
+    private void refuseOutside(K bound, boolean inclusive, K old, boolean oldInclusive, int inward) {
+        if (old == null) {
+            return;
+        }
+        int side = Integer.signum(entries.compare(bound, old)) * inward;
+        if (side < 0 || (side == 0 && inclusive && !oldInclusive)) {
+            throw new IllegalArgumentException("key out of range");
+        }
     }
 
     @Override
@@ -545,24 +550,22 @@ final class SortedRange<K, V> extends AbstractMap<K, V> implements ConcurrentNav
     }
 
     /**
-     * Whether the object is a set that this set holds all of and that holds all of this set. An
-     * element that cannot be compared with these is in neither. The other set is given the view
-     * to read, so it calls no override of a subclass of the set.
+     * The equality of this range's key set, its entry set and a set made of it: the object is the
+     * set itself, or a set such that each of the two holds the other. They are asked by
+     * {@code containsAll}, this one first, and no size is read.
      */
-    static boolean sameElements(Set<?> set, Set<?> view, Object o) {
-        if (o == set) {
-            return true;
-        }
-        if (!(o instanceof Set<?> other)) {
-            return false;
-        }
+    static boolean sameElements(Set<?> set, Object o) {
+        return o instanceof Set<?> other && (other == set || covers(set, other) && covers(other, set));
+    }
+
+    /**
+     * What {@code all.containsAll(some)} answers, or false where it throws one of the two
+     * exceptions {@code Collection} allows a search for an unfit element: an element that cannot
+     * be compared, or a null that is not taken, is not held.
+     */
+    private static boolean covers(Set<?> all, Set<?> some) {
         try {
-            for (Object e : other) {
-                if (!view.contains(e)) {
-                    return false;
-                }
-            }
-            return other.containsAll(view);
+            return all.containsAll(some);
         } catch (ClassCastException | NullPointerException e) {
             return false;
         }
@@ -727,7 +730,7 @@ final class SortedRange<K, V> extends AbstractMap<K, V> implements ConcurrentNav
 
         @Override
         public boolean equals(Object o) {
-            return sameElements(this, this, o);
+            return sameElements(this, o);
         }
 
         @Override

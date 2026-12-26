@@ -4,7 +4,7 @@
 # usage: scripts/bench_build.sh <tree> <out-dir> <corpus-cache>
 #   tree          a brolgac source tree
 #   out-dir       receives yaml.bin (snakeyaml-engine's YamlLoop) and abl.bin (BenchAblation)
-#   corpus-cache  the folder scripts/corpus_fetch.py fills, holding snakeyaml-engine
+#   corpus-cache  the folder scripts/guards/corpus_fetch.py fills, holding snakeyaml-engine
 # The YAML program's classes come from this script's own repository, so every tree builds the same
 # program. Prints the md5 of each benchmark's output, so builds can be checked against each other.
 set -euo pipefail

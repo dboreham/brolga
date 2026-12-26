@@ -1,0 +1,491 @@
+11126 hosts: 3176 bracketed, 7950 as written, 0 otherwise
+rule [a colon] wrong for 569 first ":]"
+rule [a colon, no [ first] wrong for 273 first ":]"
+rule [a colon, no ] last] wrong for 274 first "[:"
+rule [a colon, neither [ first nor ] last] wrong for 0 first null
+rule [a colon, no [ or ] anywhere] wrong for 1288 first ":["
+rule [a colon, not both [ first and ] last] wrong for 547 first ":]"
+rule [two colons, neither [ first nor ] last] wrong for 2676 first ":"
+rule [a colon, no [ first; ] anywhere allowed] wrong for 273 first ":]"
+-- hosts, one by one
+"s" null "" -1 null null null -> refused "s://" Expected authority @4
+"s" "u" "" 1 "/p" null null -> refused "s://u@:1/p" Expected hostname @6
+"s" null "h" -1 null null null -> text "s://h" host="h"
+"s" "u" "h" 1 "/p" null null -> text "s://u@h:1/p" host="h"
+"s" null "::1" -1 null null null -> text "s://[::1]" host="[::1]"
+"s" "u" "::1" 1 "/p" null null -> text "s://u@[::1]:1/p" host="[::1]"
+"s" null "[::1]" -1 null null null -> text "s://[::1]" host="[::1]"
+"s" "u" "[::1]" 1 "/p" null null -> text "s://u@[::1]:1/p" host="[::1]"
+"s" null "a:b" -1 null null null -> refused "s://[a:b]" IPv6 address too short @5
+"s" "u" "a:b" 1 "/p" null null -> refused "s://u@[a:b]:1/p" IPv6 address too short @7
+"s" null "h:1" -1 null null null -> refused "s://[h:1]" Malformed IPv6 address @5
+"s" "u" "h:1" 1 "/p" null null -> refused "s://u@[h:1]:1/p" Malformed IPv6 address @7
+"s" null ":" -1 null null null -> refused "s://[:]" Malformed IPv6 address @5
+"s" "u" ":" 1 "/p" null null -> refused "s://u@[:]:1/p" Malformed IPv6 address @7
+"s" null "[a:b" -1 null null null -> refused "s://[a:b" Expected closing bracket for IPv6 address @8
+"s" "u" "[a:b" 1 "/p" null null -> refused "s://u@[a:b:1/p" Expected closing bracket for IPv6 address @12
+"s" null "a:b]" -1 null null null -> refused "s://a:b]" Illegal character in port number @6
+"s" "u" "a:b]" 1 "/p" null null -> refused "s://u@a:b]:1/p" Illegal character in port number @8
+"s" null "[a" -1 null null null -> refused "s://[a" Expected closing bracket for IPv6 address @6
+"s" "u" "[a" 1 "/p" null null -> refused "s://u@[a:1/p" Expected closing bracket for IPv6 address @10
+"s" null "a]" -1 null null null -> refused "s://a]" Illegal character in hostname @5
+"s" "u" "a]" 1 "/p" null null -> refused "s://u@a]:1/p" Illegal character in hostname @7
+"s" null "[" -1 null null null -> refused "s://[" Expected closing bracket for IPv6 address @5
+"s" "u" "[" 1 "/p" null null -> refused "s://u@[:1/p" Expected closing bracket for IPv6 address @9
+"s" null "]" -1 null null null -> refused "s://]" Illegal character in hostname @4
+"s" "u" "]" 1 "/p" null null -> refused "s://u@]:1/p" Illegal character in hostname @6
+"s" null "[]" -1 null null null -> refused "s://[]" Expected closing bracket for IPv6 address @5
+"s" "u" "[]" 1 "/p" null null -> refused "s://u@[]:1/p" Expected closing bracket for IPv6 address @7
+"s" null "a[:]" -1 null null null -> refused "s://a[:]" Illegal character in hostname @5
+"s" "u" "a[:]" 1 "/p" null null -> refused "s://u@a[:]:1/p" Illegal character in hostname @7
+"s" null "[:]a" -1 null null null -> refused "s://[:]a" Malformed IPv6 address @5
+"s" "u" "[:]a" 1 "/p" null null -> refused "s://u@[:]a:1/p" Malformed IPv6 address @7
+"s" null "::1%x y" -1 null null null -> refused "s://[::1%x y]" Illegal character in authority @4
+"s" "u" "::1%x y" 1 "/p" null null -> refused "s://u@[::1%x y]:1/p" Illegal character in authority @6
+"s" null "[h]" -1 null null null -> refused "s://[h]" Malformed IPv6 address @5
+"s" "u" "[h]" 1 "/p" null null -> refused "s://u@[h]:1/p" Malformed IPv6 address @7
+"s" null "a b" -1 null null null -> refused "s://a b" Illegal character in authority @5
+"s" "u" "a b" 1 "/p" null null -> refused "s://u@a b:1/p" Illegal character in authority @7
+"s" null "\u00e9" -1 null null null -> refused "s://\u00e9" Illegal character in hostname @4
+"s" "u" "\u00e9" 1 "/p" null null -> refused "s://u@\u00e9:1/p" Illegal character in hostname @6
+"s" null "a%41" -1 null null null -> refused "s://a%41" Illegal character in hostname @5
+"s" "u" "a%41" 1 "/p" null null -> refused "s://u@a%41:1/p" Illegal character in hostname @7
+"s" null "h/p" -1 null null null -> text "s://h/p" host="h"
+"s" "u" "h/p" 1 "/p" null null -> text "s://u@h/p:1/p" host="h"
+"s" null "h?q" -1 null null null -> text "s://h?q" host="h"
+"s" "u" "h?q" 1 "/p" null null -> text "s://u@h?q:1/p" host="h"
+"s" null "h#f" -1 null null null -> text "s://h#f" host="h"
+"s" "u" "h#f" 1 "/p" null null -> text "s://u@h#f:1/p" host="h"
+"s" null "u@h" -1 null null null -> text "s://u@h" host="h"
+"s" "u" "u@h" 1 "/p" null null -> refused "s://u@u@h:1/p" Illegal character in hostname @7
+-- user information and port, with and without a host
+"s" null null -2147483648 null null null -> refused "s:" Expected scheme-specific part @2
+null null null -2147483648 null null null -> text "" host=null
+"s" null null -2147483648 "" null null -> refused "s:" Expected scheme-specific part @2
+null null null -2147483648 "" null null -> text "" host=null
+"s" null null -2147483648 "/p" null null -> text "s:/p" host=null
+null null null -2147483648 "/p" null null -> text "/p" host=null
+"s" null null -2 null null null -> refused "s:" Expected scheme-specific part @2
+null null null -2 null null null -> text "" host=null
+"s" null null -2 "" null null -> refused "s:" Expected scheme-specific part @2
+null null null -2 "" null null -> text "" host=null
+"s" null null -2 "/p" null null -> text "s:/p" host=null
+null null null -2 "/p" null null -> text "/p" host=null
+"s" null null -1 null null null -> refused "s:" Expected scheme-specific part @2
+null null null -1 null null null -> text "" host=null
+"s" null null -1 "" null null -> refused "s:" Expected scheme-specific part @2
+null null null -1 "" null null -> text "" host=null
+"s" null null -1 "/p" null null -> text "s:/p" host=null
+null null null -1 "/p" null null -> text "/p" host=null
+"s" null null 0 null null null -> refused "s:" Expected scheme-specific part @2
+null null null 0 null null null -> text "" host=null
+"s" null null 0 "" null null -> refused "s:" Expected scheme-specific part @2
+null null null 0 "" null null -> text "" host=null
+"s" null null 0 "/p" null null -> text "s:/p" host=null
+null null null 0 "/p" null null -> text "/p" host=null
+"s" null null 80 null null null -> refused "s:" Expected scheme-specific part @2
+null null null 80 null null null -> text "" host=null
+"s" null null 80 "" null null -> refused "s:" Expected scheme-specific part @2
+null null null 80 "" null null -> text "" host=null
+"s" null null 80 "/p" null null -> text "s:/p" host=null
+null null null 80 "/p" null null -> text "/p" host=null
+"s" null "" -2147483648 null null null -> refused "s://:-2147483648" Expected hostname @4
+null null "" -2147483648 null null null -> refused "//:-2147483648" Expected hostname @2
+"s" null "" -2147483648 "" null null -> refused "s://:-2147483648" Expected hostname @4
+null null "" -2147483648 "" null null -> refused "//:-2147483648" Expected hostname @2
+"s" null "" -2147483648 "/p" null null -> refused "s://:-2147483648/p" Expected hostname @4
+null null "" -2147483648 "/p" null null -> refused "//:-2147483648/p" Expected hostname @2
+"s" null "" -2 null null null -> refused "s://:-2" Expected hostname @4
+null null "" -2 null null null -> refused "//:-2" Expected hostname @2
+"s" null "" -2 "" null null -> refused "s://:-2" Expected hostname @4
+null null "" -2 "" null null -> refused "//:-2" Expected hostname @2
+"s" null "" -2 "/p" null null -> refused "s://:-2/p" Expected hostname @4
+null null "" -2 "/p" null null -> refused "//:-2/p" Expected hostname @2
+"s" null "" -1 null null null -> refused "s://" Expected authority @4
+null null "" -1 null null null -> refused "//" Expected authority @2
+"s" null "" -1 "" null null -> refused "s://" Expected authority @4
+null null "" -1 "" null null -> refused "//" Expected authority @2
+"s" null "" -1 "/p" null null -> text "s:///p" host=null
+null null "" -1 "/p" null null -> text "///p" host=null
+"s" null "" 0 null null null -> refused "s://:0" Expected hostname @4
+null null "" 0 null null null -> refused "//:0" Expected hostname @2
+"s" null "" 0 "" null null -> refused "s://:0" Expected hostname @4
+null null "" 0 "" null null -> refused "//:0" Expected hostname @2
+"s" null "" 0 "/p" null null -> refused "s://:0/p" Expected hostname @4
+null null "" 0 "/p" null null -> refused "//:0/p" Expected hostname @2
+"s" null "" 80 null null null -> refused "s://:80" Expected hostname @4
+null null "" 80 null null null -> refused "//:80" Expected hostname @2
+"s" null "" 80 "" null null -> refused "s://:80" Expected hostname @4
+null null "" 80 "" null null -> refused "//:80" Expected hostname @2
+"s" null "" 80 "/p" null null -> refused "s://:80/p" Expected hostname @4
+null null "" 80 "/p" null null -> refused "//:80/p" Expected hostname @2
+"s" null "h" -2147483648 null null null -> refused "s://h:-2147483648" Illegal character in port number @6
+null null "h" -2147483648 null null null -> refused "//h:-2147483648" Illegal character in port number @4
+"s" null "h" -2147483648 "" null null -> refused "s://h:-2147483648" Illegal character in port number @6
+null null "h" -2147483648 "" null null -> refused "//h:-2147483648" Illegal character in port number @4
+"s" null "h" -2147483648 "/p" null null -> refused "s://h:-2147483648/p" Illegal character in port number @6
+null null "h" -2147483648 "/p" null null -> refused "//h:-2147483648/p" Illegal character in port number @4
+"s" null "h" -2 null null null -> refused "s://h:-2" Illegal character in port number @6
+null null "h" -2 null null null -> refused "//h:-2" Illegal character in port number @4
+"s" null "h" -2 "" null null -> refused "s://h:-2" Illegal character in port number @6
+null null "h" -2 "" null null -> refused "//h:-2" Illegal character in port number @4
+"s" null "h" -2 "/p" null null -> refused "s://h:-2/p" Illegal character in port number @6
+null null "h" -2 "/p" null null -> refused "//h:-2/p" Illegal character in port number @4
+"s" null "h" -1 null null null -> text "s://h" host="h"
+null null "h" -1 null null null -> text "//h" host="h"
+"s" null "h" -1 "" null null -> text "s://h" host="h"
+null null "h" -1 "" null null -> text "//h" host="h"
+"s" null "h" -1 "/p" null null -> text "s://h/p" host="h"
+null null "h" -1 "/p" null null -> text "//h/p" host="h"
+"s" null "h" 0 null null null -> text "s://h:0" host="h"
+null null "h" 0 null null null -> text "//h:0" host="h"
+"s" null "h" 0 "" null null -> text "s://h:0" host="h"
+null null "h" 0 "" null null -> text "//h:0" host="h"
+"s" null "h" 0 "/p" null null -> text "s://h:0/p" host="h"
+null null "h" 0 "/p" null null -> text "//h:0/p" host="h"
+"s" null "h" 80 null null null -> text "s://h:80" host="h"
+null null "h" 80 null null null -> text "//h:80" host="h"
+"s" null "h" 80 "" null null -> text "s://h:80" host="h"
+null null "h" 80 "" null null -> text "//h:80" host="h"
+"s" null "h" 80 "/p" null null -> text "s://h:80/p" host="h"
+null null "h" 80 "/p" null null -> text "//h:80/p" host="h"
+"s" "" null -2147483648 null null null -> refused "s:" Expected scheme-specific part @2
+null "" null -2147483648 null null null -> text "" host=null
+"s" "" null -2147483648 "" null null -> refused "s:" Expected scheme-specific part @2
+null "" null -2147483648 "" null null -> text "" host=null
+"s" "" null -2147483648 "/p" null null -> text "s:/p" host=null
+null "" null -2147483648 "/p" null null -> text "/p" host=null
+"s" "" null -2 null null null -> refused "s:" Expected scheme-specific part @2
+null "" null -2 null null null -> text "" host=null
+"s" "" null -2 "" null null -> refused "s:" Expected scheme-specific part @2
+null "" null -2 "" null null -> text "" host=null
+"s" "" null -2 "/p" null null -> text "s:/p" host=null
+null "" null -2 "/p" null null -> text "/p" host=null
+"s" "" null -1 null null null -> refused "s:" Expected scheme-specific part @2
+null "" null -1 null null null -> text "" host=null
+"s" "" null -1 "" null null -> refused "s:" Expected scheme-specific part @2
+null "" null -1 "" null null -> text "" host=null
+"s" "" null -1 "/p" null null -> text "s:/p" host=null
+null "" null -1 "/p" null null -> text "/p" host=null
+"s" "" null 0 null null null -> refused "s:" Expected scheme-specific part @2
+null "" null 0 null null null -> text "" host=null
+"s" "" null 0 "" null null -> refused "s:" Expected scheme-specific part @2
+null "" null 0 "" null null -> text "" host=null
+"s" "" null 0 "/p" null null -> text "s:/p" host=null
+null "" null 0 "/p" null null -> text "/p" host=null
+"s" "" null 80 null null null -> refused "s:" Expected scheme-specific part @2
+null "" null 80 null null null -> text "" host=null
+"s" "" null 80 "" null null -> refused "s:" Expected scheme-specific part @2
+null "" null 80 "" null null -> text "" host=null
+"s" "" null 80 "/p" null null -> text "s:/p" host=null
+null "" null 80 "/p" null null -> text "/p" host=null
+"s" "" "" -2147483648 null null null -> refused "s://@:-2147483648" Expected hostname @5
+null "" "" -2147483648 null null null -> refused "//@:-2147483648" Expected hostname @3
+"s" "" "" -2147483648 "" null null -> refused "s://@:-2147483648" Expected hostname @5
+null "" "" -2147483648 "" null null -> refused "//@:-2147483648" Expected hostname @3
+"s" "" "" -2147483648 "/p" null null -> refused "s://@:-2147483648/p" Expected hostname @5
+null "" "" -2147483648 "/p" null null -> refused "//@:-2147483648/p" Expected hostname @3
+"s" "" "" -2 null null null -> refused "s://@:-2" Expected hostname @5
+null "" "" -2 null null null -> refused "//@:-2" Expected hostname @3
+"s" "" "" -2 "" null null -> refused "s://@:-2" Expected hostname @5
+null "" "" -2 "" null null -> refused "//@:-2" Expected hostname @3
+"s" "" "" -2 "/p" null null -> refused "s://@:-2/p" Expected hostname @5
+null "" "" -2 "/p" null null -> refused "//@:-2/p" Expected hostname @3
+"s" "" "" -1 null null null -> refused "s://@" Expected hostname @5
+null "" "" -1 null null null -> refused "//@" Expected hostname @3
+"s" "" "" -1 "" null null -> refused "s://@" Expected hostname @5
+null "" "" -1 "" null null -> refused "//@" Expected hostname @3
+"s" "" "" -1 "/p" null null -> refused "s://@/p" Expected hostname @5
+null "" "" -1 "/p" null null -> refused "//@/p" Expected hostname @3
+"s" "" "" 0 null null null -> refused "s://@:0" Expected hostname @5
+null "" "" 0 null null null -> refused "//@:0" Expected hostname @3
+"s" "" "" 0 "" null null -> refused "s://@:0" Expected hostname @5
+null "" "" 0 "" null null -> refused "//@:0" Expected hostname @3
+"s" "" "" 0 "/p" null null -> refused "s://@:0/p" Expected hostname @5
+null "" "" 0 "/p" null null -> refused "//@:0/p" Expected hostname @3
+"s" "" "" 80 null null null -> refused "s://@:80" Expected hostname @5
+null "" "" 80 null null null -> refused "//@:80" Expected hostname @3
+"s" "" "" 80 "" null null -> refused "s://@:80" Expected hostname @5
+null "" "" 80 "" null null -> refused "//@:80" Expected hostname @3
+"s" "" "" 80 "/p" null null -> refused "s://@:80/p" Expected hostname @5
+null "" "" 80 "/p" null null -> refused "//@:80/p" Expected hostname @3
+"s" "" "h" -2147483648 null null null -> refused "s://@h:-2147483648" Illegal character in port number @7
+null "" "h" -2147483648 null null null -> refused "//@h:-2147483648" Illegal character in port number @5
+"s" "" "h" -2147483648 "" null null -> refused "s://@h:-2147483648" Illegal character in port number @7
+null "" "h" -2147483648 "" null null -> refused "//@h:-2147483648" Illegal character in port number @5
+"s" "" "h" -2147483648 "/p" null null -> refused "s://@h:-2147483648/p" Illegal character in port number @7
+null "" "h" -2147483648 "/p" null null -> refused "//@h:-2147483648/p" Illegal character in port number @5
+"s" "" "h" -2 null null null -> refused "s://@h:-2" Illegal character in port number @7
+null "" "h" -2 null null null -> refused "//@h:-2" Illegal character in port number @5
+"s" "" "h" -2 "" null null -> refused "s://@h:-2" Illegal character in port number @7
+null "" "h" -2 "" null null -> refused "//@h:-2" Illegal character in port number @5
+"s" "" "h" -2 "/p" null null -> refused "s://@h:-2/p" Illegal character in port number @7
+null "" "h" -2 "/p" null null -> refused "//@h:-2/p" Illegal character in port number @5
+"s" "" "h" -1 null null null -> text "s://@h" host="h"
+null "" "h" -1 null null null -> text "//@h" host="h"
+"s" "" "h" -1 "" null null -> text "s://@h" host="h"
+null "" "h" -1 "" null null -> text "//@h" host="h"
+"s" "" "h" -1 "/p" null null -> text "s://@h/p" host="h"
+null "" "h" -1 "/p" null null -> text "//@h/p" host="h"
+"s" "" "h" 0 null null null -> text "s://@h:0" host="h"
+null "" "h" 0 null null null -> text "//@h:0" host="h"
+"s" "" "h" 0 "" null null -> text "s://@h:0" host="h"
+null "" "h" 0 "" null null -> text "//@h:0" host="h"
+"s" "" "h" 0 "/p" null null -> text "s://@h:0/p" host="h"
+null "" "h" 0 "/p" null null -> text "//@h:0/p" host="h"
+"s" "" "h" 80 null null null -> text "s://@h:80" host="h"
+null "" "h" 80 null null null -> text "//@h:80" host="h"
+"s" "" "h" 80 "" null null -> text "s://@h:80" host="h"
+null "" "h" 80 "" null null -> text "//@h:80" host="h"
+"s" "" "h" 80 "/p" null null -> text "s://@h:80/p" host="h"
+null "" "h" 80 "/p" null null -> text "//@h:80/p" host="h"
+"s" "u" null -2147483648 null null null -> refused "s:" Expected scheme-specific part @2
+null "u" null -2147483648 null null null -> text "" host=null
+"s" "u" null -2147483648 "" null null -> refused "s:" Expected scheme-specific part @2
+null "u" null -2147483648 "" null null -> text "" host=null
+"s" "u" null -2147483648 "/p" null null -> text "s:/p" host=null
+null "u" null -2147483648 "/p" null null -> text "/p" host=null
+"s" "u" null -2 null null null -> refused "s:" Expected scheme-specific part @2
+null "u" null -2 null null null -> text "" host=null
+"s" "u" null -2 "" null null -> refused "s:" Expected scheme-specific part @2
+null "u" null -2 "" null null -> text "" host=null
+"s" "u" null -2 "/p" null null -> text "s:/p" host=null
+null "u" null -2 "/p" null null -> text "/p" host=null
+"s" "u" null -1 null null null -> refused "s:" Expected scheme-specific part @2
+null "u" null -1 null null null -> text "" host=null
+"s" "u" null -1 "" null null -> refused "s:" Expected scheme-specific part @2
+null "u" null -1 "" null null -> text "" host=null
+"s" "u" null -1 "/p" null null -> text "s:/p" host=null
+null "u" null -1 "/p" null null -> text "/p" host=null
+"s" "u" null 0 null null null -> refused "s:" Expected scheme-specific part @2
+null "u" null 0 null null null -> text "" host=null
+"s" "u" null 0 "" null null -> refused "s:" Expected scheme-specific part @2
+null "u" null 0 "" null null -> text "" host=null
+"s" "u" null 0 "/p" null null -> text "s:/p" host=null
+null "u" null 0 "/p" null null -> text "/p" host=null
+"s" "u" null 80 null null null -> refused "s:" Expected scheme-specific part @2
+null "u" null 80 null null null -> text "" host=null
+"s" "u" null 80 "" null null -> refused "s:" Expected scheme-specific part @2
+null "u" null 80 "" null null -> text "" host=null
+"s" "u" null 80 "/p" null null -> text "s:/p" host=null
+null "u" null 80 "/p" null null -> text "/p" host=null
+"s" "u" "" -2147483648 null null null -> refused "s://u@:-2147483648" Expected hostname @6
+null "u" "" -2147483648 null null null -> refused "//u@:-2147483648" Expected hostname @4
+"s" "u" "" -2147483648 "" null null -> refused "s://u@:-2147483648" Expected hostname @6
+null "u" "" -2147483648 "" null null -> refused "//u@:-2147483648" Expected hostname @4
+"s" "u" "" -2147483648 "/p" null null -> refused "s://u@:-2147483648/p" Expected hostname @6
+null "u" "" -2147483648 "/p" null null -> refused "//u@:-2147483648/p" Expected hostname @4
+"s" "u" "" -2 null null null -> refused "s://u@:-2" Expected hostname @6
+null "u" "" -2 null null null -> refused "//u@:-2" Expected hostname @4
+"s" "u" "" -2 "" null null -> refused "s://u@:-2" Expected hostname @6
+null "u" "" -2 "" null null -> refused "//u@:-2" Expected hostname @4
+"s" "u" "" -2 "/p" null null -> refused "s://u@:-2/p" Expected hostname @6
+null "u" "" -2 "/p" null null -> refused "//u@:-2/p" Expected hostname @4
+"s" "u" "" -1 null null null -> refused "s://u@" Expected hostname @6
+null "u" "" -1 null null null -> refused "//u@" Expected hostname @4
+"s" "u" "" -1 "" null null -> refused "s://u@" Expected hostname @6
+null "u" "" -1 "" null null -> refused "//u@" Expected hostname @4
+"s" "u" "" -1 "/p" null null -> refused "s://u@/p" Expected hostname @6
+null "u" "" -1 "/p" null null -> refused "//u@/p" Expected hostname @4
+"s" "u" "" 0 null null null -> refused "s://u@:0" Expected hostname @6
+null "u" "" 0 null null null -> refused "//u@:0" Expected hostname @4
+"s" "u" "" 0 "" null null -> refused "s://u@:0" Expected hostname @6
+null "u" "" 0 "" null null -> refused "//u@:0" Expected hostname @4
+"s" "u" "" 0 "/p" null null -> refused "s://u@:0/p" Expected hostname @6
+null "u" "" 0 "/p" null null -> refused "//u@:0/p" Expected hostname @4
+"s" "u" "" 80 null null null -> refused "s://u@:80" Expected hostname @6
+null "u" "" 80 null null null -> refused "//u@:80" Expected hostname @4
+"s" "u" "" 80 "" null null -> refused "s://u@:80" Expected hostname @6
+null "u" "" 80 "" null null -> refused "//u@:80" Expected hostname @4
+"s" "u" "" 80 "/p" null null -> refused "s://u@:80/p" Expected hostname @6
+null "u" "" 80 "/p" null null -> refused "//u@:80/p" Expected hostname @4
+"s" "u" "h" -2147483648 null null null -> refused "s://u@h:-2147483648" Illegal character in port number @8
+null "u" "h" -2147483648 null null null -> refused "//u@h:-2147483648" Illegal character in port number @6
+"s" "u" "h" -2147483648 "" null null -> refused "s://u@h:-2147483648" Illegal character in port number @8
+null "u" "h" -2147483648 "" null null -> refused "//u@h:-2147483648" Illegal character in port number @6
+"s" "u" "h" -2147483648 "/p" null null -> refused "s://u@h:-2147483648/p" Illegal character in port number @8
+null "u" "h" -2147483648 "/p" null null -> refused "//u@h:-2147483648/p" Illegal character in port number @6
+"s" "u" "h" -2 null null null -> refused "s://u@h:-2" Illegal character in port number @8
+null "u" "h" -2 null null null -> refused "//u@h:-2" Illegal character in port number @6
+"s" "u" "h" -2 "" null null -> refused "s://u@h:-2" Illegal character in port number @8
+null "u" "h" -2 "" null null -> refused "//u@h:-2" Illegal character in port number @6
+"s" "u" "h" -2 "/p" null null -> refused "s://u@h:-2/p" Illegal character in port number @8
+null "u" "h" -2 "/p" null null -> refused "//u@h:-2/p" Illegal character in port number @6
+"s" "u" "h" -1 null null null -> text "s://u@h" host="h"
+null "u" "h" -1 null null null -> text "//u@h" host="h"
+"s" "u" "h" -1 "" null null -> text "s://u@h" host="h"
+null "u" "h" -1 "" null null -> text "//u@h" host="h"
+"s" "u" "h" -1 "/p" null null -> text "s://u@h/p" host="h"
+null "u" "h" -1 "/p" null null -> text "//u@h/p" host="h"
+"s" "u" "h" 0 null null null -> text "s://u@h:0" host="h"
+null "u" "h" 0 null null null -> text "//u@h:0" host="h"
+"s" "u" "h" 0 "" null null -> text "s://u@h:0" host="h"
+null "u" "h" 0 "" null null -> text "//u@h:0" host="h"
+"s" "u" "h" 0 "/p" null null -> text "s://u@h:0/p" host="h"
+null "u" "h" 0 "/p" null null -> text "//u@h:0/p" host="h"
+"s" "u" "h" 80 null null null -> text "s://u@h:80" host="h"
+null "u" "h" 80 null null null -> text "//u@h:80" host="h"
+"s" "u" "h" 80 "" null null -> text "s://u@h:80" host="h"
+null "u" "h" 80 "" null null -> text "//u@h:80" host="h"
+"s" "u" "h" 80 "/p" null null -> text "s://u@h:80/p" host="h"
+null "u" "h" 80 "/p" null null -> text "//u@h:80/p" host="h"
+-- quoting
+"s" " "#%25/:;<>?@[\]^`{|}\u0001\u007f\u00a0\u2028\u00e9\ud83d\ude00" "h" -1 null null null -> text "s://%20%22%23%2525%2F:;%3C%3E%3F%40%5B%5C%5D%5E%60%7B%7C%7D%01%7F%C2%A0%E2%80%A8\u00e9\ud83d\ude00@h" host="h"
+"s" null "h" -1 "/ "#%25/:;<>?@[\]^`{|}\u0001\u007f\u00a0\u2028\u00e9\ud83d\ude00" null null -> text "s://h/%20%22%23%2525/:;%3C%3E%3F@%5B%5C%5D%5E%60%7B%7C%7D%01%7F%C2%A0%E2%80%A8\u00e9\ud83d\ude00" host="h"
+"s" null "h" -1 null " "#%25/:;<>?@[\]^`{|}\u0001\u007f\u00a0\u2028\u00e9\ud83d\ude00" null -> text "s://h?%20%22%23%2525/:;%3C%3E?@[%5C]%5E%60%7B%7C%7D%01%7F%C2%A0%E2%80%A8\u00e9\ud83d\ude00" host="h"
+"s" null "h" -1 null null " "#%25/:;<>?@[\]^`{|}\u0001\u007f\u00a0\u2028\u00e9\ud83d\ude00" -> text "s://h#%20%22%23%2525/:;%3C%3E?@[%5C]%5E%60%7B%7C%7D%01%7F%C2%A0%E2%80%A8\u00e9\ud83d\ude00" host="h"
+"s" null "h" -1 null "" "" -> text "s://h?#" host="h"
+-- a relative path, alone and with another part wrong
+null null null -1 null null null -> text "" host=null
+null null "h" -1 null null null -> text "//h" host="h"
+null null null -1 "" null null -> text "" host=null
+null null "h" -1 "" null null -> text "//h" host="h"
+null null null -1 "/" null null -> text "/" host=null
+null null "h" -1 "/" null null -> text "//h/" host="h"
+null null null -1 "a" null null -> text "a" host=null
+null null "h" -1 "a" null null -> text "//ha" host="ha"
+null null null -1 "a b" null null -> text "a%20b" host=null
+null null "h" -1 "a b" null null -> refused "//ha%20b" Illegal character in hostname @4
+null null null -1 "?" null null -> text "%3F" host=null
+null null "h" -1 "?" null null -> refused "//h%3F" Illegal character in hostname @3
+null null null -1 ":" null null -> refused ":" Expected scheme name @0
+null null "h" -1 ":" null null -> text "//h:" host="h"
+null "u" null -1 "a" null null -> text "a" host=null
+null null "a_b" -1 "a" null null -> refused "//a_ba" Illegal character in hostname @3
+null null "[" -1 "a" null null -> refused "//[a" Expected closing bracket for IPv6 address @4
+null null "a:b" -1 "a" null null -> refused "//[a:b]a" IPv6 address too short @3
+null null "h" -2 "a" null null -> refused "//h:-2a" Illegal character in port number @4
+null null null 5 "a" null null -> text "a" host=null
+null "[" "h" -1 "a" "q ?" "f #" -> text "//%5B@ha?q%20?#f%20%23" host="ha"
+"" null null -1 null null null -> refused ":" Expected scheme name @0
+"" null "h" -1 null null null -> refused "://h" Expected scheme name @0
+"" null null -1 "" null null -> refused ":" Expected scheme name @0
+"" null "h" -1 "" null null -> refused "://h" Expected scheme name @0
+"" null null -1 "/" null null -> refused ":/" Expected scheme name @0
+"" null "h" -1 "/" null null -> refused "://h/" Expected scheme name @0
+"" null null -1 "a" null null -> refused ":a" Relative path in absolute URI @-1
+"" null "h" -1 "a" null null -> refused "://ha" Relative path in absolute URI @-1
+"" null null -1 "a b" null null -> refused ":a%20b" Relative path in absolute URI @-1
+"" null "h" -1 "a b" null null -> refused "://ha%20b" Relative path in absolute URI @-1
+"" null null -1 "?" null null -> refused ":%3F" Relative path in absolute URI @-1
+"" null "h" -1 "?" null null -> refused "://h%3F" Relative path in absolute URI @-1
+"" null null -1 ":" null null -> refused "::" Relative path in absolute URI @-1
+"" null "h" -1 ":" null null -> refused "://h:" Relative path in absolute URI @-1
+"" "u" null -1 "a" null null -> refused ":a" Relative path in absolute URI @-1
+"" null "a_b" -1 "a" null null -> refused "://a_ba" Relative path in absolute URI @-1
+"" null "[" -1 "a" null null -> refused "://[a" Relative path in absolute URI @-1
+"" null "a:b" -1 "a" null null -> refused "://[a:b]a" Relative path in absolute URI @-1
+"" null "h" -2 "a" null null -> refused "://h:-2a" Relative path in absolute URI @-1
+"" null null 5 "a" null null -> refused ":a" Relative path in absolute URI @-1
+"" "[" "h" -1 "a" "q ?" "f #" -> refused "://%5B@ha?q%20?#f%20%23" Relative path in absolute URI @-1
+"s" null null -1 null null null -> refused "s:" Expected scheme-specific part @2
+"s" null "h" -1 null null null -> text "s://h" host="h"
+"s" null null -1 "" null null -> refused "s:" Expected scheme-specific part @2
+"s" null "h" -1 "" null null -> text "s://h" host="h"
+"s" null null -1 "/" null null -> text "s:/" host=null
+"s" null "h" -1 "/" null null -> text "s://h/" host="h"
+"s" null null -1 "a" null null -> refused "s:a" Relative path in absolute URI @-1
+"s" null "h" -1 "a" null null -> refused "s://ha" Relative path in absolute URI @-1
+"s" null null -1 "a b" null null -> refused "s:a%20b" Relative path in absolute URI @-1
+"s" null "h" -1 "a b" null null -> refused "s://ha%20b" Relative path in absolute URI @-1
+"s" null null -1 "?" null null -> refused "s:%3F" Relative path in absolute URI @-1
+"s" null "h" -1 "?" null null -> refused "s://h%3F" Relative path in absolute URI @-1
+"s" null null -1 ":" null null -> refused "s::" Relative path in absolute URI @-1
+"s" null "h" -1 ":" null null -> refused "s://h:" Relative path in absolute URI @-1
+"s" "u" null -1 "a" null null -> refused "s:a" Relative path in absolute URI @-1
+"s" null "a_b" -1 "a" null null -> refused "s://a_ba" Relative path in absolute URI @-1
+"s" null "[" -1 "a" null null -> refused "s://[a" Relative path in absolute URI @-1
+"s" null "a:b" -1 "a" null null -> refused "s://[a:b]a" Relative path in absolute URI @-1
+"s" null "h" -2 "a" null null -> refused "s://h:-2a" Relative path in absolute URI @-1
+"s" null null 5 "a" null null -> refused "s:a" Relative path in absolute URI @-1
+"s" "[" "h" -1 "a" "q ?" "f #" -> refused "s://%5B@ha?q%20?#f%20%23" Relative path in absolute URI @-1
+"1s" null null -1 null null null -> refused "1s:" Illegal character in scheme name @0
+"1s" null "h" -1 null null null -> refused "1s://h" Illegal character in scheme name @0
+"1s" null null -1 "" null null -> refused "1s:" Illegal character in scheme name @0
+"1s" null "h" -1 "" null null -> refused "1s://h" Illegal character in scheme name @0
+"1s" null null -1 "/" null null -> refused "1s:/" Illegal character in scheme name @0
+"1s" null "h" -1 "/" null null -> refused "1s://h/" Illegal character in scheme name @0
+"1s" null null -1 "a" null null -> refused "1s:a" Relative path in absolute URI @-1
+"1s" null "h" -1 "a" null null -> refused "1s://ha" Relative path in absolute URI @-1
+"1s" null null -1 "a b" null null -> refused "1s:a%20b" Relative path in absolute URI @-1
+"1s" null "h" -1 "a b" null null -> refused "1s://ha%20b" Relative path in absolute URI @-1
+"1s" null null -1 "?" null null -> refused "1s:%3F" Relative path in absolute URI @-1
+"1s" null "h" -1 "?" null null -> refused "1s://h%3F" Relative path in absolute URI @-1
+"1s" null null -1 ":" null null -> refused "1s::" Relative path in absolute URI @-1
+"1s" null "h" -1 ":" null null -> refused "1s://h:" Relative path in absolute URI @-1
+"1s" "u" null -1 "a" null null -> refused "1s:a" Relative path in absolute URI @-1
+"1s" null "a_b" -1 "a" null null -> refused "1s://a_ba" Relative path in absolute URI @-1
+"1s" null "[" -1 "a" null null -> refused "1s://[a" Relative path in absolute URI @-1
+"1s" null "a:b" -1 "a" null null -> refused "1s://[a:b]a" Relative path in absolute URI @-1
+"1s" null "h" -2 "a" null null -> refused "1s://h:-2a" Relative path in absolute URI @-1
+"1s" null null 5 "a" null null -> refused "1s:a" Relative path in absolute URI @-1
+"1s" "[" "h" -1 "a" "q ?" "f #" -> refused "1s://%5B@ha?q%20?#f%20%23" Relative path in absolute URI @-1
+"a b" null null -1 null null null -> refused "a b:" Illegal character in scheme name @1
+"a b" null "h" -1 null null null -> refused "a b://h" Illegal character in scheme name @1
+"a b" null null -1 "" null null -> refused "a b:" Illegal character in scheme name @1
+"a b" null "h" -1 "" null null -> refused "a b://h" Illegal character in scheme name @1
+"a b" null null -1 "/" null null -> refused "a b:/" Illegal character in scheme name @1
+"a b" null "h" -1 "/" null null -> refused "a b://h/" Illegal character in scheme name @1
+"a b" null null -1 "a" null null -> refused "a b:a" Relative path in absolute URI @-1
+"a b" null "h" -1 "a" null null -> refused "a b://ha" Relative path in absolute URI @-1
+"a b" null null -1 "a b" null null -> refused "a b:a%20b" Relative path in absolute URI @-1
+"a b" null "h" -1 "a b" null null -> refused "a b://ha%20b" Relative path in absolute URI @-1
+"a b" null null -1 "?" null null -> refused "a b:%3F" Relative path in absolute URI @-1
+"a b" null "h" -1 "?" null null -> refused "a b://h%3F" Relative path in absolute URI @-1
+"a b" null null -1 ":" null null -> refused "a b::" Relative path in absolute URI @-1
+"a b" null "h" -1 ":" null null -> refused "a b://h:" Relative path in absolute URI @-1
+"a b" "u" null -1 "a" null null -> refused "a b:a" Relative path in absolute URI @-1
+"a b" null "a_b" -1 "a" null null -> refused "a b://a_ba" Relative path in absolute URI @-1
+"a b" null "[" -1 "a" null null -> refused "a b://[a" Relative path in absolute URI @-1
+"a b" null "a:b" -1 "a" null null -> refused "a b://[a:b]a" Relative path in absolute URI @-1
+"a b" null "h" -2 "a" null null -> refused "a b://h:-2a" Relative path in absolute URI @-1
+"a b" null null 5 "a" null null -> refused "a b:a" Relative path in absolute URI @-1
+"a b" "[" "h" -1 "a" "q ?" "f #" -> refused "a b://%5B@ha?q%20?#f%20%23" Relative path in absolute URI @-1
+"a:b" null null -1 null null null -> text "a:b:" host=null
+"a:b" null "h" -1 null null null -> text "a:b://h" host=null
+"a:b" null null -1 "" null null -> text "a:b:" host=null
+"a:b" null "h" -1 "" null null -> text "a:b://h" host=null
+"a:b" null null -1 "/" null null -> text "a:b:/" host=null
+"a:b" null "h" -1 "/" null null -> text "a:b://h/" host=null
+"a:b" null null -1 "a" null null -> refused "a:b:a" Relative path in absolute URI @-1
+"a:b" null "h" -1 "a" null null -> refused "a:b://ha" Relative path in absolute URI @-1
+"a:b" null null -1 "a b" null null -> refused "a:b:a%20b" Relative path in absolute URI @-1
+"a:b" null "h" -1 "a b" null null -> refused "a:b://ha%20b" Relative path in absolute URI @-1
+"a:b" null null -1 "?" null null -> refused "a:b:%3F" Relative path in absolute URI @-1
+"a:b" null "h" -1 "?" null null -> refused "a:b://h%3F" Relative path in absolute URI @-1
+"a:b" null null -1 ":" null null -> refused "a:b::" Relative path in absolute URI @-1
+"a:b" null "h" -1 ":" null null -> refused "a:b://h:" Relative path in absolute URI @-1
+"a:b" "u" null -1 "a" null null -> refused "a:b:a" Relative path in absolute URI @-1
+"a:b" null "a_b" -1 "a" null null -> refused "a:b://a_ba" Relative path in absolute URI @-1
+"a:b" null "[" -1 "a" null null -> refused "a:b://[a" Relative path in absolute URI @-1
+"a:b" null "a:b" -1 "a" null null -> refused "a:b://[a:b]a" Relative path in absolute URI @-1
+"a:b" null "h" -2 "a" null null -> refused "a:b://h:-2a" Relative path in absolute URI @-1
+"a:b" null null 5 "a" null null -> refused "a:b:a" Relative path in absolute URI @-1
+"a:b" "[" "h" -1 "a" "q ?" "f #" -> refused "a:b://%5B@ha?q%20?#f%20%23" Relative path in absolute URI @-1
+"a/b" null null -1 null null null -> text "a/b:" host=null
+"a/b" null "h" -1 null null null -> text "a/b://h" host=null
+"a/b" null null -1 "" null null -> text "a/b:" host=null
+"a/b" null "h" -1 "" null null -> text "a/b://h" host=null
+"a/b" null null -1 "/" null null -> text "a/b:/" host=null
+"a/b" null "h" -1 "/" null null -> text "a/b://h/" host=null
+"a/b" null null -1 "a" null null -> refused "a/b:a" Relative path in absolute URI @-1
+"a/b" null "h" -1 "a" null null -> refused "a/b://ha" Relative path in absolute URI @-1
+"a/b" null null -1 "a b" null null -> refused "a/b:a%20b" Relative path in absolute URI @-1
+"a/b" null "h" -1 "a b" null null -> refused "a/b://ha%20b" Relative path in absolute URI @-1
+"a/b" null null -1 "?" null null -> refused "a/b:%3F" Relative path in absolute URI @-1
+"a/b" null "h" -1 "?" null null -> refused "a/b://h%3F" Relative path in absolute URI @-1
+"a/b" null null -1 ":" null null -> refused "a/b::" Relative path in absolute URI @-1
+"a/b" null "h" -1 ":" null null -> refused "a/b://h:" Relative path in absolute URI @-1
+"a/b" "u" null -1 "a" null null -> refused "a/b:a" Relative path in absolute URI @-1
+"a/b" null "a_b" -1 "a" null null -> refused "a/b://a_ba" Relative path in absolute URI @-1
+"a/b" null "[" -1 "a" null null -> refused "a/b://[a" Relative path in absolute URI @-1
+"a/b" null "a:b" -1 "a" null null -> refused "a/b://[a:b]a" Relative path in absolute URI @-1
+"a/b" null "h" -2 "a" null null -> refused "a/b://h:-2a" Relative path in absolute URI @-1
+"a/b" null null 5 "a" null null -> refused "a/b:a" Relative path in absolute URI @-1
+"a/b" "[" "h" -1 "a" "q ?" "f #" -> refused "a/b://%5B@ha?q%20?#f%20%23" Relative path in absolute URI @-1
+-- no scheme: a path that runs into what precedes it
+null null "h" -1 "a" null null -> text "//ha" host="ha"
+null null "h" 8 "0" null null -> text "//h:80" host="h"
+null "u" null -1 "h" null null -> text "h" host=null
+null null null -1 "//h" null null -> text "//h" host="h"
+null null null -1 "a:b" null null -> text "a:b" host=null

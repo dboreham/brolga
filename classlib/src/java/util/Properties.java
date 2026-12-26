@@ -50,6 +50,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
+import java.util.function.BiFunction;
 import brolga.internal.StartupProperties;
 
 public class Properties extends Hashtable<Object, Object> {
@@ -72,6 +73,198 @@ public class Properties extends Hashtable<Object, Object> {
 
     public Properties(Properties properties) {
         defaults = properties;
+    }
+
+    // brolgac: unlike a Hashtable, the argument is asked and not the stored key or value, never
+    // about itself, the older key first (HashtableCalls).
+
+    @Override
+    Entry<Object, Object> newEntry(Object key, Object value, int hash) {
+        return new PropertiesEntry(key, value, hash);
+    }
+
+    @Override
+    Entry<Object, Object> walk(Entry<Object, Object> head, Object key, int hash, boolean identity, Object value) {
+        // Which string is asked first is not visible, so the chain's own order serves.
+        Entry<Object, Object> found = key instanceof String ? newest(head, key, hash) : oldest(head, key, hash);
+        return found != null && (value == ANY || valueMatches(found.value, value)) ? found : null;
+    }
+
+    private static boolean isKeyOf(Entry<Object, Object> entry, Object key) {
+        return entry.key == key || key.equals(entry.key);
+    }
+
+    private static Entry<Object, Object> newest(Entry<Object, Object> entry, Object key, int hash) {
+        for (; entry != null; entry = entry.next) {
+            if (entry.hashcode == hash && isKeyOf(entry, key)) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    private static Entry<Object, Object> oldest(Entry<Object, Object> entry, Object key, int hash) {
+        List<Entry<Object, Object>> same = new ArrayList<>();
+        for (; entry != null; entry = entry.next) {
+            if (entry.hashcode == hash) {
+                same.add(entry);
+            }
+        }
+        for (int i = same.size() - 1; i >= 0; i--) {
+            if (isKeyOf(same.get(i), key)) {
+                return same.get(i);
+            }
+        }
+        return null;
+    }
+
+    // An oldest key of the hash that is not the one is asked twice, as the probe shows.
+    @Override
+    Entry<Object, Object> findToAdd(Object key, int hash) {
+        if (!(key instanceof String)) {
+            Entry<Object, Object> first = null;
+            for (Entry<Object, Object> entry = elementData[(hash & 0x7FFFFFFF) % elementData.length]; entry != null;
+                    entry = entry.next) {
+                if (entry.hashcode == hash) {
+                    first = entry;
+                }
+            }
+            if (first != null && isKeyOf(first, key)) {
+                return first;
+            }
+        }
+        return super.findToAdd(key, hash);
+    }
+
+    @Override
+    boolean valueMatches(Object held, Object value) {
+        return value == held || value != null && value.equals(held);
+    }
+
+    // A null finds nothing and throws nothing; a removal does not even ask about the key.
+    @Override
+    Entry<Object, Object> findMapping(Object object, boolean removing) {
+        if (object instanceof Map.Entry<?, ?> other
+                && (other.getKey() == null || removing && other.getValue() == null)) {
+            return null;
+        }
+        return super.findMapping(object, removing);
+    }
+
+    // The key is looked up again, to be removed or written by name.
+    private void findAgain(Object key) {
+        find(key, key.hashCode(), false, ANY);
+    }
+
+    @Override
+    void removingByIterator(Entry<Object, Object> entry) {
+        findAgain(entry.key);
+    }
+
+    @Override
+    public synchronized void replaceAll(BiFunction<? super Object, ? super Object, ?> function) {
+        Objects.requireNonNull(function);
+        super.replaceAll((key, value) -> {
+            Object result = Objects.requireNonNull(function.apply(key, value));
+            findAgain(key);
+            return result;
+        });
+    }
+
+    @Override
+    public synchronized Object clone() {
+        Properties copy = (Properties) super.clone();
+        for (Object key : copy.keySet()) {
+            copy.findAgain(key);
+        }
+        return copy;
+    }
+
+    // This table's mappings are looked up in the argument and then the argument's entries here,
+    // also when the argument is this table. Neither size is asked and nothing a call throws is
+    // caught (PropertiesEqualsCalls).
+    @Override
+    public synchronized boolean equals(Object object) {
+        return object instanceof Map<?, ?> map && allFoundIn(map) && allFoundHere(map);
+    }
+
+    // The mappings are those held at the start. One that a call removes before its turn is passed
+    // over, and a new value is seen (PropertiesEqualsCalls). One that a call adds is not compared,
+    // which the class documentation permits of an iteration. The argument's get may change this
+    // table, so the value is read first (PropertiesEqualsCalls, "replace self").
+    private boolean allFoundIn(Map<?, ?> map) {
+        for (Object held : super.entrySet().toArray()) {
+            @SuppressWarnings("unchecked")
+            Entry<Object, Object> entry = (Entry<Object, Object>) held;
+            if (isLinked(entry)) {
+                Object value = entry.value;
+                if (!agrees(map.get(entry.key), value)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // A null key ends this before the value is asked for, and a null value before the key is
+    // looked up (PropertiesEqualsEntries).
+    private boolean allFoundHere(Map<?, ?> map) {
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            Object key = entry.getKey();
+            if (key == null) {
+                return false;
+            }
+            Object value = entry.getValue();
+            if (value == null) {
+                return false;
+            }
+            Entry<Object, Object> mine = getEntry(key);
+            if (mine == null || !agrees(value, mine.value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether the entry is still in the table, found without asking its key anything.
+    private boolean isLinked(Entry<Object, Object> entry) {
+        Entry<Object, Object> at = elementData[(entry.hashcode & 0x7FFFFFFF) % elementData.length];
+        while (at != null && at != entry) {
+            at = at.next;
+        }
+        return at != null;
+    }
+
+    private static boolean agrees(Object theirs, Object mine) {
+        return theirs != null && (theirs == mine || theirs.equals(mine));
+    }
+
+    // An entry hashes its key again.
+    private static final class PropertiesEntry extends Entry<Object, Object> {
+        PropertiesEntry(Object key, Object value, int hash) {
+            super(key, value, hash);
+        }
+
+        @Override
+        public Object setValue(Object newValue) {
+            Objects.requireNonNull(newValue);
+            key.hashCode();
+            return super.setValue(newValue);
+        }
+
+        // A removed entry's value is null, which the inherited equals cannot compare
+        // (tests/probes/PropertiesEntryRemoved.java).
+        @Override
+        public boolean equals(Object object) {
+            return object instanceof Map.Entry<?, ?> other
+                    && key.equals(other.getKey())
+                    && Objects.equals(value, other.getValue());
+        }
+
+        @Override
+        public int hashCode() {
+            return key.hashCode() ^ Objects.hashCode(value);
+        }
     }
 
     // brolgac: reads take no lock, as the JVM's lock map shows; writes lock the table. A read whose

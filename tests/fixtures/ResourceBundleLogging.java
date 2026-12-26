@@ -1,10 +1,19 @@
+import java.io.IOException;
+import java.io.StringReader;
+import java.io.UncheckedIOException;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.ListResourceBundle;
+import java.util.MissingResourceException;
+import java.util.PropertyResourceBundle;
 import java.util.ResourceBundle;
 import java.util.function.Supplier;
 import java.util.logging.Formatter;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 
 /**
  * System.Logger messages as keys of a resource bundle: the logger's own bundle from
@@ -51,7 +60,61 @@ public class ResourceBundleLogging {
         }
     }
 
+    /** Answers any key, and says which it was asked for. */
+    public static class Any extends ResourceBundle {
+        private final String answer;
+
+        Any(String answer, ResourceBundle parent) {
+            this.answer = answer;
+            setParent(parent);
+        }
+
+        @Override
+        protected Object handleGetObject(String key) {
+            System.out.println("  asked for " + key);
+            return answer;
+        }
+
+        @Override
+        public Enumeration<String> getKeys() {
+            return Collections.emptyEnumeration();
+        }
+    }
+
+    /** A null key reaches each bundle of the chain, and the library's own two kinds refuse it. */
+    static void nullKeys() {
+        ResourceBundle property;
+        try {
+            property = new PropertyResourceBundle(new StringReader("k=v"));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        ResourceBundle[] bundles = {
+            new Any("value {0}", null), new Any(null, new Any("from the parent", null)), new Any(null, null),
+            new Messages(), new Any(null, new Messages()), property, new Any(null, property),
+        };
+        for (ResourceBundle bundle : bundles) {
+            try {
+                System.out.println("null key: " + bundle.getObject(null) + " " + bundle.getString(null));
+            } catch (MissingResourceException e) {
+                System.out.println("null key missing: " + e.getMessage() + " key=" + e.getKey());
+            } catch (NullPointerException e) {
+                System.out.println("null key refused");
+            }
+        }
+        try {
+            bundles[0].containsKey(null);
+        } catch (NullPointerException e) {
+            System.out.println("containsKey refused");
+        }
+        LogRecord record = new LogRecord(Level.INFO, null);
+        record.setResourceBundle(bundles[0]);
+        record.setParameters(new Object[] {7});
+        System.out.println("record without a message: " + new SimpleFormatter().formatMessage(record));
+    }
+
     public static void main(String[] args) {
+        nullKeys();
         for (String name : new String[] {"rb", "plain"}) {
             Logger jul = Logger.getLogger(name);
             jul.setUseParentHandlers(false);

@@ -1,4 +1,5 @@
 import java.util.AbstractMap;
+import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -756,6 +757,167 @@ public class SkipListMethods {
     /** The map whose key set the key-set cases use. */
     static final ConcurrentSkipListMap<Integer, String> BACKING = new ConcurrentSkipListMap<>();
 
+    static final StringBuilder asked = new StringBuilder();
+
+    /** A set that notes each call made to it, and throws from one of them. */
+    static final class Asked<E> extends AbstractSet<E> {
+        private final List<E> elements;
+        private final String failing;
+        private final Throwable failure;
+
+        Asked(List<E> elements, String failing, Throwable failure) {
+            this.elements = elements;
+            this.failing = failing;
+            this.failure = failure;
+        }
+
+        private void note(String call) {
+            asked.append(" other.").append(call);
+            if (call.equals(failing)) {
+                if (failure instanceof Error error) {
+                    throw error;
+                }
+                throw (RuntimeException) failure;
+            }
+        }
+
+        @Override
+        public Iterator<E> iterator() {
+            note("iterator");
+            return elements.iterator();
+        }
+
+        @Override
+        public int size() {
+            note("size");
+            return elements.size();
+        }
+
+        @Override
+        public boolean contains(Object o) {
+            note("contains");
+            return elements.contains(o);
+        }
+
+        @Override
+        public boolean containsAll(Collection<?> c) {
+            note("containsAll");
+            return super.containsAll(c);
+        }
+    }
+
+    /** A subclass of the set that notes each call to what equality may ask, and throws from one. */
+    static final class AskedSet extends ConcurrentSkipListSet<Integer> {
+        private static final long serialVersionUID = 1;
+        String failing = "";
+        RuntimeException failure;
+
+        private void note(String call) {
+            asked.append(" set.").append(call);
+            if (call.equals(failing)) {
+                throw failure;
+            }
+        }
+
+        @Override
+        public Iterator<Integer> iterator() {
+            note("iterator");
+            return super.iterator();
+        }
+
+        @Override
+        public int size() {
+            note("size");
+            return super.size();
+        }
+
+        @Override
+        public boolean contains(Object o) {
+            note("contains");
+            return super.contains(o);
+        }
+
+        @Override
+        public boolean containsAll(Collection<?> c) {
+            note("containsAll");
+            return super.containsAll(c);
+        }
+    }
+
+    static void equalTo(String label, Object receiver, Object other) {
+        asked.setLength(0);
+        String result;
+        try {
+            result = String.valueOf(receiver.equals(other));
+        } catch (RuntimeException | Error e) {
+            result = e.getClass().getName();
+        }
+        System.out.println(label + ": " + result + asked);
+    }
+
+    static AskedSet askedSet(int... elements) {
+        AskedSet set = new AskedSet();
+        for (int element : elements) {
+            set.add(element);
+        }
+        return set;
+    }
+
+    static void equality() {
+        System.out.println("equality");
+        ConcurrentSkipListMap<Integer, String> map = new ConcurrentSkipListMap<>(Map.of(1, "a", 2, "b"));
+        Map<String, Supplier<Set<?>>> receivers = new LinkedHashMap<>();
+        receivers.put("set", () -> new ConcurrentSkipListSet<>(List.of(1, 2)));
+        receivers.put("subclass", () -> askedSet(1, 2));
+        receivers.put("key set", map::keySet);
+        receivers.put("entry set", map::entrySet);
+        for (Map.Entry<String, Supplier<Set<?>>> receiver : receivers.entrySet()) {
+            boolean entries = receiver.getKey().equals("entry set");
+            Object first = entries ? Map.entry(1, "a") : 1;
+            Object second = entries ? Map.entry(2, "b") : 2;
+            Object third = entries ? Map.entry(3, "c") : 3;
+            Object unfit = entries ? Map.entry("x", "a") : "x";
+            Set<?> set = receiver.getValue().get();
+            String name = receiver.getKey() + " equals ";
+            equalTo(name + "itself", set, set);
+            equalTo(name + "null", set, null);
+            equalTo(name + "a list", set, List.of(first, second));
+            equalTo(name + "the same", set, new Asked<>(List.of(first, second), "", null));
+            equalTo(name + "fewer", set, new Asked<>(List.of(first), "", null));
+            equalTo(name + "more", set, new Asked<>(List.of(first, second, third), "", null));
+            equalTo(name + "none", set, new Asked<>(List.of(), "", null));
+            equalTo(name + "one that does not compare", set, new Asked<>(List.of(first, unfit), "", null));
+            equalTo(name + "one with null", set, new Asked<>(Arrays.asList(first, null), "", null));
+            for (Throwable failure : new Throwable[] {
+                    new ClassCastException(), new NullPointerException(), new IllegalStateException(), new AssertionError()}) {
+                for (String failing : new String[] {"containsAll", "iterator", "contains", "size"}) {
+                    equalTo(name + "a set whose " + failing + " throws " + failure.getClass().getSimpleName(), receiver.getValue().get(),
+                            new Asked<>(List.of(first, second), failing, failure));
+                }
+            }
+        }
+        for (RuntimeException failure : new RuntimeException[] {
+                new ClassCastException(), new NullPointerException(), new IllegalStateException()}) {
+            for (String failing : new String[] {"containsAll", "iterator", "contains", "size"}) {
+                AskedSet set = askedSet(1, 2);
+                set.failing = failing;
+                set.failure = failure;
+                equalTo("a subclass whose " + failing + " throws " + failure.getClass().getSimpleName(), set,
+                        new Asked<>(List.of(1, 2), "", null));
+            }
+        }
+        equalTo("a subclass equals a hash set", askedSet(1, 2), new HashSet<>(List.of(1, 2)));
+        equalTo("a subclass equals an immutable set", askedSet(1, 2), Set.of(1, 2));
+        equalTo("a key set equals a subclass", map.keySet(), askedSet(1, 2));
+        equalTo("a set equals one in reverse order", new ConcurrentSkipListSet<>(List.of(1, 2)), askedSet(2, 1).descendingSet());
+        TreeSet<String> anyCase = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        anyCase.add("A");
+        equalTo("a set equals one that ignores case", new ConcurrentSkipListSet<>(List.of("a")), anyCase);
+        ConcurrentSkipListSet<String> ignoring = new ConcurrentSkipListSet<>(String.CASE_INSENSITIVE_ORDER);
+        ignoring.add("a");
+        equalTo("a set that ignores case equals one that does not", ignoring, new ConcurrentSkipListSet<>(List.of("A")));
+    }
+
     static void setsOfTheirOwn() {
         System.out.println("sets");
         ConcurrentSkipListSet<Integer> s = new ConcurrentSkipListSet<>();
@@ -1260,6 +1422,7 @@ public class SkipListMethods {
         setView("a range's key set", () -> BACKING.subMap(10, true, 80, true).navigableKeySet(), false, SET_VIEWS.get(0));
         setView("a range's key set", () -> BACKING.subMap(10, true, 80, true).navigableKeySet(), false, SET_VIEWS.get(4));
         setsOfTheirOwn();
+        equality();
         spliterators();
         System.out.println("changes beside a TreeMap");
         againstATreeMap(341, null);

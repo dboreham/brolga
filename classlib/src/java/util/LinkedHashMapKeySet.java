@@ -52,22 +52,24 @@ class LinkedHashMapKeySet<K> extends AbstractSet<K> implements SequencedSet<K> {
 
     @Override
     public final boolean remove(Object key) {
-        int befCount = base.elementCount;
-        base.remove(key);
-        return base.elementCount != befCount;
+        // Not base.remove(key): a subclass may override it, and the JVM does not call it from here.
+        // The count is no answer either where equals() changes the map.
+        return base.removeByKey(key) != null;
     }
 
     @Override
     public final void forEach(Consumer<? super K> action) {
         Objects.requireNonNull(action);
-        int prevModCount = base.modCount;
-        LinkedHashMap.LinkedHashMapEntry<K, ?> entry = reversed ? base.tail : base.head;
-        while (entry != null) {
-            action.accept(entry.key);
-            entry = reversed ? entry.chainBackward : entry.chainForward;
-        }
-        if (base.modCount != prevModCount) {
-            throw new ConcurrentModificationException();
+        if (base.elementCount > 0) {
+            int prevModCount = base.modCount;
+            LinkedHashMap.LinkedHashMapEntry<K, ?> entry = reversed ? base.tail : base.head;
+            do {
+                action.accept(entry.key);
+                entry = reversed ? entry.chainBackward : entry.chainForward;
+            } while (entry != null);
+            if (base.modCount != prevModCount) {
+                throw new ConcurrentModificationException();
+            }
         }
     }
 

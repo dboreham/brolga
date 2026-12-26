@@ -6,16 +6,17 @@ import java.util.SplittableRandom;
 import java.util.random.RandomGenerator;
 
 /**
- * The samplers of {@code SplittableRandom}. The API does not fix the sequence a seed gives, so
- * this program prints no generated value: each line says {@code pass} or {@code FAIL} with the
- * statistic, and every line is the same on the JVM and here. The seeds are fixed, so a run is
- * deterministic. The limits are five or more standard deviations, so a correct generator fails a
- * check with probability under 1e-5 for the whole program, and the JVM passing is the evidence
- * that the limits are fair.
+ * The samplers of {@code SplittableRandom}. This program checks the quality of the draws and
+ * prints no generated value: each line says {@code pass} or {@code FAIL} with the statistic, and
+ * every line is the same on the JVM and here. The values a seed gives are compared by
+ * {@code SplittableRandomValues}; {@code nextGaussian} and {@code nextExponential} differ from the
+ * JVM's on purpose (decision 0097), so their distribution is what is checked. The seeds are fixed,
+ * so a run is deterministic. The limits are five or more standard deviations, so a correct
+ * generator fails a check with probability under 1e-5 for the whole program, and the JVM passing
+ * is the evidence that the limits are fair.
  *
- * <p>What the documentation does fix is checked exactly: equal seeds give equal sequences, a
- * stream gives the values the matching method gives, a split leaves the same state behind on
- * every run, and the exceptions.
+ * <p>Also checked exactly: equal seeds give equal sequences, a stream gives the values the
+ * matching method gives, a split leaves the same state behind on every run, and the exceptions.
  */
 public class SplittableRandomSamplers {
     /**

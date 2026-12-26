@@ -58,7 +58,7 @@ use crate::{
         classify_virtual,
     },
     opt::domtree::DomTree,
-    reach, shutdown, tasks,
+    reach, shutdown, tasks, upcalls,
 };
 
 /// Why the C `main` takes a function's address.
@@ -66,6 +66,7 @@ use crate::{
 enum Registration {
     ShutdownRunner,
     TaskRunner,
+    Callbacks,
     ClassInitHelper,
     EnumValues,
 }
@@ -75,6 +76,7 @@ impl fmt::Display for Registration {
         f.write_str(match self {
             Self::ShutdownRunner => "the shutdown hook runner registration",
             Self::TaskRunner => "the task runner registration",
+            Self::Callbacks => "the registration of callbacks from C",
             Self::ClassInitHelper => "the class initialization helper registration",
             Self::EnumValues => "the enum values registration",
         })
@@ -95,6 +97,7 @@ fn registrations(layout: Layouts<'_>) -> Vec<(String, Registration)> {
             Registration::ShutdownRunner,
         ),
         (tasks::RUNNER_SYMBOL.clone(), Registration::TaskRunner),
+        (upcalls::RUN_SYMBOL.clone(), Registration::Callbacks),
     ];
     let helpers = class_init::HELPERS.iter().map(|(name, descriptor)| {
         (

@@ -44,7 +44,7 @@ Where each part runs:
     so container start-up is excluded from every figure.
 
 This script never pulls GRAAL_IMAGE: run `docker pull <GRAAL_IMAGE>` once beforehand.
-Fetch the pinned corpus sources with `scripts/corpus_fetch.py` before measuring.
+Fetch the pinned corpus sources with `scripts/guards/corpus_fetch.py` before measuring.
 
 Results go to tests/benchmarks/native-image/results.json and results.md, stamped with the brolgac
 commit, the GraalVM image digest and `native-image --version`.
@@ -82,6 +82,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "guards"))
 import corpus_lib  # noqa: E402
 import corpus_run  # noqa: E402
 
@@ -182,7 +183,7 @@ def program_inputs(cache, out, programs):
     if any(p.input_kind == "grammatica" for p in programs):
         grammar = cache / "sources/grammatica/src/grammar/grammar.grammar"
         if not grammar.is_file():
-            raise SystemExit("grammatica grammar is missing; run scripts/corpus_fetch.py --only grammatica")
+            raise SystemExit("grammatica grammar is missing; run scripts/guards/corpus_fetch.py --only grammatica")
         if hashlib.sha256(grammar.read_bytes()).hexdigest() != "7dc5d2b0bf5a4d63b1b335ca1b45f31e110fd0cd276d19844c80f38a3ec3075a":
             raise SystemExit("grammatica grammar differs from the measured pinned input")
         inputs["grammatica"] = grammar.parent
@@ -341,7 +342,7 @@ def build_corpus(source_name, unit_name, main, driver=None):
         unit = next(u for u in source["unit"] if u["name"] == unit_name)
         checkout = corpus_lib.source_dir(ctx.cache, source)
         if not checkout.is_dir():
-            raise SystemExit(f"{source_name} is not fetched into {ctx.cache}; run scripts/corpus_fetch.py first")
+            raise SystemExit(f"{source_name} is not fetched into {ctx.cache}; run scripts/guards/corpus_fetch.py first")
         staged = corpus_run.stage_unit(checkout, unit, work / "staged")
         roots = ([DRIVERS / driver] if driver else []) + [staged] + \
             [REPO / d for d in unit.get("drivers", [])] + [REPO / s for s in unit.get("stubs", [])]

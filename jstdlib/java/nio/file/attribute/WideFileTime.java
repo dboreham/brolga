@@ -8,8 +8,8 @@ import java.util.concurrent.TimeUnit;
 /** Arithmetic for file times constructed with a TimeUnit, including dates outside Instant's range. */
 final class WideFileTime implements FileTime.WideTime {
     private static final BigInteger NANOS_PER_SECOND = BigInteger.valueOf(1_000_000_000L);
-    private static final BigInteger NANOS_PER_DAY = BigInteger.valueOf(86_400_000_000_000L);
-    private static final BigInteger DAYS_PER_CYCLE = BigInteger.valueOf(146_097);
+    private static final long SECONDS_PER_DAY = 86_400;
+    private static final long DAYS_PER_CYCLE = 146_097;
     private static final BigInteger LONG_MIN = BigInteger.valueOf(Long.MIN_VALUE);
     private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
 
@@ -73,54 +73,43 @@ final class WideFileTime implements FileTime.WideTime {
 
     @Override
     public String toString() {
-        BigInteger minNanos = BigInteger.valueOf(Long.MIN_VALUE).multiply(NANOS_PER_SECOND);
-        BigInteger maxNanos = BigInteger.valueOf(Long.MAX_VALUE).multiply(NANOS_PER_SECOND)
-                .add(BigInteger.valueOf(999_999_999));
-        BigInteger printable = epochNanos.compareTo(minNanos) < 0 ? minNanos
-                : epochNanos.compareTo(maxNanos) > 0 ? maxNanos.subtract(BigInteger.valueOf(999_999_999))
-                : epochNanos;
-        BigInteger[] dayParts = printable.divideAndRemainder(NANOS_PER_DAY);
-        if (dayParts[1].signum() < 0) {
-            dayParts[0] = dayParts[0].subtract(BigInteger.ONE);
-            dayParts[1] = dayParts[1].add(NANOS_PER_DAY);
+        BigInteger[] parts = epochNanos.divideAndRemainder(NANOS_PER_SECOND);
+        if (parts[1].signum() < 0) {
+            parts[0] = parts[0].subtract(BigInteger.ONE);
+            parts[1] = parts[1].add(NANOS_PER_SECOND);
         }
-        BigInteger[] cycleParts = dayParts[0].divideAndRemainder(DAYS_PER_CYCLE);
-        if (cycleParts[1].signum() < 0) {
-            cycleParts[0] = cycleParts[0].subtract(BigInteger.ONE);
-            cycleParts[1] = cycleParts[1].add(DAYS_PER_CYCLE);
+        // The JVM holds the seconds it prints at the ends of a long.
+        long seconds = parts[0].max(LONG_MIN).min(LONG_MAX).longValue();
+        int fraction = parts[1].intValue();
+        long days = Math.floorDiv(seconds, SECONDS_PER_DAY);
+        int second = (int) Math.floorMod(seconds, SECONDS_PER_DAY);
+        // The calendar repeats every 400 years, so a date in one cycle has the month and day.
+        LocalDate date = LocalDate.ofEpochDay(Math.floorMod(days, DAYS_PER_CYCLE));
+        // The JVM prints the low 32 bits of a year, and has no year zero.
+        int year = (int) (Math.floorDiv(days, DAYS_PER_CYCLE) * 400 + date.getYear());
+        if (year <= 0) {
+            year--;
         }
-        LocalDate date = LocalDate.ofEpochDay(cycleParts[1].longValue());
-        BigInteger year = BigInteger.valueOf(date.getYear())
-                .add(cycleParts[0].multiply(BigInteger.valueOf(400)));
-        int wrappedYear = year.intValue();
-        int displayedYear = wrappedYear <= 0 ? wrappedYear - 1 : wrappedYear;
-        String digits = Long.toString(Math.abs((long) displayedYear));
-        while (digits.length() < 4) {
-            digits = "0" + digits;
-        }
+
         StringBuilder out = new StringBuilder();
-        if (displayedYear < 0) {
+        if (year < 0) {
             out.append('-');
         }
-        out.append(digits).append('-');
-        appendTwo(out, date.getMonthValue());
-        out.append('-');
-        appendTwo(out, date.getDayOfMonth());
-        out.append('T');
-        long secondOfDay = dayParts[1].divide(NANOS_PER_SECOND).longValue();
-        appendTwo(out, (int) (secondOfDay / 3600));
-        out.append(':');
-        appendTwo(out, (int) (secondOfDay / 60 % 60));
-        out.append(':');
-        appendTwo(out, (int) (secondOfDay % 60));
-        int fraction = dayParts[1].remainder(NANOS_PER_SECOND).intValue();
-        if (fraction != 0) {
-            String digitsOfSecond = Integer.toString(fraction + 1_000_000_000).substring(1);
-            int end = digitsOfSecond.length();
-            while (digitsOfSecond.charAt(end - 1) == '0') {
-                end--;
+        // At least four digits, as two pairs.
+        appendTwo(out, Math.abs(year) / 100);
+        appendTwo(out, Math.abs(year) % 100);
+        appendTwo(out.append('-'), date.getMonthValue());
+        appendTwo(out.append('-'), date.getDayOfMonth());
+        appendTwo(out.append('T'), second / 3600);
+        appendTwo(out.append(':'), second / 60 % 60);
+        appendTwo(out.append(':'), second % 60);
+        if (fraction > 0) {
+            out.append('.');
+            // Digit by digit, ending at the last one that is not zero.
+            for (int place = 100_000_000; fraction > 0; place /= 10) {
+                out.append((char) ('0' + fraction / place));
+                fraction %= place;
             }
-            out.append('.').append(digitsOfSecond, 0, end);
         }
         return out.append('Z').toString();
     }

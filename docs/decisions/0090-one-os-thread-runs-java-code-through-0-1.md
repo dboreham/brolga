@@ -129,3 +129,7 @@ A compiled poll that finds the signal no longer stops its task. It begins the sh
 ## Amendment, 2026-12-15 (decision 0135, stage 2, issue 326)
 
 During the shutdown of a program with a hook, threads take turns of 10 ms at their own polls, and a ready hook goes first at the end of each turn. A blocking read, write or sleep then lets the other threads run while it waits. Before the shutdown, choice 3 stands as written.
+
+## Amendment, 2026-12-23 (decision 0182, issue 163)
+
+Regular files stay direct calls on the thread that runs Java. A helper thread makes a name lookup, the opening of a FIFO and a close with a positive linger.

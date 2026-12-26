@@ -109,7 +109,10 @@ public class DoubleSummaryStatistics implements DoubleConsumer {
 
     @Override
     public String toString() {
-        return String.format("%s{count=%d, sum=%f, min=%f, average=%f, max=%f}", getClass().getSimpleName(),
-                getCount(), getSum(), getMin(), getAverage(), getMax());
+        StringBuilder text = new StringBuilder(getClass().getSimpleName());
+        // The formatter writes the default locale's digits and decimal separator.
+        new Formatter(text).format("{count=%d, sum=%f, min=%f, average=%f, max=%f}",
+                count, getSum(), min, getAverage(), max);
+        return text.toString();
     }
 }

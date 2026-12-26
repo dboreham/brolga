@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Spliterator;
+import java.util.function.BiConsumer;
 import java.util.function.DoubleFunction;
 import java.util.function.LongFunction;
 import java.util.function.Consumer;
@@ -59,11 +60,21 @@ final class ObjStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         Receiver<T> wrap(Receiver<? super T> r) {
             return new Receiver<>() {
                 @Override
                 public boolean take(T item) {
                     return !predicate.test(item) || r.take(item);
+                }
+
+                @Override
+                public boolean offer(T item) {
+                    return !predicate.test(item) || r.offer(item);
                 }
 
                 @Override
@@ -101,6 +112,11 @@ final class ObjStages {
                 }
 
                 @Override
+                public boolean offer(In item) {
+                    return r.offer(mapper.apply(item));
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -117,6 +133,11 @@ final class ObjStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         long knownSize() {
             return up.knownSize();
         }
@@ -128,6 +149,12 @@ final class ObjStages {
                 public boolean take(T item) {
                     action.accept(item);
                     return r.take(item);
+                }
+
+                @Override
+                public boolean offer(T item) {
+                    action.accept(item);
+                    return r.offer(item);
                 }
 
                 @Override
@@ -151,6 +178,12 @@ final class ObjStages {
             this.keeps = keeps;
         }
 
+        /** boxed, asLong and asDouble keep the order; a mapper's results have none. */
+        @Override
+        boolean inNaturalOrder() {
+            return (keeps & Spliterator.SORTED) != 0 && up.inNaturalOrder();
+        }
+
         @Override
         int ownCharacteristics() {
             return super.ownCharacteristics() & keeps;
@@ -161,6 +194,11 @@ final class ObjStages {
                 @Override
                 public boolean take(long item) {
                     return r.take(mapper.apply(item));
+                }
+
+                @Override
+                public boolean offer(long item) {
+                    return r.offer(mapper.apply(item));
                 }
 
                 @Override
@@ -204,6 +242,12 @@ final class ObjStages {
             this.keeps = keeps;
         }
 
+        /** boxed keeps the order; a mapper's results have none. */
+        @Override
+        boolean inNaturalOrder() {
+            return (keeps & Spliterator.SORTED) != 0 && up.inNaturalOrder();
+        }
+
         @Override
         int ownCharacteristics() {
             return super.ownCharacteristics() & keeps;
@@ -214,6 +258,11 @@ final class ObjStages {
                 @Override
                 public boolean take(double item) {
                     return r.take(mapper.apply(item));
+                }
+
+                @Override
+                public boolean offer(double item) {
+                    return r.offer(mapper.apply(item));
                 }
 
                 @Override
@@ -254,6 +303,11 @@ final class ObjStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         int ownCharacteristics() {
             return super.ownCharacteristics() & (Spliterator.ORDERED | Spliterator.SORTED) | Spliterator.DISTINCT;
         }
@@ -272,6 +326,11 @@ final class ObjStages {
                 }
 
                 @Override
+                public boolean offer(T item) {
+                    return !seen.add(item) || r.offer(item);
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -283,10 +342,28 @@ final class ObjStages {
     static final class Sorted<T> extends Stage<T, T> {
         private final Comparator<? super T> comparator;
 
+        /** Nothing below takes an element. The input is still read and sorted. */
+        private boolean untaken;
+
         /** A null comparator means natural order. */
         Sorted(ObjPipe<T> up, Comparator<? super T> comparator) {
             super(up);
             this.comparator = comparator;
+        }
+
+        /** A natural sort of elements already in natural order passes them on, as on the JVM. */
+        private boolean passesOn() {
+            return comparator == null && up.inNaturalOrder();
+        }
+
+        @Override
+        boolean inNaturalOrder() {
+            return comparator == null;
+        }
+
+        @Override
+        boolean isBarrier() {
+            return !passesOn();
         }
 
         @Override
@@ -302,11 +379,20 @@ final class ObjStages {
 
         @Override
         void pushNone(Receiver<? super T> r) {
+            if (passesOn()) {
+                up.pushNone(r);
+                return;
+            }
+            untaken = true;
             up.push(wrap(r));
         }
 
         @Override
+        @SuppressWarnings("unchecked")
         Receiver<T> wrap(Receiver<? super T> r) {
+            if (passesOn()) {
+                return (Receiver<T>) r;
+            }
             return new Receiver<>() {
                 private Object[] items = new Object[16];
                 private int n;
@@ -325,7 +411,10 @@ final class ObjStages {
                 public void done() {
                     T[] sorted = (T[]) items;
                     Arrays.sort(sorted, 0, n, comparator);
-                    for (int i = 0; i < n && r.take(sorted[i]); i++) {
+                    int count = untaken ? 0 : n;
+                    // Each goes once, also when an iterator ends the source again after a throw.
+                    n = 0;
+                    for (int i = 0; i < count && r.take(sorted[i]); i++) {
                     }
                     r.done();
                 }
@@ -339,6 +428,16 @@ final class ObjStages {
         Limit(ObjPipe<T> up, long max) {
             super(up);
             this.max = max;
+        }
+
+        @Override
+        boolean isLimitZero() {
+            return max == 0;
+        }
+
+        @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
         }
 
         @Override
@@ -356,6 +455,19 @@ final class ObjStages {
             }
         }
 
+        /** limit(0) reads nothing from a source, so its one step only ends the stages. */
+        @Override
+        Cursor cursor(Receiver<? super T> r) {
+            if (max != 0) {
+                return up.cursor(wrap(r));
+            }
+            Receiver<T> sink = wrap(r);
+            return () -> {
+                up.pushNone(sink);
+                return false;
+            };
+        }
+
         @Override
         Receiver<T> wrap(Receiver<? super T> r) {
             return new Receiver<>() {
@@ -368,6 +480,15 @@ final class ObjStages {
                     }
                     taken++;
                     return r.take(item) && taken < max;
+                }
+
+                @Override
+                public boolean offer(T item) {
+                    if (taken == max) {
+                        return false;
+                    }
+                    taken++;
+                    return r.offer(item) && taken < max;
                 }
 
                 @Override
@@ -384,6 +505,11 @@ final class ObjStages {
         Skip(ObjPipe<T> up, long n) {
             super(up);
             this.n = n;
+        }
+
+        @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
         }
 
         @Override
@@ -406,6 +532,15 @@ final class ObjStages {
                 }
 
                 @Override
+                public boolean offer(T item) {
+                    if (skipped < n) {
+                        skipped++;
+                        return true;
+                    }
+                    return r.offer(item);
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -423,11 +558,28 @@ final class ObjStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         Receiver<T> wrap(Receiver<? super T> r) {
             return new Receiver<>() {
+                /** Set by offer only: take's caller does not come back after a false. */
+                private boolean ended;
+
                 @Override
                 public boolean take(T item) {
                     return predicate.test(item) && r.take(item);
+                }
+
+                @Override
+                public boolean offer(T item) {
+                    if (ended || !predicate.test(item)) {
+                        ended = true;
+                        return false;
+                    }
+                    return r.offer(item);
                 }
 
                 @Override
@@ -447,6 +599,11 @@ final class ObjStages {
         }
 
         @Override
+        boolean inNaturalOrder() {
+            return up.inNaturalOrder();
+        }
+
+        @Override
         Receiver<T> wrap(Receiver<? super T> r) {
             return new Receiver<>() {
                 private boolean dropping = true;
@@ -458,6 +615,15 @@ final class ObjStages {
                     }
                     dropping = false;
                     return r.take(item);
+                }
+
+                @Override
+                public boolean offer(T item) {
+                    if (dropping && predicate.test(item)) {
+                        return true;
+                    }
+                    dropping = false;
+                    return r.offer(item);
                 }
 
                 @Override
@@ -503,6 +669,22 @@ final class ObjStages {
                 }
 
                 @Override
+                public boolean offer(In item) {
+                    if (!forward.stopped) {
+                        return take(item);
+                    }
+                    Stream<? extends Out> inner = mapper.apply(item);
+                    if (inner != null) {
+                        try {
+                            feed(inner, new Forward<>(new Refusing<>(), state));
+                        } finally {
+                            inner.close();
+                        }
+                    }
+                    return false;
+                }
+
+                @Override
                 public void done() {
                     r.done();
                 }
@@ -523,6 +705,12 @@ final class ObjStages {
             this.keeps = keeps;
         }
 
+        /** boxed, asLong and asDouble keep the order; a mapper's results have none. */
+        @Override
+        boolean inNaturalOrder() {
+            return (keeps & Spliterator.SORTED) != 0 && up.inNaturalOrder();
+        }
+
         @Override
         int ownCharacteristics() {
             return super.ownCharacteristics() & keeps;
@@ -533,6 +721,11 @@ final class ObjStages {
                 @Override
                 public boolean take(int item) {
                     return r.take(mapper.apply(item));
+                }
+
+                @Override
+                public boolean offer(int item) {
+                    return r.offer(mapper.apply(item));
                 }
 
                 @Override
@@ -563,11 +756,42 @@ final class ObjStages {
         }
     }
 
+    /** Passes on what the mapper gives while its call runs, also what the stages behind no longer want. */
+    static final class MapMulti<In, Out> extends Stage<In, Out> {
+        private final BiConsumer<? super In, ? super Consumer<Out>> mapper;
+
+        MapMulti(ObjPipe<In> up, BiConsumer<? super In, ? super Consumer<Out>> mapper) {
+            super(up);
+            this.mapper = mapper;
+        }
+
+        @Override
+        int ownCharacteristics() {
+            return super.ownCharacteristics() & MAPPED;
+        }
+
+        @Override
+        Receiver<In> wrap(Receiver<? super Out> r) {
+            Emitter<Out> emitter = new Emitter<>(r);
+            return new Receiver<>() {
+                @Override
+                public boolean take(In item) {
+                    mapper.accept(item, emitter);
+                    return emitter.wanted;
+                }
+
+                @Override
+                public void done() {
+                    r.done();
+                }
+            };
+        }
+    }
+
     /** Passes elements of a nested stream on, without passing on its done(). */
-    static final class Forward<T> implements Receiver<T> {
+    static final class Forward<T> extends Pipe.Forwarding implements Receiver<T> {
         private final Receiver<? super T> r;
         final PipeState reader;
-        boolean stopped;
 
         /** reader is the state of the pipeline the elements are passed to. */
         Forward(Receiver<? super T> r, PipeState reader) {
@@ -585,7 +809,43 @@ final class ObjStages {
         }
 
         @Override
+        public boolean offer(T item) {
+            return !stopped && take(item);
+        }
+
+        @Override
         public void done() {
+        }
+    }
+
+    /** Takes nothing, for a nested stream read after the stages below have stopped. */
+    private static final class Refusing<T> implements Receiver<T> {
+        @Override
+        public boolean take(T item) {
+            return false;
+        }
+
+        @Override
+        public void done() {
+        }
+    }
+
+    /** The consumer a mapMulti mapper gets. It passes each element on as it is given one. */
+    static final class Emitter<T> implements Consumer<T> {
+        private final Receiver<? super T> r;
+
+        /** False once the stages behind want no more. The mapper's call still runs to its end. */
+        boolean wanted = true;
+
+        Emitter(Receiver<? super T> r) {
+            this.r = r;
+        }
+
+        @Override
+        public void accept(T item) {
+            if (!r.offer(item)) {
+                wanted = false;
+            }
         }
     }
 

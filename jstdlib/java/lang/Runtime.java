@@ -208,25 +208,14 @@ public class Runtime {
             return !s.isEmpty();
         }
 
+        /** Compares two strings of digits as numbers of any size. */
         private static int compareUnsignedDecimal(String a, String b) {
-            int ai = 0;
-            while (ai < a.length() - 1 && a.charAt(ai) == '0') {
-                ai++;
-            }
-            int bi = 0;
-            while (bi < b.length() - 1 && b.charAt(bi) == '0') {
-                bi++;
-            }
-            int alen = a.length() - ai;
-            int blen = b.length() - bi;
-            if (alen != blen) {
-                return alen < blen ? -1 : 1;
-            }
-            for (int i = 0; i < alen; i++) {
-                char ac = a.charAt(ai + i);
-                char bc = b.charAt(bi + i);
-                if (ac != bc) {
-                    return ac < bc ? -1 : 1;
+            // From the highest place either has, where a missing digit counts as 0.
+            for (int place = Math.max(a.length(), b.length()); place > 0; place--) {
+                char x = place <= a.length() ? a.charAt(a.length() - place) : '0';
+                char y = place <= b.length() ? b.charAt(b.length() - place) : '0';
+                if (x != y) {
+                    return x < y ? -1 : 1;
                 }
             }
             return 0;

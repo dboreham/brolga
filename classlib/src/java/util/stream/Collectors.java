@@ -178,22 +178,26 @@ public final class Collectors {
             Function<? super T, ? extends K> classifier, Supplier<M> mapFactory,
             Collector<? super T, A, D> downstream) {
         Supplier<A> containers = downstream.supplier();
-        BiConsumer<? super A, ? super T> into = downstream.accumulator();
+        BiConsumer<A, ? super T> into = downstream.accumulator();
+        BinaryOperator<A> combine = downstream.combiner();
+        boolean identity = downstream.characteristics().contains(Collector.Characteristics.IDENTITY_FINISH);
+        // Null when a container already is its own result.
+        Function<A, D> finish = identity ? null : downstream.finisher();
+        // Made once, not for each element.
+        Function<K, A> fresh = key -> containers.get();
         BiConsumer<Map<K, A>, T> accumulator = (map, item) -> {
             K key = Objects.requireNonNull(classifier.apply(item), "element cannot be mapped to a null key");
-            into.accept(map.computeIfAbsent(key, k -> containers.get()), item);
+            into.accept(map.computeIfAbsent(key, fresh), item);
         };
-        BinaryOperator<Map<K, A>> combiner = mergingMaps(downstream.combiner());
-        Supplier<Map<K, A>> factory = (Supplier<Map<K, A>>) (Supplier<?>) mapFactory;
-        if (downstream.characteristics().contains(Collector.Characteristics.IDENTITY_FINISH)) {
-            return new CollectorImpl<T, Map<K, A>, M>(factory, accumulator, combiner, m -> (M) m,
-                    CollectorImpl.characteristics(true));
-        }
-        Function<A, A> finish = (Function<A, A>) downstream.finisher();
-        return new CollectorImpl<T, Map<K, A>, M>(factory, accumulator, combiner, m -> {
-            m.replaceAll((k, v) -> finish.apply(v));
-            return (M) m;
-        }, CollectorImpl.characteristics(false));
+        // Until the finisher runs, the map holds containers under the type the factory gives its values.
+        Function<Map<K, A>, M> finisher = map -> {
+            if (finish != null) {
+                map.replaceAll((key, container) -> (A) finish.apply(container));
+            }
+            return (M) map;
+        };
+        return new CollectorImpl<T, Map<K, A>, M>((Supplier<Map<K, A>>) (Supplier<?>) mapFactory, accumulator,
+                mergingMaps(combine), finisher, CollectorImpl.characteristics(identity));
     }
 
     @SuppressWarnings("unchecked")
@@ -301,11 +305,8 @@ public final class Collectors {
     }
 
     public static <T> Collector<T, ?, Long> summingLong(ToLongFunction<? super T> mapper) {
-        return Collector.<T, long[], Long>of(() -> new long[1], (sum, item) -> sum[0] += mapper.applyAsLong(item),
-                (a, b) -> {
-                    a[0] += b[0];
-                    return a;
-                }, sum -> sum[0]);
+        return Collector.<T, RunningSum, Long>of(RunningSum::new,
+                (sum, item) -> sum.addWhole(mapper.applyAsLong(item)), RunningSum::merge, RunningSum::wholeTotal);
     }
 
     /*
@@ -314,35 +315,24 @@ public final class Collectors {
      */
 
     public static <T> Collector<T, ?, Double> summingDouble(ToDoubleFunction<? super T> mapper) {
-        return Collector.<T, DoubleSum, Double>of(DoubleSum::new,
-                (sum, item) -> sum.add(mapper.applyAsDouble(item)), DoubleSum::merge, DoubleSum::total);
+        return Collector.<T, RunningSum, Double>of(RunningSum::new,
+                (sum, item) -> sum.add(mapper.applyAsDouble(item)), RunningSum::merge, RunningSum::total);
     }
 
     public static <T> Collector<T, ?, Double> averagingInt(ToIntFunction<? super T> mapper) {
-        return Collector.<T, long[], Double>of(() -> new long[2], (a, item) -> {
-            a[0] += mapper.applyAsInt(item);
-            a[1]++;
-        }, Collectors::addBoth, a -> a[1] == 0 ? 0.0 : (double) a[0] / a[1]);
+        return Collector.<T, RunningSum, Double>of(RunningSum::new,
+                (sum, item) -> sum.addWhole(mapper.applyAsInt(item)), RunningSum::merge, RunningSum::wholeAverage);
     }
 
     public static <T> Collector<T, ?, Double> averagingLong(ToLongFunction<? super T> mapper) {
-        return Collector.<T, long[], Double>of(() -> new long[2], (a, item) -> {
-            a[0] += mapper.applyAsLong(item);
-            a[1]++;
-        }, Collectors::addBoth, a -> a[1] == 0 ? 0.0 : (double) a[0] / a[1]);
+        return Collector.<T, RunningSum, Double>of(RunningSum::new,
+                (sum, item) -> sum.addWhole(mapper.applyAsLong(item)), RunningSum::merge, RunningSum::wholeAverage);
     }
 
     public static <T> Collector<T, ?, Double> averagingDouble(ToDoubleFunction<? super T> mapper) {
-        return Collector.<T, DoubleSum, Double>of(DoubleSum::new,
-                (sum, item) -> sum.add(mapper.applyAsDouble(item)), DoubleSum::merge,
+        return Collector.<T, RunningSum, Double>of(RunningSum::new,
+                (sum, item) -> sum.add(mapper.applyAsDouble(item)), RunningSum::merge,
                 sum -> sum.count == 0 ? 0.0 : sum.total() / sum.count);
-    }
-
-    /** Merges two sum-and-count pairs. */
-    private static long[] addBoth(long[] a, long[] b) {
-        a[0] += b[0];
-        a[1] += b[1];
-        return a;
     }
 
     public static <T> Collector<T, ?, IntSummaryStatistics> summarizingInt(ToIntFunction<? super T> mapper) {
@@ -586,13 +576,15 @@ public final class Collectors {
     }
 
     /**
-     * A sum with Kahan compensation, as {@link DoubleSummaryStatistics} keeps it. The plain sum
-     * answers when compensation turns an infinite sum into NaN.
+     * A sum and a count. Doubles add with Kahan compensation, as {@link DoubleSummaryStatistics}
+     * keeps its sum, and the plain sum answers when compensation turns an infinite sum into NaN.
+     * Ints and longs add exactly, wrapping as long addition does.
      */
-    private static final class DoubleSum {
+    private static final class RunningSum {
         private double sum;
         private double overshoot;
         private double plain;
+        private long whole;
         long count;
 
         void add(double value) {
@@ -601,16 +593,30 @@ public final class Collectors {
             compensate(value);
         }
 
-        DoubleSum merge(DoubleSum other) {
+        void addWhole(long value) {
+            count++;
+            whole += value;
+        }
+
+        RunningSum merge(RunningSum other) {
             count += other.count;
             plain += other.plain;
+            whole += other.whole;
             compensate(other.sum);
             compensate(-other.overshoot);
             return this;
         }
 
+        long wholeTotal() {
+            return whole;
+        }
+
         double total() {
             return Double.isNaN(sum) ? plain : sum;
+        }
+
+        double wholeAverage() {
+            return count == 0 ? 0.0 : (double) whole / count;
         }
 
         private void compensate(double value) {

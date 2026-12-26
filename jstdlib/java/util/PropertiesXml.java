@@ -104,26 +104,20 @@ final class PropertiesXml {
      * propagates.
      */
     static void load(Properties props, InputStream in) throws IOException {
-        Throwable failure = null;
         try {
             new Reading(props, in).document();
-        } catch (Throwable e) {
-            failure = e;
-            throw e;
-        } finally {
-            if (failure == null) {
+        } catch (Throwable failure) {
+            try {
                 in.close();
-            } else {
-                try {
-                    in.close();
-                } catch (Throwable e) {
-                    // The document's failure escapes; whatever close throws goes with it.
-                    if (e != failure) {
-                        failure.addSuppressed(e);
-                    }
+            } catch (Throwable fromClose) {
+                // A stream may throw the very exception its read threw, which cannot suppress itself.
+                if (fromClose != failure) {
+                    failure.addSuppressed(fromClose);
                 }
             }
+            throw failure;
         }
+        in.close();
     }
 
     private static final class Reading {

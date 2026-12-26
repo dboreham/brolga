@@ -19,6 +19,7 @@
  */
 package java.util;
 
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import java.util.Objects;
 
@@ -139,22 +140,36 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
         return new TListIteratorImpl(index, modCount);
     }
 
+    // Ends an edit that ran user code. It fails if that code changed the list, and otherwise counts the edit.
+    final void endBulkEdit(int expected) {
+        if (modCount != expected) {
+            throw new ConcurrentModificationException();
+        }
+        modCount++;
+    }
+
     static void checkInsertIndex(int index, int size) {
         if (index < 0 || index > size) {
-            throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
+            throw positionError(index, size);
         }
     }
 
+    static IndexOutOfBoundsException positionError(int index, int size) {
+        return new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
+    }
+
     static void checkSubListRange(int fromIndex, int toIndex, int size) {
-        if (fromIndex < 0) {
-            throw new IndexOutOfBoundsException("fromIndex = " + fromIndex);
+        if (fromIndex < 0 || toIndex > size || fromIndex > toIndex) {
+            throw subListError(fromIndex, toIndex, size);
         }
-        if (toIndex > size) {
-            throw new IndexOutOfBoundsException("toIndex = " + toIndex);
+    }
+
+    // An end outside the list is reported before ends in the wrong order, and the lower one first.
+    private static RuntimeException subListError(int fromIndex, int toIndex, int size) {
+        if (fromIndex >= 0 && toIndex <= size) {
+            return new IllegalArgumentException("fromIndex(" + fromIndex + ") > toIndex(" + toIndex + ")");
         }
-        if (fromIndex > toIndex) {
-            throw new IllegalArgumentException("fromIndex(" + fromIndex + ") > toIndex(" + toIndex + ")");
-        }
+        return new IndexOutOfBoundsException(fromIndex < 0 ? "fromIndex = " + fromIndex : "toIndex = " + toIndex);
     }
 
     @Override
@@ -284,6 +299,9 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
 
     private static class SubAbstractList<E> extends AbstractList<E> {
         private final AbstractList<E> fullList;
+
+        // fullList where that is a view too, and null otherwise.
+        private final SubAbstractList<E> outer;
         private int offset;
         private int size;
 
@@ -364,6 +382,7 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
         SubAbstractList(AbstractList<E> list, int start, int end) {
             super();
             fullList = list;
+            outer = list instanceof SubAbstractList<E> sub ? sub : null;
             modCount = fullList.modCount;
             offset = start;
             size = end - start;
@@ -374,8 +393,8 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
             if (modCount != fullList.modCount) {
                 throw new ConcurrentModificationException();
             }
-            if (fullList instanceof SubAbstractList<E> parent) {
-                parent.checkModCount();
+            if (outer != null) {
+                outer.checkModCount();
             }
         }
 
@@ -383,9 +402,8 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
         public void add(int location, E object) {
             checkInsertIndex(location, size);
             checkModCount();
-            fullList.add(location + offset, object);
-            size++;
-            modCount = fullList.modCount;
+            fullList.add(offset + location, object);
+            sizeChanged(true);
         }
 
         @Override
@@ -396,7 +414,7 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
                 return false;
             }
             checkModCount();
-            fullList.addAll(location + offset, collection);
+            fullList.addAll(offset + location, collection);
             size += added;
             modCount = fullList.modCount;
             return true;
@@ -411,7 +429,60 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
         public E get(int location) {
             Objects.checkIndex(location, size);
             checkModCount();
-            return fullList.get(location + offset);
+            return fullList.get(offset + location);
+        }
+
+        // A view of an ArrayList reads its array, and so checks for a change once after a traversal.
+        @Override
+        public Spliterator<E> spliterator() {
+            AbstractList<E> root = fullList;
+            int start = offset;
+            while (root instanceof SubAbstractList<E> sub) {
+                start += sub.offset;
+                root = sub.fullList;
+            }
+            if (!(root instanceof ArrayList<E> array)) {
+                return super.spliterator();
+            }
+            int from = start;
+            return new IndexSpliterator<>(new IndexSpliterator.Source<E>() {
+                // The array the traversal began on, so a list that grows under it is read as before.
+                private Object[] items;
+
+                @Override
+                public int size() {
+                    return SubAbstractList.this.size;
+                }
+
+                @Override
+                public int modCount() {
+                    checkModCount();
+                    return SubAbstractList.this.modCount;
+                }
+
+                @Override
+                @SuppressWarnings("unchecked")
+                public E get(int index) {
+                    if (items == null) {
+                        items = array.__jrtArray();
+                    }
+                    if (from + index >= items.length) {
+                        throw new ConcurrentModificationException();
+                    }
+                    return (E) items[from + index];
+                }
+            }, __jrtCharacteristics());
+        }
+
+        @Override
+        public Stream<E> __jrtStream() {
+            AbstractList<E> root = fullList;
+            while (root instanceof SubAbstractList<E> sub) {
+                root = sub.fullList;
+            }
+            return root instanceof ArrayList
+                    ? Stream.__jrtFromTraversal(this, action -> spliterator().forEachRemaining(action))
+                    : super.__jrtStream();
         }
 
         @Override
@@ -423,23 +494,22 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
         public ListIterator<E> listIterator(int location) {
             checkModCount();
             checkInsertIndex(location, size);
-            return new SubAbstractListIterator<>(fullList.listIterator(location + offset), this, offset, size);
+            return new SubAbstractListIterator<>(fullList.listIterator(offset + location), this, offset, size);
         }
 
         @Override
         public E remove(int location) {
             Objects.checkIndex(location, size);
             checkModCount();
-            E result = fullList.remove(location + offset);
-            size--;
-            modCount = fullList.modCount;
-            return result;
+            E removed = fullList.remove(offset + location);
+            sizeChanged(false);
+            return removed;
         }
 
         @Override
         protected void removeRange(int start, int end) {
             checkModCount();
-            fullList.removeRange(start + offset, end + offset);
+            fullList.removeRange(offset + start, offset + end);
             size -= end - start;
             modCount = fullList.modCount;
         }
@@ -448,7 +518,7 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
         public E set(int location, E object) {
             Objects.checkIndex(location, size);
             checkModCount();
-            return fullList.set(location + offset, object);
+            return fullList.set(offset + location, object);
         }
 
         @Override
@@ -459,6 +529,7 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
 
         @Override
         public List<E> subList(int fromIndex, int toIndex) {
+            // The size field, so that a view which is out of date can still be divided, as on the JVM.
             checkSubListRange(fromIndex, toIndex, size);
             if (this instanceof RandomAccess) {
                 return new SubAbstractListRandomAccess<>(this, fromIndex, toIndex);
@@ -481,34 +552,78 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
     @Override
     public Stream<E> __jrtStream() {
         if (!(this instanceof RandomAccess)) {
-            return Stream.__jrtFromCollection(this);
+            return super.__jrtStream();
         }
-        return Stream.__jrtFromCollection(new StreamElements<E>(this) {
-            @Override
-            public int size() {
-                return AbstractList.this.size();
-            }
+        Positions positions = new Positions();
+        return Stream.__jrtFromTraversal(positions, positions);
+    }
 
-            @Override
-            public Iterator<E> iterator() {
-                return new Iterator<E>() {
-                    private final int expected = AbstractList.this.modCount;
-                    private int index;
+    /** The list's elements for its stream, read by position, and the whole traversal of them. */
+    private final class Positions extends StreamElements<E> implements Consumer<Consumer<E>> {
+        // What size() last answered, or -1.
+        private int asked = -1;
 
-                    @Override
-                    public boolean hasNext() {
-                        return index != AbstractList.this.size();
+        Positions() {
+            super(AbstractList.this);
+        }
+
+        @Override
+        public int size() {
+            return asked = AbstractList.this.size();
+        }
+
+        // Where a traversal ends. The stream may have asked already, and the list is asked once.
+        private int end() {
+            return asked >= 0 ? asked : size();
+        }
+
+        @Override
+        public Iterator<E> iterator() {
+            return new Iterator<E>() {
+                private final int expected = AbstractList.this.modCount;
+                private final int count = end();
+                private int next;
+
+                @Override
+                public boolean hasNext() {
+                    return next < count;
+                }
+
+                @Override
+                public E next() {
+                    if (next >= count) {
+                        throw new NoSuchElementException();
                     }
-
-                    @Override
-                    public E next() {
-                        if (AbstractList.this.modCount != expected) {
-                            throw new ConcurrentModificationException();
-                        }
-                        return get(index++);
+                    E element = at(next++);
+                    if (AbstractList.this.modCount != expected) {
+                        throw new ConcurrentModificationException();
                     }
-                };
+                    return element;
+                }
+            };
+        }
+
+        @Override
+        public void accept(Consumer<E> action) {
+            int expected = AbstractList.this.modCount;
+            int count = end();
+
+            // A change is reported after the traversal, unless it takes a position away first.
+            for (int i = 0; i < count; i++) {
+                action.accept(at(i));
             }
-        });
+            if (AbstractList.this.modCount != expected) {
+                throw new ConcurrentModificationException();
+            }
+        }
+
+        // A position the list had on entry and now refuses means that the list has changed.
+        private E at(int index) {
+            try {
+                return AbstractList.this.get(index);
+            } catch (IndexOutOfBoundsException e) {
+                throw new ConcurrentModificationException();
+            }
+        }
     }
 }

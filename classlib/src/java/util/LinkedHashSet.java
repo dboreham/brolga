@@ -37,7 +37,7 @@ public class LinkedHashSet<E> extends HashSet<E> implements SequencedSet<E>, Clo
 
     @SuppressWarnings("this-escape")
     public LinkedHashSet(Collection<? extends E> collection) {
-        super(new LinkedHashMap<>(HashMap.capacity(Math.max(collection.size(), 12))));
+        super(new LinkedHashMap<>(Math.max(HashMap.capacity(collection.size()), 16)));
         addAll(collection);
     }
 

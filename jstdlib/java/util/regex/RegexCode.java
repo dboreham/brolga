@@ -35,8 +35,8 @@ final class RegexCode {
     static final int ATOMIC_END = 12;
     /**
      * negative direction minLength maxLength next: a lookaround whose body follows. Direction is
-     * AHEAD, BEHIND, or BEHIND_BY_CODE_POINTS, where the body's lengths are measured back from
-     * the position in code points.
+     * AHEAD, BEHIND, or BEHIND_BY_CODE_POINTS. A lookbehind's lengths are in code points: the
+     * last measures both back from the position, BEHIND only the longest.
      */
     static final int LOOK = 13;
     static final int AHEAD = 0;

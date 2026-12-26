@@ -32,7 +32,6 @@ import java.util.function.LongConsumer;
  * - an iterator with a size adds them unless CONCURRENT is given;
  * - an iterator without a size clears them;
  * - AbstractSpliterator adds SUBSIZED when SIZED is given.
- * No spliterator here splits: trySplit returns null, which the Spliterator contract allows.
  */
 public final class Spliterators {
     private static final int SIZED_SUBSIZED = Spliterator.SIZED | Spliterator.SUBSIZED;
@@ -104,6 +103,7 @@ public final class Spliterators {
     }
 
     private static ArrayIndexOutOfBoundsException invalidRange(int fromIndex, int toIndex) {
+        // Ends in the wrong order are named together; otherwise the one outside the array is.
         if (fromIndex > toIndex) {
             return new ArrayIndexOutOfBoundsException("origin(" + fromIndex + ") > fence(" + toIndex + ")");
         }
@@ -223,32 +223,34 @@ public final class Spliterators {
     public static <T> Iterator<T> iterator(Spliterator<? extends T> spliterator) {
         Objects.requireNonNull(spliterator);
         return new Iterator<T>() {
-            private boolean ready;
-            private T next;
+            private final Consumer<T> fill = value -> slot = value;
+            /** The element taken ahead for next(), or {@code fill}, which no source can hold. */
+            private Object slot = fill;
 
             @Override
             public boolean hasNext() {
-                if (!ready) {
-                    ready = spliterator.tryAdvance(e -> next = e);
+                if (slot == fill) {
+                    spliterator.tryAdvance(fill);
                 }
-                return ready;
+                return slot != fill;
             }
 
             @Override
+            @SuppressWarnings("unchecked")
             public T next() {
                 if (!hasNext()) {
                     throw new NoSuchElementException();
                 }
-                ready = false;
-                T e = next;
-                next = null;
-                return e;
+                T element = (T) slot;
+                slot = fill;
+                return element;
             }
 
+            /** The element held goes first, and the rest is the spliterator's own traversal. */
             @Override
             public void forEachRemaining(Consumer<? super T> action) {
                 Objects.requireNonNull(action);
-                if (ready) {
+                if (slot != fill) {
                     action.accept(next());
                 }
                 spliterator.forEachRemaining(action);
@@ -258,16 +260,15 @@ public final class Spliterators {
 
     public static PrimitiveIterator.OfInt iterator(Spliterator.OfInt spliterator) {
         Objects.requireNonNull(spliterator);
+        // A part with room for one holds the element taken ahead for nextInt().
+        IntPart ahead = new IntPart(1);
         return new PrimitiveIterator.OfInt() {
-            private boolean ready;
-            private int next;
-
             @Override
             public boolean hasNext() {
-                if (!ready) {
-                    ready = spliterator.tryAdvance((IntConsumer) e -> next = e);
+                if (ahead.n == 0) {
+                    spliterator.tryAdvance((IntConsumer) ahead);
                 }
-                return ready;
+                return ahead.n != 0;
             }
 
             @Override
@@ -275,14 +276,14 @@ public final class Spliterators {
                 if (!hasNext()) {
                     throw new NoSuchElementException();
                 }
-                ready = false;
-                return next;
+                ahead.n = 0;
+                return ahead.items[0];
             }
 
             @Override
             public void forEachRemaining(IntConsumer action) {
                 Objects.requireNonNull(action);
-                if (ready) {
+                if (ahead.n != 0) {
                     action.accept(nextInt());
                 }
                 spliterator.forEachRemaining(action);
@@ -292,16 +293,15 @@ public final class Spliterators {
 
     public static PrimitiveIterator.OfLong iterator(Spliterator.OfLong spliterator) {
         Objects.requireNonNull(spliterator);
+        // A part with room for one holds the element taken ahead for nextLong().
+        LongPart ahead = new LongPart(1);
         return new PrimitiveIterator.OfLong() {
-            private boolean ready;
-            private long next;
-
             @Override
             public boolean hasNext() {
-                if (!ready) {
-                    ready = spliterator.tryAdvance((LongConsumer) e -> next = e);
+                if (ahead.n == 0) {
+                    spliterator.tryAdvance((LongConsumer) ahead);
                 }
-                return ready;
+                return ahead.n != 0;
             }
 
             @Override
@@ -309,14 +309,14 @@ public final class Spliterators {
                 if (!hasNext()) {
                     throw new NoSuchElementException();
                 }
-                ready = false;
-                return next;
+                ahead.n = 0;
+                return ahead.items[0];
             }
 
             @Override
             public void forEachRemaining(LongConsumer action) {
                 Objects.requireNonNull(action);
-                if (ready) {
+                if (ahead.n != 0) {
                     action.accept(nextLong());
                 }
                 spliterator.forEachRemaining(action);
@@ -326,16 +326,15 @@ public final class Spliterators {
 
     public static PrimitiveIterator.OfDouble iterator(Spliterator.OfDouble spliterator) {
         Objects.requireNonNull(spliterator);
+        // A part with room for one holds the element taken ahead for nextDouble().
+        DoublePart ahead = new DoublePart(1);
         return new PrimitiveIterator.OfDouble() {
-            private boolean ready;
-            private double next;
-
             @Override
             public boolean hasNext() {
-                if (!ready) {
-                    ready = spliterator.tryAdvance((DoubleConsumer) e -> next = e);
+                if (ahead.n == 0) {
+                    spliterator.tryAdvance((DoubleConsumer) ahead);
                 }
-                return ready;
+                return ahead.n != 0;
             }
 
             @Override
@@ -343,14 +342,14 @@ public final class Spliterators {
                 if (!hasNext()) {
                     throw new NoSuchElementException();
                 }
-                ready = false;
-                return next;
+                ahead.n = 0;
+                return ahead.items[0];
             }
 
             @Override
             public void forEachRemaining(DoubleConsumer action) {
                 Objects.requireNonNull(action);
-                if (ready) {
+                if (ahead.n != 0) {
                     action.accept(nextDouble());
                 }
                 spliterator.forEachRemaining(action);
@@ -373,9 +372,18 @@ public final class Spliterators {
             this.characteristics = additionalCharacteristics | SIZED_SUBSIZED;
         }
 
+        /** A part split off another, with the characteristics and the estimate it is given. */
+        private ArraySpliterator(Object[] array, int index, int fence, int characteristics, long estimate) {
+            this.array = array;
+            this.index = index;
+            this.fence = fence;
+            this.characteristics = characteristics;
+            this.estimate = estimate;
+        }
+
         /** Makes this the part of a source of unknown size, which reports half its estimate. */
         void unsized(int sourceCharacteristics) {
-            characteristics = sourceCharacteristics;
+            characteristics = sourceCharacteristics & ~SIZED_SUBSIZED;
             estimate = Long.MAX_VALUE >>> 1;
         }
 
@@ -401,19 +409,20 @@ public final class Spliterators {
 
         @Override
         public Spliterator<T> trySplit() {
-            int from = index;
-            int mid = (from + fence) >>> 1;
-            if (from >= mid) {
+            // The part split off takes the lower half, which is the smaller one of an odd count.
+            int half = (fence - index) >>> 1;
+            if (half == 0) {
                 return null;
             }
-            index = mid;
-            ArraySpliterator<T> part = new ArraySpliterator<>(array, from, mid, 0);
-            part.characteristics = characteristics;
-            if (estimate >= 0) {
-                part.estimate = estimate >>> 1;
-                estimate -= part.estimate;
+            // A range that tells its size needs no estimate. One that stands for an unknown number
+            // gives the part half of it and keeps the rest.
+            long given = estimate < 0 ? -1 : estimate >>> 1;
+            if (given > 0) {
+                estimate -= given;
             }
-            return part;
+            ArraySpliterator<T> prefix = new ArraySpliterator<>(array, index, index + half, characteristics, given);
+            index += half;
+            return prefix;
         }
 
         @Override
@@ -447,9 +456,18 @@ public final class Spliterators {
             this.characteristics = additionalCharacteristics | SIZED_SUBSIZED;
         }
 
+        /** A part split off another, with the characteristics and the estimate it is given. */
+        private IntArraySpliterator(int[] array, int index, int fence, int characteristics, long estimate) {
+            this.array = array;
+            this.index = index;
+            this.fence = fence;
+            this.characteristics = characteristics;
+            this.estimate = estimate;
+        }
+
         /** Makes this the part of a source of unknown size, which reports half its estimate. */
         void unsized(int sourceCharacteristics) {
-            characteristics = sourceCharacteristics;
+            characteristics = sourceCharacteristics & ~SIZED_SUBSIZED;
             estimate = Long.MAX_VALUE >>> 1;
         }
 
@@ -473,19 +491,20 @@ public final class Spliterators {
 
         @Override
         public Spliterator.OfInt trySplit() {
-            int from = index;
-            int mid = (from + fence) >>> 1;
-            if (from >= mid) {
+            // The part split off takes the lower half, which is the smaller one of an odd count.
+            int half = (fence - index) >>> 1;
+            if (half == 0) {
                 return null;
             }
-            index = mid;
-            IntArraySpliterator part = new IntArraySpliterator(array, from, mid, 0);
-            part.characteristics = characteristics;
-            if (estimate >= 0) {
-                part.estimate = estimate >>> 1;
-                estimate -= part.estimate;
+            // A range that tells its size needs no estimate. One that stands for an unknown number
+            // gives the part half of it and keeps the rest.
+            long given = estimate < 0 ? -1 : estimate >>> 1;
+            if (given > 0) {
+                estimate -= given;
             }
-            return part;
+            IntArraySpliterator prefix = new IntArraySpliterator(array, index, index + half, characteristics, given);
+            index += half;
+            return prefix;
         }
 
         @Override
@@ -519,9 +538,18 @@ public final class Spliterators {
             this.characteristics = additionalCharacteristics | SIZED_SUBSIZED;
         }
 
+        /** A part split off another, with the characteristics and the estimate it is given. */
+        private LongArraySpliterator(long[] array, int index, int fence, int characteristics, long estimate) {
+            this.array = array;
+            this.index = index;
+            this.fence = fence;
+            this.characteristics = characteristics;
+            this.estimate = estimate;
+        }
+
         /** Makes this the part of a source of unknown size, which reports half its estimate. */
         void unsized(int sourceCharacteristics) {
-            characteristics = sourceCharacteristics;
+            characteristics = sourceCharacteristics & ~SIZED_SUBSIZED;
             estimate = Long.MAX_VALUE >>> 1;
         }
 
@@ -545,19 +573,20 @@ public final class Spliterators {
 
         @Override
         public Spliterator.OfLong trySplit() {
-            int from = index;
-            int mid = (from + fence) >>> 1;
-            if (from >= mid) {
+            // The part split off takes the lower half, which is the smaller one of an odd count.
+            int half = (fence - index) >>> 1;
+            if (half == 0) {
                 return null;
             }
-            index = mid;
-            LongArraySpliterator part = new LongArraySpliterator(array, from, mid, 0);
-            part.characteristics = characteristics;
-            if (estimate >= 0) {
-                part.estimate = estimate >>> 1;
-                estimate -= part.estimate;
+            // A range that tells its size needs no estimate. One that stands for an unknown number
+            // gives the part half of it and keeps the rest.
+            long given = estimate < 0 ? -1 : estimate >>> 1;
+            if (given > 0) {
+                estimate -= given;
             }
-            return part;
+            LongArraySpliterator prefix = new LongArraySpliterator(array, index, index + half, characteristics, given);
+            index += half;
+            return prefix;
         }
 
         @Override
@@ -591,9 +620,18 @@ public final class Spliterators {
             this.characteristics = additionalCharacteristics | SIZED_SUBSIZED;
         }
 
+        /** A part split off another, with the characteristics and the estimate it is given. */
+        private DoubleArraySpliterator(double[] array, int index, int fence, int characteristics, long estimate) {
+            this.array = array;
+            this.index = index;
+            this.fence = fence;
+            this.characteristics = characteristics;
+            this.estimate = estimate;
+        }
+
         /** Makes this the part of a source of unknown size, which reports half its estimate. */
         void unsized(int sourceCharacteristics) {
-            characteristics = sourceCharacteristics;
+            characteristics = sourceCharacteristics & ~SIZED_SUBSIZED;
             estimate = Long.MAX_VALUE >>> 1;
         }
 
@@ -617,19 +655,20 @@ public final class Spliterators {
 
         @Override
         public Spliterator.OfDouble trySplit() {
-            int from = index;
-            int mid = (from + fence) >>> 1;
-            if (from >= mid) {
+            // The part split off takes the lower half, which is the smaller one of an odd count.
+            int half = (fence - index) >>> 1;
+            if (half == 0) {
                 return null;
             }
-            index = mid;
-            DoubleArraySpliterator part = new DoubleArraySpliterator(array, from, mid, 0);
-            part.characteristics = characteristics;
-            if (estimate >= 0) {
-                part.estimate = estimate >>> 1;
-                estimate -= part.estimate;
+            // A range that tells its size needs no estimate. One that stands for an unknown number
+            // gives the part half of it and keeps the rest.
+            long given = estimate < 0 ? -1 : estimate >>> 1;
+            if (given > 0) {
+                estimate -= given;
             }
-            return part;
+            DoubleArraySpliterator prefix = new DoubleArraySpliterator(array, index, index + half, characteristics, given);
+            index += half;
+            return prefix;
         }
 
         @Override
@@ -710,28 +749,30 @@ public final class Spliterators {
         }
 
         @Override
-        @SuppressWarnings("unchecked")
         public Spliterator<T> trySplit() {
             if (!splits) {
                 return null;
             }
             Iterator<? extends T> it = bind();
-            if (size <= 1 || !it.hasNext()) {
+            if (size <= 1) {
                 return null;
             }
-            Object[] items = new Object[batchLength(batch, size)];
-            int n = 0;
-            do {
-                items[n++] = it.next();
-            } while (n < items.length && it.hasNext());
-            batch = items.length;
-            ArraySpliterator<T> part = new ArraySpliterator<>(items, 0, n, characteristics);
-            if (size == Long.MAX_VALUE) {
-                part.unsized(characteristics);
-            } else {
-                size -= n;
+            Part<T> part = new Part<>(batchLength(batch, size));
+            while (part.n < part.items.length && it.hasNext()) {
+                part.accept(it.next());
             }
-            return part;
+            if (part.n == 0) {
+                return null;
+            }
+            // What was taken, not what was asked for, sets the length of the next batch.
+            batch = part.n;
+            ArraySpliterator<T> prefix = new ArraySpliterator<>(part.items, 0, part.n, characteristics);
+            if (size == Long.MAX_VALUE) {
+                prefix.unsized(characteristics);
+            } else {
+                size -= part.n;
+            }
+            return prefix;
         }
 
         @Override
@@ -955,7 +996,7 @@ public final class Spliterators {
         }
     }
 
-    /** Collects one batch of a split. */
+    /** Collects one batch of a split, or the one element an iterator holds. */
     private static final class IntPart implements IntConsumer {
         final int[] items;
         int n;
@@ -964,13 +1005,17 @@ public final class Spliterators {
             items = new int[length];
         }
 
+        /** Once full, the last element gives way, as when an action is called twice for one advance. */
         @Override
         public void accept(int value) {
-            items[n++] = value;
+            if (n < items.length) {
+                n++;
+            }
+            items[n - 1] = value;
         }
     }
 
-    /** Collects one batch of a split. */
+    /** Collects one batch of a split, or the one element an iterator holds. */
     private static final class LongPart implements LongConsumer {
         final long[] items;
         int n;
@@ -979,13 +1024,17 @@ public final class Spliterators {
             items = new long[length];
         }
 
+        /** Once full, the last element gives way, as when an action is called twice for one advance. */
         @Override
         public void accept(long value) {
-            items[n++] = value;
+            if (n < items.length) {
+                n++;
+            }
+            items[n - 1] = value;
         }
     }
 
-    /** Collects one batch of a split. */
+    /** Collects one batch of a split, or the one element an iterator holds. */
     private static final class DoublePart implements DoubleConsumer {
         final double[] items;
         int n;
@@ -994,9 +1043,13 @@ public final class Spliterators {
             items = new double[length];
         }
 
+        /** Once full, the last element gives way, as when an action is called twice for one advance. */
         @Override
         public void accept(double value) {
-            items[n++] = value;
+            if (n < items.length) {
+                n++;
+            }
+            items[n - 1] = value;
         }
     }
 

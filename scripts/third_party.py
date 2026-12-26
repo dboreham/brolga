@@ -47,8 +47,8 @@ RUST_IN_TREE = {"core", "alloc", "std", "panic_unwind", "panic_abort", "unwind",
                 "rustc_std_workspace_core", "rustc_std_workspace_alloc", "rustc_std_workspace_std",
                 "compiler_builtins", "proc_macro", "test", "sysroot"}
 RUST_RECORD = "share/doc/rust/COPYRIGHT-library.html"
-# The record for the whole toolchain. Some of std's dependencies are missing from RUST_RECORD
-# (addr2line, adler2, miniz_oxide and object in 1.100.1) and are taken from here.
+# The record for the whole toolchain. A dependency of std that is missing from RUST_RECORD
+# (addr2line in 1.101.0) is taken from here.
 RUST_FULL_RECORD = "share/doc/rust/COPYRIGHT.html"
 RUST_LICENCES = "share/doc/rust/licenses"
 SPDX_WORDS = {"OR", "AND", "WITH"}

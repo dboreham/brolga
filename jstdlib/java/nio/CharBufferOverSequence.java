@@ -28,6 +28,10 @@ final class CharBufferOverSequence extends CharBufferImpl {
 
     @Override
     char getChar(int index) {
+        // A String's charAt is compiled to a load here, and through CharSequence to two calls.
+        if (sequence instanceof String string) {
+            return string.charAt(start + index);
+        }
         return sequence.charAt(start + index);
     }
 

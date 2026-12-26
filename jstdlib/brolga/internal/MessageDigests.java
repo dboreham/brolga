@@ -2,6 +2,7 @@ package brolga.internal;
 
 import java.security.DigestException;
 import java.security.MessageDigest;
+import java.util.Objects;
 
 /**
  * Built-in message digest implementations derived from RFC 1321 (MD5) and FIPS 180-4 (SHA-1, SHA-2).
@@ -151,35 +152,31 @@ public final class MessageDigests {
 
         @Override
         protected void engineUpdate(byte[] input, int offset, int len) {
-            // No bytes is no error, even at an offset outside the array.
-            if (len == 0) {
-                return;
-            }
-            if (offset < 0 || len < 0 || input.length - offset < len) {
-                throw new ArrayIndexOutOfBoundsException(
-                        "Range [" + offset + ", " + offset + " + " + len + ") out of bounds for length "
-                                + input.length);
-            }
-            messageLength += len;
-            if (pending > 0) {
-                int take = Math.min(len, blockSize - pending);
-                System.arraycopy(input, offset, buffer, pending, take);
-                pending += take;
-                offset += take;
-                len -= take;
-                if (pending == blockSize) {
-                    compress(buffer, 0);
-                    pending = 0;
+            // An empty update passes even with an offset outside the array, as on the JVM.
+            if (len != 0) {
+                try {
+                    Objects.checkFromIndexSize(offset, len, input.length);
+                } catch (IndexOutOfBoundsException e) {
+                    throw new ArrayIndexOutOfBoundsException(e.getMessage());
                 }
             }
-            while (len >= blockSize) {
-                compress(input, offset);
-                offset += blockSize;
-                len -= blockSize;
-            }
-            if (len > 0) {
-                System.arraycopy(input, offset, buffer, 0, len);
-                pending = len;
+            messageLength += len;
+            int end = offset + len;
+            while (offset < end) {
+                if (pending == 0 && end - offset >= blockSize) {
+                    // A whole block is compressed where it lies.
+                    compress(input, offset);
+                    offset += blockSize;
+                } else {
+                    int take = Math.min(blockSize - pending, end - offset);
+                    System.arraycopy(input, offset, buffer, pending, take);
+                    pending += take;
+                    offset += take;
+                    if (pending == blockSize) {
+                        compress(buffer, 0);
+                        pending = 0;
+                    }
+                }
             }
         }
 
@@ -194,10 +191,11 @@ public final class MessageDigests {
         @Override
         protected int engineDigest(byte[] buf, int offset, int len) throws DigestException {
             if (len < digestLength) {
-                throw new DigestException(
-                        "Length must be at least " + digestLength + " for " + canonicalName + "digests");
+                // The missing space is the JVM's.
+                throw new DigestException("Length must be at least " + digestLength + " for "
+                        + canonicalName + "digests");
             }
-            if (offset < 0 || buf.length - offset < digestLength) {
+            if (offset < 0 || offset > buf.length - digestLength) {
                 throw new DigestException("Buffer too short to store digest");
             }
             finish(buf, offset);

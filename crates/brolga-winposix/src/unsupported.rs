@@ -297,6 +297,16 @@ pub unsafe fn fchown(_fd: c_int, _owner: uid_t, _group: gid_t) -> c_int {
     fail(crate::ENOSYS)
 }
 
+pub unsafe fn fchownat(
+    _folder: c_int,
+    _path: *const c_char,
+    _owner: uid_t,
+    _group: gid_t,
+    _flags: c_int,
+) -> c_int {
+    fail(crate::ENOSYS)
+}
+
 pub unsafe fn fchmod(_fd: c_int, _mode: mode_t) -> c_int {
     fail(crate::ENOSYS)
 }

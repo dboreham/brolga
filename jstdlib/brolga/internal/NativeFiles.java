@@ -72,6 +72,8 @@ public final class NativeFiles {
     public static final int TIMES_NOFOLLOW = 1;
     public static final int TIMES_MODIFIED = 2;
     public static final int TIMES_ACCESSED = 4;
+    /** The creation time, which Linux ignores. */
+    public static final int TIMES_CREATED = 8;
 
     public static final int ACCESS_READ = 4;
     public static final int ACCESS_WRITE = 2;
@@ -90,12 +92,45 @@ public final class NativeFiles {
 
     public static native long seek(int fd, long offset, int whence);
 
+    /** What a read would find waiting in a pipe, terminal or socket, or 0 where it cannot tell. */
+    private static native int waiting(int fd);
+
+    /** From the position to the size, at most MAX_VALUE; 0 past the end or with no position. */
+    public static int sizeLeft(int fd) {
+        long[] st = new long[3];
+        long position = seek(fd, 0, 1);
+        if (position < 0 || fstat(fd, st) < 0) {
+            return 0;
+        }
+        return (int) Math.max(0, Math.min(st[STAT_SIZE] - position, Integer.MAX_VALUE));
+    }
+
+    /** {@code available()} of {@code FileInputStream} and {@code System.in} (FilesAvailable). */
+    public static int available(int fd) {
+        long[] st = new long[3];
+        return fstat(fd, st) >= 0 && st[STAT_KIND] == KIND_FILE ? sizeLeft(fd) : waiting(fd);
+    }
+
     public static native int stat(byte[] path, int follow, long[] out);
 
     public static native int fstat(int fd, long[] out);
 
     /** Available bytes on the file store holding {@code path}, or negated errno. */
     public static native long usableSpace(byte[] path);
+
+    /**
+     * Fills {@code out} with the file store that holds {@code path}: mount point, device, type and
+     * {@code ro} or {@code rw}, each followed by a NUL. Returns the length or a negated errno, and
+     * 0 on Linux, where the mount table has them.
+     */
+    public static native int store(byte[] path, byte[] out);
+
+    /**
+     * Fills {@code out} with the absolute {@code path} and each name in it as its folder stores it.
+     * Returns the length, or a negated errno with the folder that cannot be listed in {@code out}
+     * and a NUL after it. On Linux, where only the stored name finds a file, it returns 0.
+     */
+    public static native int storedNames(byte[] path, byte[] out);
 
     public static native long openDirectory(byte[] path);
 
@@ -184,7 +219,7 @@ public final class NativeFiles {
 
     /**
      * Sets the times {@code flags} names from {@code times}: modified seconds and nanoseconds, then
-     * accessed.
+     * accessed and, with {@link #TIMES_CREATED}, created. The nanoseconds are never negative.
      */
     public static native int setTimes(byte[] path, int flags, long[] times);
 
@@ -206,19 +241,22 @@ public final class NativeFiles {
     }
 
     /**
-     * Creates a file or directory that only its owner can use, and stores in {@code granted[0]}
-     * the mode creating it with {@code mode} gave. Returns a descriptor open for writing for a
-     * file, and 0 for a directory.
+     * Creates a file or folder for its owner alone, as {@code path} in {@code folder}, and fills
+     * {@code made}, {@link #ATTR_SLOTS} zeros, as {@link #attributes} does, with the mode that {@code
+     * mode} gave before that. Returns a file's descriptor, open for writing, else 0. A failure removes
+     * nothing: {@link #ATTR_KIND} is then nonzero if created, {@link #ATTR_INODE} 0 if not looked at.
      */
-    public static native int createPrivate(byte[] path, int mode, int directory, long[] granted);
+    public static native int createPrivate(int folder, byte[] path, int mode, int directory, long[] made);
 
     /**
      * Gives {@code to}, made by {@link #createPrivate}, the owner, mode, extended attributes and
-     * times of {@code from}. It keeps the {@code granted} mode where the owner cannot be set.
+     * times of {@code from}. It keeps the {@code granted} mode where the owner cannot be set. For a
+     * {@code move} it fails when a resource fork does not arrive. Returns the flags for {@link
+     * #lockFile} that {@code to} still lacks.
      */
-    public static native int copyMetadata(int from, int to, long[] attributes, int granted);
+    public static native int copyMetadata(int from, int to, long[] attributes, int granted, int move);
 
-    public static native int copyLinkOwner(byte[] path, long[] attributes);
+    public static native int copyLinkOwner(int folder, byte[] path, long[] attributes);
 
     private static native void randomBytes(byte[] b);
 
@@ -455,27 +493,35 @@ public final class NativeFiles {
 
     /**
      * Fills {@link #ATTR_SLOTS} longs, as {@link #attributes} does, for the file open as
-     * {@code fd}, which may come from {@link #openPath}.
+     * {@code fd}, which may come from {@link #openPath}. This and {@link #attributesIn} give the
+     * creation time with its fraction on macOS too.
      */
     public static native int descriptorAttributes(int fd, long[] out);
 
     /**
-     * Opens the file or folder at {@code path} itself, a link too, without reading it. The
-     * descriptor keeps the file's inode number from going to another file.
+     * Opens the file or folder {@code name} in {@code folder} itself, a link too, without reading
+     * it. The descriptor keeps the file's inode number from going to another file.
      */
-    public static native int openPath(byte[] path);
+    public static native int openPath(int folder, byte[] name);
 
     /**
-     * Renames {@code from} to {@code to}, two names in the folder {@code folder}, and fails with
-     * {@code EEXIST} when {@code to} exists. No path is longer than a name.
+     * The number of entries in the directory that {@code fd}, from {@link #openPath}, holds open,
+     * whatever its path names now; or a negated errno, also when a read fails part way. {@code
+     * procPath} is {@code /proc/self/fd/<fd>}, by which Linux reaches the directory.
      */
-    public static native int renameIn(byte[] folder, byte[] from, byte[] to);
+    public static native int countHeld(byte[] procPath, int fd);
+
+    /**
+     * Renames {@code from} in {@code fromFolder} to {@code to} in {@code toFolder}. With {@code replace} 0
+     * an existing {@code to} fails with {@code EEXIST}, or is replaced where only a plain rename works.
+     */
+    public static native int renameIn(int fromFolder, byte[] from, int toFolder, byte[] to, int replace);
 
     /** {@link #attributes} for the entry {@code name} in {@code folder}, never following a link. */
-    public static native int attributesIn(byte[] folder, byte[] name, long[] out);
+    public static native int attributesIn(int folder, byte[] name, long[] out);
 
     /** {@link #remove} for the entry {@code name} in {@code folder}. */
-    public static native int removeIn(byte[] folder, byte[] name, int directory);
+    public static native int removeIn(int folder, byte[] name, int directory);
 
     /** {@code readlink} of the link that {@code fd} holds open without following it. */
     private static native int descriptorReadlink(int fd, byte[] buf);
@@ -500,4 +546,73 @@ public final class NativeFiles {
         System.arraycopy(buf, 0, terminated, 0, n);
         return terminated;
     }
+
+    /*
+     * A call that takes a folder and a name inside it reaches the file by no path longer than the
+     * name. The folder is a descriptor from openFolder, which stays on that folder whatever its
+     * path names later, or WHOLE_PATH with a whole path for the name. What copies add to this
+     * class goes at its end, because a line that moves changes the bytes of other programs.
+     */
+
+    /** In place of a folder: the name that goes with it is a whole path. */
+    public static final int WHOLE_PATH = -1;
+
+    /** Linux's number; macOS has another, which reaches Java unchanged. */
+    public static final int ENAMETOOLONG = 36;
+
+    /** Opens the folder at {@code path} and returns its descriptor, which {@link #close} closes. */
+    public static native int openFolder(byte[] path);
+
+    /** {@link #create} for {@code name} in {@code folder}. */
+    public static native int createIn(int folder, byte[] name, int mode);
+
+    /** {@link #mkdirWithMode} for {@code name} in {@code folder}. */
+    public static native int mkdirIn(int folder, byte[] name, int mode);
+
+    /** {@link #symlink} at {@code name} in {@code folder}. */
+    public static native int symlinkIn(byte[] target, int folder, byte[] name);
+
+    /** Opens the folder {@code name} in {@code folder} for reading, not following a link. */
+    public static native int openFolderIn(int folder, byte[] name);
+
+    /**
+     * The number of entries in the folder {@code name} in {@code folder}, or a negated errno, also
+     * when a read fails part way. A link there is not followed.
+     */
+    public static native int countIn(int folder, byte[] name);
+
+    private static native int readlinkIn(int folder, byte[] name, byte[] buf);
+
+    /** {@link #linkTarget} for the link {@code name} in {@code folder}. */
+    public static byte[] linkTargetIn(int folder, byte[] name, int[] errno) {
+        byte[] buf = new byte[256];
+        int n = readlinkIn(folder, name, buf);
+        while (n > buf.length) {
+            buf = new byte[n];
+            n = readlinkIn(folder, name, buf);
+        }
+        if (n < 0) {
+            errno[0] = -n;
+            return null;
+        }
+        byte[] terminated = new byte[n + 1];
+        System.arraycopy(buf, 0, terminated, 0, n);
+        return terminated;
+    }
+
+    /**
+     * Marks {@code to} as quarantined if {@code from} is, as macOS does for a copy. The mark makes
+     * the system check a downloaded program before it runs.
+     */
+    public static native void copyQuarantine(int from, int to);
+
+    /** Gives the open file the {@code flags} that {@link #copyMetadata} returned. */
+    public static native void lockFile(int fd, int flags);
+
+    /**
+     * Whether the JVM names both files when a copy with attributes cannot be made at {@code target}.
+     * On macOS it tries a clone first, which does, unless it finds that the source is on another
+     * {@code device}.
+     */
+    public static native int cloneNamesBoth(byte[] target, long device);
 }

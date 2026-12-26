@@ -44,18 +44,17 @@ final class ThreadPerTaskExecutor extends TerminatingExecutorService {
         if (thread == null) {
             throw new RejectedExecutionException();
         }
+        // The factory is the program's and may have shut this executor down.
         refuseAfterShutdown();
         counted.thread = thread;
+        // Counted from before the start: the thread may run, and end, inside it.
         running.add(counted);
-        boolean started = false;
         try {
             thread.start();
-            started = true;
-        } finally {
-            if (!started) {
-                running.remove(counted);
-                terminationChanged();
-            }
+        } catch (Throwable thrown) {
+            running.remove(counted);
+            terminationChanged();
+            throw thrown;
         }
     }
 

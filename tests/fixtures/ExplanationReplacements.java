@@ -1,10 +1,14 @@
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.io.InputStream;
 import java.text.DateFormat;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.util.Scanner;
 import java.util.*;
 import java.util.concurrent.*;
@@ -28,23 +32,9 @@ public class ExplanationReplacements {
         protected Object[][] getContents() { return new Object[][] {{"hello", "translated"}}; }
     }
 
-    static final class Pair {
-        final String value;
-        final int stamp;
-        Pair(String value, int stamp) { this.value = value; this.stamp = stamp; }
-    }
-
     static final class Closer implements AutoCloseable {
         public void close() { System.out.println("closed"); }
     }
-
-    // BEGIN replacement: StreamGatherers
-    static void exampleStreamGatherers() throws Exception {
-        System.out.println(java.util.stream.Stream.of(1, 2, 3).map(n -> n + 1).filter(n -> n > 2).toList());
-        List<Integer> items = List.of(1, 2, 3, 4);
-        for (int i = 0; i < items.size(); i += 2) System.out.println(items.subList(i, Math.min(i + 2, items.size())));
-    }
-    // END replacement: StreamGatherers
 
     // BEGIN replacement: References
     static void exampleReferences() throws Exception {
@@ -118,24 +108,6 @@ public class ExplanationReplacements {
     }
     // END replacement: ConcurrencyExtras
 
-    // BEGIN replacement: CompletionService
-    static void exampleCompletionService() throws Exception {
-        ExecutorService one = Executors.newSingleThreadExecutor();
-        try {
-            Future<Integer> answer = one.submit(() -> 7); System.out.println(answer.get());
-            CompletableFuture.completedFuture(8).whenComplete((v, e) -> System.out.println(v)).join();
-        } finally { one.shutdown(); }
-    }
-    // END replacement: CompletionService
-
-    // BEGIN replacement: StampedReferences
-    static void exampleStampedReferences() throws Exception {
-        AtomicReference<Pair> pair = new AtomicReference<>(new Pair("v", 1));
-        Pair before = pair.get();
-        System.out.println(pair.compareAndSet(before, new Pair("v", 2)));
-    }
-    // END replacement: StampedReferences
-
     // BEGIN replacement: LoggingConfiguration
     static void exampleLoggingConfiguration() throws Exception {
         Logger logger = Logger.getLogger("explain");
@@ -155,12 +127,6 @@ public class ExplanationReplacements {
         } finally { Files.deleteIfExists(log); }
     }
     // END replacement: LoggingConfiguration
-
-    // BEGIN replacement: StackWalker
-    static void exampleStackWalker() throws Exception {
-        System.out.println(Thread.currentThread().getStackTrace().length > 0);
-    }
-    // END replacement: StackWalker
 
     // BEGIN replacement: TextSegmentation
     static void exampleTextSegmentation() throws Exception {
@@ -297,9 +263,16 @@ public class ExplanationReplacements {
 
     // BEGIN replacement: URIAndURL
     static void exampleURIAndURL() throws Exception {
-        System.out.println(Path.of("data.bin").getFileName());
+        System.out.println(URI.create("https://example.com/data.bin").getPath());
     }
     // END replacement: URIAndURL
+
+    // BEGIN replacement: Sockets
+    static void exampleSockets() throws Exception {
+        InetAddress host = InetAddress.ofLiteral("127.0.0.1");
+        System.out.println(new InetSocketAddress(host, 8080));
+    }
+    // END replacement: Sockets
 
     // BEGIN replacement: Jar
     static void exampleJar() throws Exception {
@@ -340,16 +313,14 @@ public class ExplanationReplacements {
 
     // BEGIN replacement: SecureRandom
     static void exampleSecureRandom() throws Exception {
-        try (InputStream in = Files.newInputStream(Path.of("/dev/urandom"))) {
-            byte[] key = in.readNBytes(16);
-            if (key.length != 16) throw new EOFException("short random read");
-            System.out.println(key.length);
-        }
+        byte[] key = new byte[16];
+        SecureRandom random = SecureRandom.getInstance("NativePRNG");
+        random.nextBytes(key);
+        System.out.println(key.length + " " + random.getAlgorithm());
     }
     // END replacement: SecureRandom
 
     public static void main(String[] args) throws Exception {
-        exampleStreamGatherers();
         exampleReferences();
         exampleClassMetadata();
         exampleAtomicFieldUpdaters();
@@ -358,10 +329,7 @@ public class ExplanationReplacements {
         exampleScheduledExecutors();
         exampleForkJoin();
         exampleConcurrencyExtras();
-        exampleCompletionService();
-        exampleStampedReferences();
         exampleLoggingConfiguration();
-        exampleStackWalker();
         exampleTextSegmentation();
         exampleFileWatching();
         exampleMethodHandles();
@@ -377,6 +345,7 @@ public class ExplanationReplacements {
         exampleFileAttributes();
         exampleLogging();
         exampleURIAndURL();
+        exampleSockets();
         exampleJar();
         exampleJMX();
         exampleObservable();

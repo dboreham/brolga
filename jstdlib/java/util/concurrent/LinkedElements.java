@@ -1,5 +1,6 @@
 package java.util.concurrent;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Iterator;
@@ -7,6 +8,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Spliterator;
 import java.util.Spliterators;
+import java.util.StringJoiner;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -85,42 +87,22 @@ final class LinkedElements<E> {
     }
 
     /**
-     * Appends the collection's elements. They are gathered first, while this list is as whole as
-     * ever, and joined on in one step, so a collection that throws or holds a null adds nothing.
+     * Appends the collection's elements in its iterator's order. They are all read first, so a
+     * collection that throws or holds a null adds nothing; then each is added, with nothing of the
+     * program's called in between.
      */
     boolean addAll(Object owner, Collection<? extends E> c) {
         if (c == owner) {
             throw new IllegalArgumentException();
         }
-        Node<E> head = null;
-        Node<E> tail = null;
-        long added = 0;
+        ArrayList<E> gathered = new ArrayList<>();
         for (E e : c) {
-            Node<E> node = new Node<>(Objects.requireNonNull(e));
-            if (head == null) {
-                head = node;
-            } else {
-                tail.next = node;
-                node.prev = tail;
-            }
-            tail = node;
-            added++;
+            gathered.add(Objects.requireNonNull(e));
         }
-        if (head == null) {
-            return false;
+        for (E e : gathered) {
+            addLast(e);
         }
-        for (Node<E> node = head; node != null; node = node.next) {
-            node.number = back++;
-        }
-        head.prev = last;
-        if (last == null) {
-            first = head;
-        } else {
-            last.next = head;
-        }
-        last = tail;
-        count += added;
-        return true;
+        return !gathered.isEmpty();
     }
 
     E peekFirst() {
@@ -147,26 +129,28 @@ final class LinkedElements<E> {
         return e;
     }
 
-    /** Removes a node that is in the list. */
+    /** Makes two nodes neighbours, where null stands for the end of the list on that side. */
+    private void join(Node<E> earlier, Node<E> later) {
+        if (earlier == null) {
+            first = later;
+        } else {
+            earlier.next = later;
+        }
+        if (later == null) {
+            last = earlier;
+        } else {
+            later.prev = earlier;
+        }
+    }
+
+    /** Removes a node that is in the list and returns its element. */
     private E unlink(Node<E> node) {
-        E e = node.item;
-        Node<E> before = node.prev;
-        Node<E> after = node.next;
-        if (before == null) {
-            first = after;
-        } else {
-            before.next = after;
-        }
-        if (after == null) {
-            last = before;
-        } else {
-            after.prev = before;
-        }
-        node.item = null;
-        node.prev = null;
-        node.next = null;
+        join(node.prev, node.next);
         count--;
-        return e;
+        E item = node.item;
+        node.item = null;
+        node.prev = node.next = null;
+        return item;
     }
 
     /** The node that follows this one, also when this one has been removed. */
@@ -269,17 +253,10 @@ final class LinkedElements<E> {
     }
 
     void clear() {
-        Node<E> node = first;
-        while (node != null) {
-            Node<E> next = node.next;
-            node.item = null;
-            node.prev = null;
-            node.next = null;
-            node = next;
+        // Each node must lose its element and links, which unlink does.
+        while (first != null) {
+            unlink(first);
         }
-        first = null;
-        last = null;
-        count = 0;
     }
 
     Object[] toArray() {
@@ -291,37 +268,37 @@ final class LinkedElements<E> {
         return a;
     }
 
-    /** Storing an element may throw ArrayStoreException; nothing of this list is in the making then. */
+    /**
+     * Storing an element may throw ArrayStoreException; nothing of this list is in the making then.
+     * As on a JVM, an array that turns out too small has received the elements that fit.
+     */
     @SuppressWarnings("unchecked")
     <T> T[] toArray(T[] a) {
-        int size = size();
-        T[] result = a.length >= size ? a : Arrays.copyOf(a, size);
-        Object[] stored = result;
+        T[] result = a;
         int i = 0;
-        for (Node<E> node = first; i < size; node = node.next) {
-            stored[i++] = node.item;
+        for (Node<E> node = first; node != null; node = node.next) {
+            if (i == result.length) {
+                result = Arrays.copyOf(result, size());
+            }
+            result[i++] = (T) node.item;
         }
-        if (result.length > size) {
-            result[size] = null;
+        if (i < result.length) {
+            result[i] = null;
         }
         return result;
     }
 
+    /**
+     * The text {@code AbstractCollection.toString} documents. An element's own text may change the
+     * list, and {@link #after} then finds the next node. The JVM's queue gives the same text for
+     * each such change of tests/probes/rewrite/LinkedAddAllProbe.java.
+     */
     String describe() {
-        Node<E> node = first;
-        if (node == null) {
-            return "[]";
+        StringJoiner text = new StringJoiner(", ", "[", "]");
+        for (Node<E> node = first; node != null; node = after(node)) {
+            text.add(String.valueOf(node.item));
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append('[');
-        while (true) {
-            sb.append(String.valueOf(node.item));
-            node = after(node);
-            if (node == null) {
-                return sb.append(']').toString();
-            }
-            sb.append(", ");
-        }
+        return text.toString();
     }
 
     Iterator<E> iterator(boolean forward) {

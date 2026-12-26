@@ -2,9 +2,9 @@
 //!
 //! Passes ask for a function's tree many times while most of them leave its CFG alone, so trees
 //! are cached per thread. A tree is computed from a [`Cfg`] snapshot alone, and the snapshot is
-//! the cache key, compared in full. A tree can therefore only be reused for exactly the reachable
-//! blocks and edges it was computed from. Builds with debug assertions recompute every reused
-//! tree and panic on a difference.
+//! the cache key, compared in full against the function's blocks. A tree can therefore only be
+//! reused for exactly the reachable blocks and edges it was computed from. Builds with debug
+//! assertions recompute every reused tree and panic on a difference.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -17,9 +17,24 @@ use pliron::{
     linked_list::ContainsLinkedList,
 };
 
+fn entry_block(ctx: &Context, func: FuncOp) -> Ptr<BasicBlock> {
+    func.get_region(ctx)
+        .deref(ctx)
+        .get_head()
+        .expect("FuncOp region must have an entry block")
+}
+
+/// The successors of `bb`'s last op. Only a terminator has successors, so these are the
+/// block's, read without the trait lookup `BasicBlock::succs` makes.
+fn successors(ctx: &Context, bb: Ptr<BasicBlock>) -> Vec<Ptr<BasicBlock>> {
+    bb.deref(ctx)
+        .get_tail()
+        .map(|last| last.deref(ctx).successors().collect())
+        .unwrap_or_default()
+}
+
 /// The reachable CFG of a function: its entry block, and every block reachable from it with its
 /// successors in order, in depth-first postorder.
-#[derive(PartialEq, Eq)]
 pub struct Cfg {
     entry: Ptr<BasicBlock>,
     blocks: Vec<(Ptr<BasicBlock>, Vec<Ptr<BasicBlock>>)>,
@@ -29,15 +44,11 @@ impl Cfg {
     /// Walks `func`'s blocks from its entry, successors visited in order. The walk keeps its own
     /// stack, so a CFG of any depth fits.
     pub fn of(ctx: &Context, func: FuncOp) -> Self {
-        let entry = func
-            .get_region(ctx)
-            .deref(ctx)
-            .get_head()
-            .expect("FuncOp region must have an entry block");
+        let entry = entry_block(ctx, func);
         let mut visited = FxHashSet::default();
         let mut blocks = Vec::new();
         // Each frame is a block, its successors, and the index of the next successor to visit.
-        let mut stack = vec![(entry, entry.deref(ctx).succs(ctx), 0usize)];
+        let mut stack = vec![(entry, successors(ctx, entry), 0usize)];
         visited.insert(entry);
         while let Some(frame) = stack.last_mut() {
             let (_, succs, next) = frame;
@@ -45,7 +56,7 @@ impl Cfg {
                 Some(&succ) => {
                     *next += 1;
                     if visited.insert(succ) {
-                        stack.push((succ, succ.deref(ctx).succs(ctx), 0));
+                        stack.push((succ, successors(ctx, succ), 0));
                     }
                 }
                 None => {
@@ -55,6 +66,20 @@ impl Cfg {
             }
         }
         Self { entry, blocks }
+    }
+
+    /// Whether the CFG reachable from `entry` is still this one. Reverse postorder reaches each
+    /// block after one that names it, so no block is read unless it is still a successor.
+    fn is_current(&self, ctx: &Context, entry: Ptr<BasicBlock>) -> bool {
+        self.entry == entry
+            && self
+                .blocks
+                .iter()
+                .rev()
+                .all(|(bb, succs)| match bb.deref(ctx).get_tail() {
+                    Some(last) => last.deref(ctx).successors().eq(succs.iter().copied()),
+                    None => succs.is_empty(),
+                })
     }
 
     /// The reachable blocks in reverse postorder, which is the order lowering visits them in.
@@ -90,24 +115,25 @@ impl DomTree {
     /// The tree of `func`'s current CFG, reused when the function's last tree came from the same
     /// snapshot.
     pub fn build(ctx: &Context, func: FuncOp) -> Rc<Self> {
-        let cfg = Cfg::of(ctx, func);
+        let entry = entry_block(ctx, func);
         let cached = CACHE.with_borrow(|cache| {
             cache
-                .get(&cfg.entry)
-                .filter(|(key, _)| *key == cfg)
+                .get(&entry)
+                .filter(|(key, _)| key.is_current(ctx, entry))
                 .map(|(_, tree)| Rc::clone(tree))
         });
         if let Some(tree) = cached {
             if cfg!(debug_assertions) {
                 assert!(
-                    *tree == Self::from_cfg(&cfg),
+                    *tree == Self::from_cfg(&Cfg::of(ctx, func)),
                     "a cached dominator tree differs from one built afresh"
                 );
             }
             return tree;
         }
+        let cfg = Cfg::of(ctx, func);
         let tree = Rc::new(Self::from_cfg(&cfg));
-        CACHE.with_borrow_mut(|cache| cache.insert(cfg.entry, (cfg, Rc::clone(&tree))));
+        CACHE.with_borrow_mut(|cache| cache.insert(entry, (cfg, Rc::clone(&tree))));
         tree
     }
 
@@ -356,6 +382,8 @@ mod tests {
         JavaBrOp::new(ctx, last, vec![])
             .get_operation()
             .insert_at_back(entry, ctx);
+        // Gone altogether, so checking the old snapshot must stop before it reads the block.
+        BasicBlock::erase(middle, ctx);
         let after = DomTree::build(ctx, func);
         assert!(!Rc::ptr_eq(&first, &after));
         assert!(!after.is_reachable(middle));

@@ -18,8 +18,9 @@ import java.util.function.*;
 import java.util.stream.*;
 
 /**
- * The stream interfaces' default {@code takeWhile} and {@code dropWhile}, reached through user
- * streams that implement everything else by forwarding to a library stream.
+ * The stream interfaces' default {@code takeWhile}, {@code dropWhile} and {@code gather}, and the
+ * halves of a {@code concat}, reached through user streams that implement everything else by
+ * forwarding to a library stream.
  */
 public class StreamInterfaceDefaults {
     static final class Refs<T> implements Stream<T> {
@@ -95,7 +96,7 @@ public class StreamInterfaceDefaults {
         }
 
         public boolean isParallel() {
-            System.out.println("  source.isParallel");
+            log("  source.isParallel");
             return source.isParallel();
         }
 
@@ -176,7 +177,7 @@ public class StreamInterfaceDefaults {
         }
 
         public Spliterator<T> spliterator() {
-            System.out.println("  source.spliterator");
+            log("  source.spliterator");
             return source.spliterator();
         }
 
@@ -266,7 +267,7 @@ public class StreamInterfaceDefaults {
         }
 
         public boolean isParallel() {
-            System.out.println("  source.isParallel");
+            log("  source.isParallel");
             return source.isParallel();
         }
 
@@ -339,7 +340,7 @@ public class StreamInterfaceDefaults {
         }
 
         public Spliterator.OfInt spliterator() {
-            System.out.println("  source.spliterator");
+            log("  source.spliterator");
             return source.spliterator();
         }
 
@@ -429,7 +430,7 @@ public class StreamInterfaceDefaults {
         }
 
         public boolean isParallel() {
-            System.out.println("  source.isParallel");
+            log("  source.isParallel");
             return source.isParallel();
         }
 
@@ -502,7 +503,7 @@ public class StreamInterfaceDefaults {
         }
 
         public Spliterator.OfLong spliterator() {
-            System.out.println("  source.spliterator");
+            log("  source.spliterator");
             return source.spliterator();
         }
 
@@ -588,7 +589,7 @@ public class StreamInterfaceDefaults {
         }
 
         public boolean isParallel() {
-            System.out.println("  source.isParallel");
+            log("  source.isParallel");
             return source.isParallel();
         }
 
@@ -661,7 +662,7 @@ public class StreamInterfaceDefaults {
         }
 
         public Spliterator.OfDouble spliterator() {
-            System.out.println("  source.spliterator");
+            log("  source.spliterator");
             return source.spliterator();
         }
 
@@ -684,6 +685,22 @@ public class StreamInterfaceDefaults {
 
     static final int SOURCE = Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SIZED
             | Spliterator.SUBSIZED | Spliterator.NONNULL;
+
+    /** Off while a concat is built, which asks a user half for different things here. */
+    static boolean logs = true;
+
+    static void log(String line) {
+        if (logs) {
+            System.out.println(line);
+        }
+    }
+
+    static <S> S quietly(Supplier<S> build) {
+        logs = false;
+        S built = build.get();
+        logs = true;
+        return built;
+    }
 
     static void run(String label, Runnable body) {
         System.out.println("== " + label);
@@ -758,6 +775,45 @@ public class StreamInterfaceDefaults {
         });
     }
 
+    static void gathered() {
+        Gatherer<Integer, ?, Integer> below = Gatherer.ofSequential((v, e, d) -> below(e) && d.push(e));
+        run("gather pipeline", () -> {
+            Stream<Integer> out = refs(1, 2, 3, 1).gather(below);
+            System.out.println("  built parallel=" + out.isParallel());
+            System.out.println("  " + out.peek(x -> System.out.println("    peek " + x)).toList());
+        });
+        run("gather count", () -> System.out.println("  " + refs(1, 2, 3, 1).gather(below).count()));
+        run("gather parallel", () -> {
+            Stream<Integer> out = new Refs<>(Stream.of(1, 2, 3, 1).parallel()).gather(below);
+            System.out.println("  parallel=" + out.isParallel() + " " + out.toList());
+        });
+        run("gather close", () -> {
+            Stream<Integer> source = new Refs<>(Stream.of(1).onClose(() -> System.out.println("    source closed")));
+            Stream<Integer> out = source.gather(below).onClose(() -> System.out.println("    result closed"));
+            out.close();
+            out.close();
+        });
+        run("gather source reused", () -> {
+            Stream<Integer> real = Stream.of(1);
+            new Refs<>(real).gather(below);
+            real.count();
+        });
+        // The source is read for its spliterator before the gatherer is looked at. The JVM words a
+        // dereferenced null in its own way.
+        run("gather null", () -> {
+            try {
+                refs(1).gather(null);
+            } catch (NullPointerException e) {
+                System.out.println("  threw " + e.getClass().getName());
+            }
+        });
+        run("gather consumed", () -> {
+            Stream<Integer> real = Stream.of(1);
+            real.count();
+            new Refs<>(real).gather(below);
+        });
+    }
+
     static void ints(String op, BiFunction<IntStream, IntPredicate, IntStream> apply) {
         run(op + " int", () -> {
             IntStream out = apply.apply(new Ints(IntStream.of(1, 2, 3, 1)), x -> below((long) x));
@@ -818,9 +874,51 @@ public class StreamInterfaceDefaults {
         run(op + " double null", () -> apply.apply(new Doubles(DoubleStream.of(1.0)), null));
     }
 
+    /** Every element of the first half comes before anything reads the second. */
+    static <S extends BaseStream<?, ?>> void concatPulled(String label, Supplier<S> build) {
+        run(label + " iterator", () -> {
+            try {
+                quietly(build).iterator().forEachRemaining(x -> System.out.println("    got " + x));
+            } catch (Error e) {
+                System.out.println("  threw " + e.getMessage());
+            }
+        });
+        run(label + " tryAdvance", () -> {
+            try {
+                Spliterator<?> s = quietly(build).spliterator();
+                while (s.tryAdvance(x -> System.out.println("    got " + x))) {
+                }
+            } catch (Error e) {
+                System.out.println("  threw " + e.getMessage());
+            }
+        });
+    }
+
+    static void concats() {
+        Supplier<Object> fail = () -> {
+            throw new Error("read second");
+        };
+        Supplier<Stream<Integer>> sorted = () -> new Refs<>(Stream.of(2, 1).sorted());
+        Supplier<Stream<Integer>> bomb = () -> new Refs<>(Stream.generate(() -> (Integer) fail.get()));
+        concatPulled("concat user first", () -> Stream.concat(sorted.get(), Stream.generate(() -> (Integer) fail.get())));
+        concatPulled("concat user second", () -> Stream.concat(Stream.of(2, 1).sorted(), bomb.get()));
+        concatPulled("concat user halves", () -> Stream.concat(sorted.get(), bomb.get()));
+        concatPulled("concat user empty", () -> Stream.concat(new Refs<>(Stream.empty()),
+                Stream.concat(sorted.get(), Stream.concat(new Refs<>(Stream.empty()), bomb.get()))));
+        concatPulled("concat user limit", () -> Stream.concat(sorted.get(), bomb.get()).limit(2));
+        concatPulled("concat int user", () -> IntStream.concat(new Ints(IntStream.of(2, 1).sorted()),
+                new Ints(IntStream.generate(() -> (int) fail.get()))));
+        concatPulled("concat long user", () -> LongStream.concat(new Longs(LongStream.of(2, 1).sorted()),
+                new Longs(LongStream.generate(() -> (long) fail.get()))));
+        concatPulled("concat double user", () -> DoubleStream.concat(new Doubles(DoubleStream.of(2, 1).sorted()),
+                new Doubles(DoubleStream.generate(() -> (double) fail.get()))));
+    }
+
     public static void main(String[] args) {
+        concats();
         objects("takeWhile", Stream::takeWhile);
         objects("dropWhile", Stream::dropWhile);
+        gathered();
         ints("takeWhile", IntStream::takeWhile);
         ints("dropWhile", IntStream::dropWhile);
         longs("takeWhile", LongStream::takeWhile);

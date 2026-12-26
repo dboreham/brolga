@@ -18,7 +18,20 @@ public class Date implements Serializable, Cloneable, Comparable<Date> {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     };
 
-    /** Stands for a field {@link #parse} has not read. */
+    /*
+     * What parse has read, by position. A year that is UNSET and a month or other field below zero
+     * have not been read.
+     */
+    private static final int YEAR = 0;
+    private static final int MONTH = 1;
+    private static final int DAY = 2;
+    private static final int HOUR = 3;
+    private static final int MINUTE = 4;
+    private static final int SECOND = 5;
+    /** Minutes west of UTC, which are zero until a zone or an offset is read. */
+    private static final int ZONE_WEST = 6;
+    /** Not zero once a zone or an offset is read. */
+    private static final int ZONED = 7;
     private static final int UNSET = Integer.MIN_VALUE;
 
     private long time;
@@ -64,134 +77,166 @@ public class Date implements Serializable, Cloneable, Comparable<Date> {
     /**
      * The milliseconds of a date and time in the syntax the JDK's Javadoc describes, left to right.
      * A number is a year, an hour, a minute, a second, a month, a day of the month or a zone offset
-     * by what follows it and what has been read. A word is a month or weekday name (two letters
-     * or more, a prefix of the name, the later month where two start alike), {@code am},
-     * {@code pm}, or a zone name. Text in parentheses is skipped. Any other character that the
-     * Javadoc does not allow, or a date it cannot complete, is an IllegalArgumentException.
+     * by what follows it and what has been read. A word of two letters or more is the start of a
+     * month or weekday name (the later month where two start alike), of a zone name, or
+     * {@code am} or {@code pm}. Text in parentheses is skipped. Any other character that the Javadoc
+     * does not allow, or a date it cannot complete, is an IllegalArgumentException. What the Javadoc
+     * leaves open follows probes of the JDK (fixture DateParsing).
      */
     @Deprecated
     public static long parse(String s) {
         if (s == null) {
             throw malformed();
         }
-        int year = UNSET;
-        int month = UNSET;
-        int day = UNSET;
-        int hour = UNSET;
-        int minute = UNSET;
-        int second = UNSET;
-        // Minutes west of UTC; UNSET means the local zone.
-        int zone = UNSET;
-        char sign = 0;
-        int length = s.length();
-        int i = 0;
-        while (i < length) {
-            char c = s.charAt(i);
-            if (c == '(') {
-                int depth = 1;
-                for (i++; i < length && depth > 0; i++) {
-                    depth += s.charAt(i) == '(' ? 1 : s.charAt(i) == ')' ? -1 : 0;
+        int[] read = {UNSET, -1, -1, -1, -1, -1, 0, 0};
+        // The last of + - : / since a number or a word.
+        char mark = 0;
+        for (int at = 0, end; at < s.length(); at = end) {
+            char c = s.charAt(at);
+            end = at + 1;
+            if (isAsciiDigit(c)) {
+                // By probe, a number too long for an int keeps its low 32 bits.
+                int number = c - '0';
+                while (end < s.length() && isAsciiDigit(s.charAt(end))) {
+                    number = number * 10 + (s.charAt(end++) - '0');
                 }
-            } else if (isSpace(c) || c == ',' || c == ':' || c == '/') {
-                i++;
-            } else if (c == '+' || c == '-') {
-                sign = c;
-                i++;
-            } else if (c >= '0' && c <= '9') {
-                int end = i;
-                long number = 0;
-                while (end < length && s.charAt(end) >= '0' && s.charAt(end) <= '9') {
-                    number = Math.min(number * 10 + (s.charAt(end) - '0'), Integer.MAX_VALUE);
-                    end++;
-                }
-                int value = (int) number;
-                char after = end < length ? s.charAt(end) : 0;
-                boolean atEnd = end == length;
-                boolean spaced = atEnd || isSpace(after) || after == ',' || after == '/';
-                if (sign != 0 && (sign == '+' || year != UNSET)) {
-                    if (zone != UNSET && zone != 0) {
-                        throw malformed();
-                    }
-                    int minutes = value < 24 ? value * 60 : value / 100 * 60 + value % 100;
-                    zone = sign == '-' ? minutes : -minutes;
-                } else if (year == UNSET && spaced && (value >= 70 || month != UNSET && day != UNSET
-                        && !(minute != UNSET && second == UNSET))) {
-                    year = value;
-                } else if (after == ':') {
-                    if (hour == UNSET) {
-                        hour = value;
-                    } else if (minute == UNSET) {
-                        minute = value;
-                    } else {
-                        throw malformed();
-                    }
-                } else if (after == '/') {
-                    if (month == UNSET) {
-                        month = value - 1;
-                    } else if (day == UNSET) {
-                        day = value;
-                    } else {
-                        throw malformed();
-                    }
-                } else if (atEnd || isSpace(after) || after == ',' || after == '-') {
-                    if (hour != UNSET && minute == UNSET) {
-                        minute = value;
-                    } else if (minute != UNSET && second == UNSET) {
-                        second = value;
-                    } else if (day == UNSET) {
-                        day = value;
-                    } else {
-                        throw malformed();
-                    }
+                if (mark == '+' || mark == '-' && read[YEAR] != UNSET) {
+                    takeOffset(read, mark, number);
                 } else {
-                    throw malformed();
+                    takeNumber(read, number, end < s.length() ? s.charAt(end) : ' ');
                 }
-                sign = 0;
-                i = end;
+                mark = 0;
             } else if (isAsciiLetter(c)) {
-                int end = i;
-                while (end < length && isAsciiLetter(s.charAt(end))) {
+                while (end < s.length() && isAsciiLetter(s.charAt(end))) {
                     end++;
                 }
-                String word = s.substring(i, end).toLowerCase(Locale.ROOT);
-                i = end;
-                sign = 0;
-                if (word.equals("am") || word.equals("pm")) {
-                    if (hour < 1 || hour > 12) {
-                        throw malformed();
-                    }
-                    hour = word.equals("am") ? hour % 12 : hour % 12 + 12;
-                } else if (word.length() >= 2 && namesPrefix(WEEKDAYS, word) >= 0) {
-                    continue;
-                } else if (word.length() >= 2 && namesPrefix(MONTH_NAMES, word) >= 0) {
-                    if (month != UNSET) {
-                        throw malformed();
-                    }
-                    month = namesPrefix(MONTH_NAMES, word);
-                } else {
-                    int minutesWest = zoneWest(word);
-                    if (zone != UNSET) {
-                        throw malformed();
-                    }
-                    zone = minutesWest;
-                }
-            } else {
+                takeWord(read, s.substring(at, end));
+                mark = 0;
+            } else if (c == '+' || c == '-' || c == ':' || c == '/') {
+                mark = c;
+            } else if (c == '(') {
+                end = afterComment(s, at);
+            } else if (c > ' ' && c != ',') {
                 throw malformed();
             }
         }
-        if (year == UNSET || month == UNSET || day == UNSET) {
+        return timeOf(read);
+    }
+
+    /** The index after the parenthesis that closes the one at {@code open}, or the length if none does. */
+    private static int afterComment(String s, int open) {
+        int depth = 0;
+        int at = open;
+        do {
+            char c = s.charAt(at++);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            }
+        } while (depth > 0 && at < s.length());
+        return at;
+    }
+
+    /** A signed number: hours below 24, and otherwise hours and minutes run together. */
+    private static void takeOffset(int[] read, char sign, int number) {
+        if (read[ZONE_WEST] != 0) {
+            throw malformed();
+        }
+        int minutes = number < 24 ? number * 60 : number / 100 * 60 + number % 100;
+        read[ZONE_WEST] = sign == '-' ? minutes : -minutes;
+        read[ZONED] = 1;
+    }
+
+    /** Gives an unsigned number, or one signed before there is a year, to the field it stands for. */
+    private static void takeNumber(int[] read, int number, char next) {
+        if (number >= 70) {
+            // Too large for any field but the year.
+            if (read[YEAR] != UNSET || next > ' ' && next != ',' && next != '/') {
+                throw malformed();
+            }
+            read[YEAR] = number;
+            return;
+        }
+        int field = switch (next) {
+            case ':' -> read[HOUR] < 0 ? HOUR : MINUTE;
+            case '/' -> read[MONTH] < 0 ? MONTH : DAY;
+            default -> {
+                if (next > ' ' && next != ',' && next != '-') {
+                    throw malformed();
+                }
+                yield fieldOfBareNumber(read);
+            }
+        };
+        if (field == YEAR) {
+            read[YEAR] = number;
+        } else if (read[field] >= 0) {
+            throw malformed();
+        } else {
+            // By probe, these fields keep the low eight bits, signed. Only a number too long for
+            // an int gets here with more.
+            read[field] = (byte) (field == MONTH ? number - 1 : number);
+        }
+    }
+
+    /** The field for a number below 70 that no colon or slash follows. */
+    private static int fieldOfBareNumber(int[] read) {
+        if (read[HOUR] >= 0 && read[MINUTE] < 0) {
+            return MINUTE;
+        }
+        if (read[MINUTE] >= 0 && read[SECOND] < 0) {
+            return SECOND;
+        }
+        return read[YEAR] == UNSET && read[MONTH] >= 0 && read[DAY] >= 0 ? YEAR : DAY;
+    }
+
+    private static void takeWord(int[] read, String word) {
+        if (word.length() < 2) {
+            throw malformed();
+        }
+        boolean pm = word.equalsIgnoreCase("pm");
+        if (pm || word.equalsIgnoreCase("am")) {
+            if (read[HOUR] < 1 || read[HOUR] > 12) {
+                throw malformed();
+            }
+            read[HOUR] = read[HOUR] % 12 + (pm ? 12 : 0);
+        } else if (namesPrefix(WEEKDAYS, word) < 0) {
+            int month = namesPrefix(MONTH_NAMES, word);
+            if (month < 0) {
+                int zone = namesPrefix(ZONE_NAMES, word);
+                if (zone < 0) {
+                    throw malformed();
+                }
+                read[ZONE_WEST] = ZONE_MINUTES_WEST[zone];
+                read[ZONED] = 1;
+            } else if (read[MONTH] >= 0) {
+                throw malformed();
+            } else {
+                read[MONTH] = month;
+            }
+        }
+    }
+
+    /** The instant of what was read, in the default zone if no zone was. */
+    private static long timeOf(int[] read) {
+        int year = read[YEAR];
+        if (year == UNSET || read[MONTH] < 0 || read[DAY] < 0) {
             throw malformed();
         }
         if (year < 100) {
             year += centuryOfAbbreviatedYears(year);
         }
-        int h = hour == UNSET ? 0 : hour;
-        int m = minute == UNSET ? 0 : minute;
-        int sec = second == UNSET ? 0 : second;
-        // The calendar is picked by year, so every day of 1582 is Gregorian and every day of 1581 is Julian.
-        long cutover = year >= 1582 ? Long.MIN_VALUE : LegacyCalendar.CUTOVER;
-        long local = LegacyCalendar.localMillis(year, month, day, h * 3_600_000L + m * 60_000L + sec * 1000L, cutover);
-        return zone == UNSET ? TimeZone.defaultRef().localToUtc(local) : local + zone * 60_000L;
+        long timeOfDay = Math.max(read[HOUR], 0) * 3_600_000L + Math.max(read[MINUTE], 0) * 60_000L
+                + Math.max(read[SECOND], 0) * 1000L;
+        // By probe, the year alone picks the calendar: Julian before 1582, Gregorian from it on.
+        // Also by probe, a month past December carries into the year in int arithmetic.
+        long local = LegacyCalendar.localMillis(year + read[MONTH] / 12, read[MONTH] % 12, read[DAY], timeOfDay,
+                year < 1582 ? Long.MAX_VALUE : Long.MIN_VALUE);
+        if (read[ZONED] == 0) {
+            return TimeZone.defaultRef().localToUtc(local);
+        }
+        // In int arithmetic, which by probe is how a huge offset comes out.
+        return local + read[ZONE_WEST] * 60_000;
     }
 
     private static final String[] WEEKDAYS = {"sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"};
@@ -199,41 +244,29 @@ public class Date implements Serializable, Cloneable, Comparable<Date> {
         "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
         "november", "december",
     };
+    private static final String[] ZONE_NAMES = {"gmt", "ut", "utc", "est", "edt", "cst", "cdt", "mst", "mdt", "pst", "pdt"};
+    private static final int[] ZONE_MINUTES_WEST = {0, 0, 0, 300, 240, 360, 300, 420, 360, 480, 420};
 
     private static IllegalArgumentException malformed() {
         return new IllegalArgumentException();
     }
 
-    private static boolean isSpace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == 0x0B;
+    private static boolean isAsciiDigit(char c) {
+        return c >= '0' && c <= '9';
     }
 
     private static boolean isAsciiLetter(char c) {
         return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
     }
 
-    /** The last name that starts with {@code word}, or -1. */
+    /** The last name that starts with {@code word} in any case, or -1. The word is ASCII letters. */
     private static int namesPrefix(String[] names, String word) {
         for (int i = names.length - 1; i >= 0; i--) {
-            if (names[i].startsWith(word)) {
+            if (names[i].regionMatches(true, 0, word, 0, word.length())) {
                 return i;
             }
         }
         return -1;
-    }
-
-    /** Minutes west of UTC for a zone word. */
-    private static int zoneWest(String word) {
-        return switch (word) {
-            case "gmt", "ut", "utc" -> 0;
-            case "est" -> 300;
-            case "edt", "cst" -> word.equals("edt") ? 240 : 360;
-            case "cdt", "mst" -> word.equals("cdt") ? 300 : 420;
-            case "mdt" -> 360;
-            case "pst" -> 480;
-            case "pdt" -> 420;
-            default -> throw malformed();
-        };
     }
 
     /**
@@ -438,5 +471,10 @@ public class Date implements Serializable, Cloneable, Comparable<Date> {
      */
     public Format __jrtMessageFormat(Locale locale) {
         return DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale);
+    }
+
+    /** A plain date of this one's time. MessageFormat calls it for a log message's argument. */
+    public Date __jrtCopy() {
+        return new Date(getTime());
     }
 }

@@ -125,15 +125,17 @@ public class BufferedWriter extends Writer {
                 out.write(cbuf, offset, count);
                 return;
             }
-            int end = offset + count;
-            while (offset < end) {
-                int n = Math.min(buf.length - pos, end - offset);
-                System.arraycopy(cbuf, offset, buf, pos, n);
-                pos += n;
-                offset += n;
-                if (pos >= buf.length) {
-                    flushInternal();
-                }
+            // A shorter write fills the buffer at most once, and an empty one never flushes.
+            int room = buf.length - pos;
+            if (count < room || count == 0) {
+                System.arraycopy(cbuf, offset, buf, pos, count);
+                pos += count;
+            } else {
+                System.arraycopy(cbuf, offset, buf, pos, room);
+                pos = buf.length;
+                flushInternal();
+                System.arraycopy(cbuf, offset + room, buf, 0, count - room);
+                pos = count - room;
             }
         }
     }
@@ -157,15 +159,19 @@ public class BufferedWriter extends Writer {
             if (isClosed()) {
                 throw new IOException("Stream closed");
             }
-            int end = offset + count;
-            while (offset < end) {
-                int n = Math.min(buf.length - pos, end - offset);
-                str.getChars(offset, offset + n, buf, pos);
-                pos += n;
-                offset += n;
-                if (pos >= buf.length) {
-                    flushInternal();
-                }
+            // A count of zero or less writes nothing and looks at neither the string nor the offset.
+            int room = buf.length - pos;
+            while (count > 0 && count >= room) {
+                str.getChars(offset, offset + room, buf, pos);
+                pos = buf.length;
+                offset += room;
+                count -= room;
+                flushInternal();
+                room = buf.length;
+            }
+            if (count > 0) {
+                str.getChars(offset, offset + count, buf, pos);
+                pos += count;
             }
         }
     }

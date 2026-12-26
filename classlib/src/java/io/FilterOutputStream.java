@@ -37,24 +37,29 @@ public class FilterOutputStream extends OutputStream {
 
     @Override
     public void close() throws IOException {
-        // brolgac: closes once; a failed flush still closes the stream, then is rethrown.
         if (closed) {
             return;
         }
         closed = true;
         try {
             flush();
-        } catch (Throwable flushFailure) {
-            try {
-                out.close();
-            } catch (Throwable closeFailure) {
-                if (closeFailure != flushFailure) {
-                    flushFailure.addSuppressed(closeFailure);
-                }
-            }
-            throw flushFailure;
+        } catch (Throwable unflushed) {
+            closeAfter(unflushed);
+            throw unflushed;
         }
         out.close();
+    }
+
+    /** Closes the stream below after a failed flush. A failure to close then replaces that of the flush. */
+    private void closeAfter(Throwable unflushed) throws IOException {
+        try {
+            out.close();
+        } catch (Throwable unclosed) {
+            if (unclosed != unflushed) {
+                unclosed.addSuppressed(unflushed);
+            }
+            throw unclosed;
+        }
     }
 
     @Override

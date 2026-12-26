@@ -19,6 +19,8 @@
  */
 package java.util;
 
+import java.util.function.Consumer;
+
 class CheckedListIterator<E> implements ListIterator<E> {
     private ListIterator<E> innerIterator;
     private Class<E> type;
@@ -41,6 +43,12 @@ class CheckedListIterator<E> implements ListIterator<E> {
     @Override
     public void remove() {
         innerIterator.remove();
+    }
+
+    // brolgac: the inner iterator's own (fixture CheckedIterators).
+    @Override
+    public void forEachRemaining(Consumer<? super E> action) {
+        innerIterator.forEachRemaining(action);
     }
 
     @Override

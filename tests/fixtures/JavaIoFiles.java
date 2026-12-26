@@ -1,12 +1,17 @@
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 
 /**
@@ -26,6 +31,76 @@ public class JavaIoFiles {
             String message = String.valueOf(e.getMessage()).replace(cwd, "<cwd>");
             System.out.println(label + " !! " + e.getClass().getName() + ": " + message);
         }
+    }
+
+    /** As {@link #check}, with a NullPointerException's class only: its message names a variable. */
+    static void refused(String label, Action action) {
+        try {
+            System.out.println(label + " -> " + action.run());
+        } catch (NullPointerException e) {
+            System.out.println(label + " !! NullPointerException");
+        } catch (Exception e) {
+            System.out.println(label + " !! " + e.getClass().getName() + ": " + e.getMessage());
+        }
+    }
+
+    /** Writes of nothing, of no array and out of range: which of them a closed stream still takes. */
+    static void writes(String label, OutputStream out) {
+        refused(label + " empty", () -> {
+            out.write(new byte[0]);
+            out.write(new byte[2], 0, 0);
+            out.write(new byte[2], 2, 0);
+            return "passed";
+        });
+        for (int[] range : new int[][] {{3, 0}, {-1, 0}, {0, -1}, {1, 2}, {Integer.MAX_VALUE, Integer.MAX_VALUE}}) {
+            try {
+                out.write(new byte[2], range[0], range[1]);
+                System.out.println(label + " range passed");
+            } catch (IndexOutOfBoundsException e) {
+                System.out.println(label + " range " + range[0] + " " + range[1] + " refused");
+            } catch (IOException e) {
+                System.out.println(label + " range " + e.getMessage());
+            }
+        }
+        refused(label + " no array", () -> {
+            out.write(null);
+            return "passed";
+        });
+        refused(label + " no array, bad range", () -> {
+            out.write(null, -1, -1);
+            return "passed";
+        });
+        refused(label + " one byte", () -> {
+            out.write(1);
+            return "passed";
+        });
+    }
+
+    static void closedWrites() throws IOException {
+        FileOutputStream file = new FileOutputStream("w.txt");
+        writes("open file", file);
+        file.close();
+        writes("closed file", file);
+        writes("no descriptor", new FileOutputStream(new FileDescriptor()));
+        OutputStream nio = Files.newOutputStream(Path.of("w.txt"));
+        writes("open nio", nio);
+        nio.close();
+        writes("closed nio", nio);
+        RandomAccessFile random = new RandomAccessFile("w.txt", "rw");
+        random.close();
+        refused("closed random empty", () -> {
+            random.write(new byte[0]);
+            return random.read(new byte[0]);
+        });
+        refused("closed random write of no array", () -> {
+            random.write(null, -1, -1);
+            return "passed";
+        });
+        refused("closed random read of no array", () -> random.read(null, -1, -1));
+        refused("closed random readFully of no array", () -> {
+            random.readFully(null, -1, -1);
+            return "passed";
+        });
     }
 
     static String sorted(String[] names) {
@@ -124,6 +199,7 @@ public class JavaIoFiles {
             return "wrote";
         });
         check("bad range", () -> new FileInputStream("text.txt").read(new byte[2], 1, 2));
+        closedWrites();
 
         check("createNewFile", () -> new File("new.txt").createNewFile() + " " + new File("new.txt").createNewFile());
         check("createNewFile nodir", () -> new File("nodir/x").createNewFile());

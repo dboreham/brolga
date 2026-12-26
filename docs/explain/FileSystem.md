@@ -1,5 +1,5 @@
 # FileSystem
 
-This library has common file operations but lacks `Path.toUri` and file/path methods that take or return a `URI`.
+This library has common file operations but lacks `File.toURL`, which returns a `java.net.URL`.
 
-A path’s text is not a URI: escaping and authority rules differ. There is no short replacement for `toUri` here. Run code that requires a URI on a JVM.
+For a file’s address, `File.toURI` or `Path.toUri` gives it as a `URI`. Code that requires a `URL` needs a JVM.

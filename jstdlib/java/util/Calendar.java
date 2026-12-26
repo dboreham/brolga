@@ -75,26 +75,32 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
         "DST_OFFSET",
     };
 
-    /** A field's state when it holds no value. */
-    static final int UNSET = 0;
-
-    /** A field's state when its value was computed from the time; set fields count up from here. */
-    static final int COMPUTED = 1;
-
     protected int[] fields = new int[FIELD_COUNT];
     protected boolean[] isSet = new boolean[FIELD_COUNT];
     protected long time;
     protected boolean isTimeSet;
     protected boolean areFieldsSet;
 
-    /** Per field: UNSET, COMPUTED, or a number above COMPUTED that grows with each set. */
-    private int[] stamp = new int[FIELD_COUNT];
-    private int nextStamp = COMPUTED + 1;
     private boolean lenient = true;
     private TimeZone zone;
 
-    /** Whether the fields still show the zone from before the last setTimeZone. */
-    private boolean zoneChanged;
+    /**
+     * Whether the fields are from before the last setTimeZone or setGregorianChange: they are
+     * computed again when read, and a set keeps them.
+     */
+    private boolean fieldsKept;
+
+    /**
+     * The record of the set fields, private because by probe {@link #isSet(int)} does not follow what a
+     * subclass writes into the array {@code isSet} (tests/probes/CalendarSetRecord.java): which fields
+     * hold a value, set or computed, and in {@code setOrder} the {@code setCount} fields set since the
+     * fields were last computed, the latest last. A field is there once at most, so no number of calls
+     * makes the record grow or run out.
+     */
+    private boolean[] holds = new boolean[FIELD_COUNT];
+    private int[] setOrder = new int[FIELD_COUNT];
+    private int setCount;
+
     private int firstDayOfWeek;
     private int minimalDaysInFirstWeek;
 
@@ -150,7 +156,12 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
         return AVAILABLE_TYPES;
     }
 
-    public static synchronized Locale[] getAvailableLocales() {
+    /**
+     * The locales this library lists, with ROOT and US as the Javadoc requires. The list is
+     * {@code Locale}'s, so that it is kept in one place; the JVM's is a new array on each call too
+     * (tests/probes/CalendarAvailableLocales.java).
+     */
+    public static Locale[] getAvailableLocales() {
         return Locale.getAvailableLocales();
     }
 
@@ -167,14 +178,14 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
     }
 
     /**
-     * Computes the time from pending fields. The field values are recomputed too, but which fields
-     * count as set stays as it was, as on the JDK by probe.
+     * Computes the time from pending fields, without {@link #computeFields}: reading a field does
+     * that. Which fields count as set stays as it was, as on the JDK by probe
+     * (tests/fixtures/CalendarPendingCompare.java).
      */
     public long getTimeInMillis() {
         if (!isTimeSet) {
             computeTime();
             isTimeSet = true;
-            computeFields();
         }
         return time;
     }
@@ -189,8 +200,7 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
         }
         time = millis;
         isTimeSet = true;
-        stamp[ZONE_OFFSET] = COMPUTED;
-        stamp[DST_OFFSET] = COMPUTED;
+        forgetSetOffsets();
         recomputeFields();
     }
 
@@ -205,15 +215,18 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
 
     /**
      * Recomputes every field first when only the time is current, as after getTimeInMillis. After
-     * setTimeZone the other fields keep the values of the zone before, as on the JDK by probe.
+     * setTimeZone or setGregorianChange the other fields keep the values from before, as on the JDK
+     * by probe.
      */
     public void set(int field, int value) {
-        if (isTimeSet && !areFieldsSet && !zoneChanged) {
+        if (isTimeSet && !areFieldsSet && !fieldsKept) {
             recomputeFields();
         }
-        zoneChanged = false;
+        fieldsKept = false;
         fields[field] = value;
-        stamp[field] = nextStamp++;
+        forgetOrder(field);
+        setOrder[setCount++] = field;
+        holds[field] = true;
         isSet[field] = true;
         isTimeSet = false;
         areFieldsSet = false;
@@ -238,60 +251,105 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
 
     public final void clear() {
         for (int field = 0; field < FIELD_COUNT; field++) {
-            fields[field] = 0;
-            stamp[field] = UNSET;
-            isSet[field] = false;
+            clear(field);
         }
-        isTimeSet = false;
-        areFieldsSet = false;
-        zoneChanged = false;
     }
 
+    /** The other fields keep their values, computed or set; the time is worked out again. */
     public final void clear(int field) {
+        // By probe (tests/probes/CalendarSetRecord.java) the value reads as 0 at once, the other fields
+        // are not computed first, and offsets set before a change of zone then stay in force.
         fields[field] = 0;
-        stamp[field] = UNSET;
+        forgetOrder(field);
+        holds[field] = false;
         isSet[field] = false;
         isTimeSet = false;
         areFieldsSet = false;
-        zoneChanged = false;
+        fieldsKept = false;
     }
 
     public final boolean isSet(int field) {
-        return stamp[field] != UNSET;
+        return holds[field];
     }
 
     /** Sets a field as computed, so it neither wins resolution by order nor is checked when strict. */
     final void setComputed(int field, int value) {
         fields[field] = value;
-        stamp[field] = COMPUTED;
+        forgetOrder(field);
+        holds[field] = true;
         isSet[field] = true;
+        isTimeSet = false;
+        areFieldsSet = false;
     }
 
-    /** A field's state: UNSET, COMPUTED, or larger for a field set later. */
-    final int stamp(int field) {
-        return stamp[field];
+    /** Whether the field was set, and neither cleared nor computed since. */
+    final boolean setSinceComputed(int field) {
+        return setPlace(field) > 0;
+    }
+
+    /**
+     * Where the field stands among those set since the fields were computed, counting from 1 for the
+     * earliest, so that a later set has the greater number; 0 for a field that is not among them.
+     */
+    final int setPlace(int field) {
+        for (int at = 0; at < setCount; at++) {
+            if (setOrder[at] == field) {
+                return at + 1;
+            }
+        }
+        return 0;
+    }
+
+    /** Takes the field out of the order of sets, whether or not it keeps a value. */
+    private void forgetOrder(int field) {
+        int place = setPlace(field);
+        if (place > 0) {
+            System.arraycopy(setOrder, place, setOrder, place - 1, setCount - place);
+            setCount--;
+        }
+    }
+
+    private void forgetSetOffsets() {
+        forgetOrder(ZONE_OFFSET);
+        forgetOrder(DST_OFFSET);
+    }
+
+    /**
+     * For {@link #computeFields} to call once it has written every field: each then holds a value and
+     * none counts as set. By probe (tests/probes/CalendarSetRecord.java) this is GregorianCalendar's
+     * doing: a subclass sees it on return from {@code super.computeFields()} and may clear a field
+     * after it, and a calendar whose computation never gets there keeps its record.
+     */
+    final void recordComputed() {
+        setCount = 0;
+        Arrays.fill(holds, true);
+        Arrays.fill(isSet, true);
     }
 
     protected void complete() {
         getTimeInMillis();
         if (!areFieldsSet) {
-            if (zoneChanged) {
+            if (fieldsKept) {
                 // The time is known, so the new zone decides the offsets that were set before it.
-                stamp[ZONE_OFFSET] = COMPUTED;
-                stamp[DST_OFFSET] = COMPUTED;
+                forgetSetOffsets();
             }
             recomputeFields();
         }
     }
 
     final void recomputeFields() {
+        // A calendar that computes every field says so itself, through recordComputed.
         computeFields();
-        for (int field = 0; field < FIELD_COUNT; field++) {
-            stamp[field] = COMPUTED;
-            isSet[field] = true;
-        }
         areFieldsSet = true;
-        zoneChanged = false;
+        fieldsKept = false;
+    }
+
+    /** The rules that turn the time into fields changed; see {@link #fieldsKept}. */
+    final void keepStaleFields() {
+        if (isTimeSet) {
+            areFieldsSet = false;
+            fieldsKept = true;
+        }
     }
 
     public String getDisplayName(int field, int style, Locale locale) {
@@ -349,11 +407,15 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
                 && minimalDaysInFirstWeek == that.minimalDaysInFirstWeek && zone.equals(that.zone);
     }
 
+    /**
+     * The settings packed into one word, mixed with the time's hash. A program can print the
+     * number, so it is the JDK's, by probe.
+     */
     @Override
     public int hashCode() {
         int settings = (lenient ? 1 : 0) | firstDayOfWeek << 1 | minimalDaysInFirstWeek << 4 | zone.hashCode() << 7;
-        long t = currentTime();
-        return (int) t ^ (int) (t >> 32) ^ settings;
+        // By probe, a time that is known is read from the field, past any override of getTimeInMillis.
+        return settings ^ Long.hashCode(isTimeSet ? time : currentTime());
     }
 
     public boolean before(Object when) {
@@ -385,10 +447,7 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
     /** The fields change to the new zone when one is next read. */
     public void setTimeZone(TimeZone value) {
         zone = value;
-        if (isTimeSet) {
-            areFieldsSet = false;
-            zoneChanged = true;
-        }
+        keepStaleFields();
     }
 
     public TimeZone getTimeZone() {
@@ -482,14 +541,15 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
     @Override
     public Object clone() {
         try {
-            Calendar other = (Calendar) super.clone();
-            other.fields = fields.clone();
-            other.isSet = isSet.clone();
-            other.stamp = stamp.clone();
-            other.zone = (TimeZone) zone.clone();
-            return other;
+            Calendar copy = (Calendar) super.clone();
+            copy.fields = fields.clone();
+            copy.isSet = isSet.clone();
+            copy.holds = holds.clone();
+            copy.setOrder = setOrder.clone();
+            copy.zone = (TimeZone) zone.clone();
+            return copy;
         } catch (CloneNotSupportedException e) {
-            throw new InternalError(e);
+            throw new AssertionError(e);
         }
     }
 
@@ -512,10 +572,9 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
 
     /**
      * Collects a time zone, a locale, week rules, leniency, a calendar type, and either an instant
-     * or field values, then builds a calendar of them. Each field value remembers when it was set,
-     * and {@code build} sets them in that order, as {@code Calendar.set} would resolve them. A week
-     * date is kept in the {@code YEAR}, {@code WEEK_OF_YEAR} and {@code DAY_OF_WEEK} slots and is
-     * applied after every other field.
+     * or field values, then builds a calendar of them. {@code Calendar.set} resolves conflicting
+     * fields by which was set last, so the builder keeps each field's last value and the order of
+     * those last sets.
      */
     public static class Builder {
         private static final String GREGORY = "gregory";
@@ -523,10 +582,18 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
 
         private long instant;
         private boolean instantSet;
+
+        /** Whether a call for fields got past its refusals, even one that then set none. */
+        private boolean fieldsGiven;
         private final int[] values = new int[FIELD_COUNT];
+
+        /** The first {@code count} entries are the fields that were set, the latest set last. */
         private final int[] order = new int[FIELD_COUNT];
-        private int nextOrder = 1;
+        private int count;
+
+        /** Whether a week date is in force, in {@code weekYear} and the week and weekday fields. */
         private boolean weekDate;
+        private int weekYear;
         private TimeZone zone;
         private Locale locale;
         private boolean lenient = true;
@@ -538,7 +605,9 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
         }
 
         public Builder setInstant(long instant) {
-            if (nextOrder > 1) {
+            // With no message, and after a setFields() that set nothing too, by probe
+            // (tests/fixtures/CalendarBuilders.java).
+            if (fieldsGiven) {
                 throw new IllegalStateException();
             }
             this.instant = instant;
@@ -551,25 +620,63 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
         }
 
         public Builder set(int field, int value) {
-            if (field < 0 || field >= FIELD_COUNT) {
-                throw new IllegalArgumentException("field is invalid");
-            }
-            if (instantSet) {
-                throw new IllegalStateException("instant has been set");
-            }
-            values[field] = value;
-            order[field] = nextOrder++;
+            // A wrong field is reported even after an instant (tests/fixtures/CalendarBuilders.java).
+            checkField(field);
+            refuseAfterInstant();
+            record(field, value);
             return this;
         }
 
+        /** Does not call {@link #set}, so a subclass that overrides that is not asked, as on the JDK by probe. */
         public Builder setFields(int... fieldValuePairs) {
+            // By probe (tests/fixtures/CalendarBuilders.java): an odd length is reported even after
+            // an instant, which in turn is reported even for no pairs; the pairs before a wrong
+            // field stay set, and the instant is refused from then on even if there were none.
             if (fieldValuePairs.length % 2 != 0) {
                 throw new IllegalArgumentException();
             }
+            refuseAfterInstant();
+            fieldsGiven = true;
             for (int i = 0; i < fieldValuePairs.length; i += 2) {
-                set(fieldValuePairs[i], fieldValuePairs[i + 1]);
+                checkField(fieldValuePairs[i]);
+                record(fieldValuePairs[i], fieldValuePairs[i + 1]);
             }
             return this;
+        }
+
+        /** This message and the next method's are the JVM's (tests/fixtures/CalendarBuilders.java). */
+        private static void checkField(int field) {
+            if (field < 0 || field >= FIELD_COUNT) {
+                throw new IllegalArgumentException("field is invalid");
+            }
+        }
+
+        private void refuseAfterInstant() {
+            if (instantSet) {
+                throw new IllegalStateException("instant has been set");
+            }
+        }
+
+        private void record(int field, int value) {
+            fieldsGiven = true;
+            if (field == YEAR) {
+                weekDate = false;
+            }
+            moveToLast(field, value);
+        }
+
+        private void moveToLast(int field, int value) {
+            int at = 0;
+            while (at < count && order[at] != field) {
+                at++;
+            }
+            if (at < count) {
+                System.arraycopy(order, at + 1, order, at, count - at - 1);
+            } else {
+                count++;
+            }
+            order[count - 1] = field;
+            values[field] = value;
         }
 
         public Builder setDate(int year, int month, int dayOfMonth) {
@@ -584,15 +691,18 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
             return setFields(HOUR_OF_DAY, hourOfDay, MINUTE, minute, SECOND, second, MILLISECOND, millis);
         }
 
-        /** Takes no notice of an instant already set; the week date then wins at build. */
+        /**
+         * Nothing is checked until {@code build}, as a later set can still replace the week or the
+         * weekday. Unlike the field setters this is accepted after an instant, which it replaces.
+         * Both by probe (tests/fixtures/CalendarBuilders.java).
+         */
         public Builder setWeekDate(int weekYear, int weekOfYear, int dayOfWeek) {
-            values[YEAR] = weekYear;
-            order[YEAR] = nextOrder++;
-            values[WEEK_OF_YEAR] = weekOfYear;
-            order[WEEK_OF_YEAR] = nextOrder++;
-            values[DAY_OF_WEEK] = dayOfWeek;
-            order[DAY_OF_WEEK] = nextOrder++;
+            instantSet = false;
+            fieldsGiven = true;
             weekDate = true;
+            this.weekYear = weekYear;
+            moveToLast(WEEK_OF_YEAR, weekOfYear);
+            moveToLast(DAY_OF_WEEK, dayOfWeek);
             return this;
         }
 
@@ -658,28 +768,21 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
                 calendar.setMinimalDaysInFirstWeek(minimalDaysInFirstWeek);
             }
             calendar.clear();
-            if (nextOrder > 1) {
-                applyFields(calendar);
-            } else if (instantSet) {
+            if (instantSet) {
                 calendar.setTimeInMillis(instant);
-            }
-            return calendar;
-        }
-
-        /** Sets the fields in the order they were last set, then the week date, and computes the time. */
-        private void applyFields(Calendar calendar) {
-            for (int turn = 1; turn < nextOrder; turn++) {
-                for (int field = 0; field < FIELD_COUNT; field++) {
-                    boolean ofWeekDate = weekDate && (field == YEAR || field == WEEK_OF_YEAR || field == DAY_OF_WEEK);
-                    if (order[field] == turn && !ofWeekDate) {
-                        calendar.set(field, values[field]);
-                    }
+            } else if (fieldsGiven) {
+                for (int i = 0; i < count; i++) {
+                    calendar.set(order[i], values[order[i]]);
                 }
+                if (weekDate) {
+                    calendar.setWeekDate(weekYear, values[WEEK_OF_YEAR], values[DAY_OF_WEEK]);
+                }
+                // Refuses bad fields here when strict, and leaves every field computed, so that a
+                // later set on the calendar outranks everything given to the builder.
+                calendar.complete();
             }
-            if (weekDate) {
-                calendar.setWeekDate(values[YEAR], values[WEEK_OF_YEAR], values[DAY_OF_WEEK]);
-            }
-            calendar.complete();
+            // With nothing given, the calendar has no field set at all, unlike after setFields().
+            return calendar;
         }
     }
 }

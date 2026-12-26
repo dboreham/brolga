@@ -4,7 +4,7 @@ brolgac compiles Java 25 command-line programs to native binaries for the system
 
 ## What you need
 
-- **Linux:** the compiler archive needs x86-64 with glibc 2.39 or later. By default an executable you build needs Linux, an x86-64-v2 or newer CPU and a compatible glibc. Building on the oldest system you support helps keep it portable. With `--target-cpu=native`, the destination CPU also needs the features used from the build machine.
+- **Linux:** the compiler archive needs x86-64 with glibc 2.39 or later. By default an executable you build needs Linux, an x86-64-v2 or newer CPU, a compatible glibc and `libgcc_s.so.1`, which most distributions install (Debian's package is `libgcc-s1`). Building on the oldest system you support helps keep it portable. With `--target-cpu=native`, the destination CPU also needs the features used from the build machine.
 - **macOS:** the compiler and the executables you build need macOS 15 or newer on Apple silicon (M1 or newer). Macs with an Intel processor are not supported. Releases before 0.2 have no archive for macOS.
 - A JDK 8 or later, to compile your application. brolgac reads the class files `javac` writes for Java 8 through 25. With a JDK later than 25, compile with `javac --release 25`. brolgac itself doesn't need a JDK.
 - A C compiler and the C library's development files, which brolgac uses to link.
@@ -15,6 +15,8 @@ On Ubuntu run the following commands.
 sudo apt update
 sudo apt install openjdk-25-jdk-headless gcc libc6-dev
 ```
+
+On other distributions install a JDK, `gcc` and the C library's headers. Fedora calls them `gcc` and `glibc-devel`, and Arch has both in `base-devel`.
 
 On macOS install Apple's Command Line Tools, which hold the C compiler. The command opens a window that asks before it installs them. They are enough, so you don't need Xcode.
 
@@ -30,7 +32,7 @@ If you install with mise (below), mise can supply the JDK too, so you can skip t
 
 Each release now includes `status.html` as a separate download. Open it in a browser to check which features that version supports.
 
-The downloadable compiler is for Linux x86-64 and, from 0.2, for macOS on Apple silicon.
+The downloadable compiler is for Linux x86-64 and for macOS on Apple silicon.
 
 There are two ways. Both give the same files, and the compiler finds its libraries beside itself wherever they land.
 
@@ -40,7 +42,7 @@ Download the archive for your system and `SHA256SUMS` from the same release into
 
 | System | Archive |
 | --- | --- |
-| Linux x86-64 | `brolgac-0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux x86-64 | `brolgac-0.2.0-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS on Apple silicon | `brolgac-0.2.0-aarch64-apple-darwin.tar.gz` |
 
 #### On Linux
@@ -55,12 +57,12 @@ Continue only if it prints the archive's name and `OK`. Then install the archive
 
 ```bash
 mkdir -p ~/.local/brolgac
-tar -xzf brolgac-0.1.0-x86_64-unknown-linux-gnu.tar.gz -C ~/.local/brolgac --strip-components=1
+tar -xzf brolgac-0.2.0-x86_64-unknown-linux-gnu.tar.gz -C ~/.local/brolgac --strip-components=1
 export PATH="$HOME/.local/brolgac/bin:$PATH"
 brolgac --version
 ```
 
-The `export` line changes only the current shell. Add it to your shell's startup file to keep it. Bash may use `~/.bash_profile` or `~/.bash_login` instead of `~/.profile` for a login shell. Run the line in shells that have not read that file.
+The `export` line changes only the current shell. Add it to your shell's startup file to keep it, such as `~/.bashrc` for Bash or `~/.zshrc` for Zsh, and open a new terminal.
 
 #### On macOS
 
@@ -95,11 +97,11 @@ The `export` line changes only the current shell. Add it to `~/.zshrc` to keep i
 [mise](https://mise.jdx.dev/installing-mise.html) can install the same archive from the public repository. Install this exact release:
 
 ```bash
-mise use --pin github:brolgac/brolga@0.1.0
+mise use --pin github:brolgac/brolga@0.2.0
 mise exec -- brolgac --version
 ```
 
-On macOS use 0.2.0 or later, once it is released. Releases before that have no archive for it.
+On macOS use 0.2.0 or later. Releases before that have no archive for it.
 
 The first command installs the release and writes the resolved version to the project's mise configuration. Commit that file to share the pin. Add `-g` for a global installation. `mise where github:brolgac/brolga` prints the installed folder.
 
@@ -110,7 +112,7 @@ To install the JDK with the compiler, put both in `mise.toml` and run `mise inst
 ```toml
 [tools]
 java = "temurin-25"
-"github:brolgac/brolga" = "0.1.0"
+"github:brolgac/brolga" = "0.2.0"
 ```
 
 In a shell where mise is active you can run the commands below as written. Otherwise put `mise exec --` before `javac` and `brolgac`.
@@ -127,7 +129,7 @@ public class Hello {
 }
 ```
 
-Compile it with `javac`, then with `brolgac`, and run it.
+Compile it with `javac`, then with `brolgac`, and run it. If your JDK is older than 25, leave out `--release 25`.
 
 ```bash
 javac --release 25 -d classes Hello.java
@@ -135,7 +137,7 @@ brolgac -cp classes --main Hello -o hello
 ./hello
 ```
 
-- `-cp` takes folders of class files and jars, separated by `:`, as `java -cp` does.
+- `-cp` takes folders of class files and jars, separated by `:`, as `java -cp` does. Name each jar, because `lib/*` is not expanded.
 - `--main` names the class whose `main` method runs.
 - The binary is one file. The destination needs a compatible system and CPU, as described above.
 - The binary is stripped of symbols, which keeps it small. Build with `--no-strip` to keep them for a debugger or a profiler.
@@ -211,7 +213,7 @@ A build with `-o` and a run with `--run` exit 3 when they refuse a program. Unde
 
 With `--main`, status 3 means a compiler finding blocks the build; status 0 means no such finding was found. Linking can still fail. Without an entry point, a completed check lists problems in every method and returns 0. Input, usage or reporting failures can still return another nonzero status.
 
-This release lacks networking, general reflection, loading classes at run time, native methods (JNI), `ForkJoinPool`, scheduled executors and other parts of the class library.
+This release lacks HTTP, UDP, sockets on macOS, general reflection, loading classes at run time, native methods (JNI), `ForkJoinPool`, scheduled executors and other parts of the class library.
 
 brolgac reads class files up to version 69 (Java 25). With a newer `javac`, compile with `javac --release 25`. Use class files that pass JVM verification. Invalid bytecode can cause a compiler panic or a wrong answer.
 
@@ -236,7 +238,7 @@ With the built-in symbols for `Locale.ROOT`, `SimpleDateFormat` throws `Unsuppor
 
 The default locale comes from `LC_ALL` first, then `LC_MESSAGES` for display or `LC_CTYPE` for formatting, then `LANG`. A locale the machine lacks gives US English. The program starts even if it has no formatting data for the locale. When a call needs that data, the exception names the locale and the environment variable.
 
-On macOS the default locale is the first preferred language of the system settings, as on the JVM, and the variables count only when there is none. For US English, set `JAVA_TOOL_OPTIONS="-Duser.language=en -Duser.country=US"`. The exception's advice to set `LC_ALL` doesn't help there.
+On macOS the default locale is the first preferred language of the system settings, as on the JVM, and the variables count only when there is none. The exception then names the settings as the source. For US English, set `JAVA_TOOL_OPTIONS="-Duser.language=en -Duser.country=US -Duser.script="`; the last option drops the script of a language such as `zh-Hans`.
 
 On Linux, run with `LC_ALL=C.UTF-8` for English and UTF-8 output, or call `Locale.setDefault(Locale.US)` in the program. With `LC_ALL=C` you get US English and ASCII output.
 

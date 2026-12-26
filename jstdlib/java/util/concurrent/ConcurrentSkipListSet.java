@@ -17,9 +17,10 @@ import java.util.stream.Stream;
  * code it calls. A range of this set and its descending view are sets of this class over a
  * narrower or reversed range of the same elements.
  *
- * <p>No method here calls another method of this class, so a program's override runs only when
- * the program calls it. The methods this class does not declare are those of
- * {@link AbstractSet} and of the interfaces, which document what they call.
+ * <p>Of the methods declared here only {@link #equals} calls methods that a subclass can override,
+ * so no other runs a program's override unless the program calls it. The methods this class does
+ * not declare are those of {@link AbstractSet} and of the interfaces, which document what they
+ * call.
  */
 public class ConcurrentSkipListSet<E> extends AbstractSet<E> implements NavigableSet<E>, Cloneable, Serializable {
     private SortedRange<E, Object> map;
@@ -107,10 +108,13 @@ public class ConcurrentSkipListSet<E> extends AbstractSet<E> implements Navigabl
         return map.keyIterator(true);
     }
 
-    /** Whether the object is a set that this set holds all of and that holds all of this set. */
+    /**
+     * Whether the object is this set, or a set that this set holds all of and that holds all of
+     * this set. Both are asked by {@code containsAll}, so a subclass's overrides take part.
+     */
     @Override
     public boolean equals(Object o) {
-        return SortedRange.sameElements(this, map.keySet(), o);
+        return SortedRange.sameElements(this, o);
     }
 
     /** Removes each element of the collection that is here, whichever of the two is larger. */

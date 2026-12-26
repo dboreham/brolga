@@ -307,14 +307,11 @@ public interface Map<K, V> {
     @SafeVarargs
     @SuppressWarnings("varargs")
     static <K, V> Map<K, V> ofEntries(Map.Entry<K, V>... entries) {
-        if (entries.length == 0) {
-            return of();
+        if (entries.length > 1) {
+            return new TemplateCollections.NEtriesMap<>(entries);
         }
-        // brolgac: one entry makes the same map as Map.of(k, v), whose views differ.
-        if (entries.length == 1) {
-            return new TemplateCollections.SingleEntryMap<>(entries[0].getKey(), entries[0].getValue());
-        }
-        return new TemplateCollections.NEtriesMap<>(entries);
+        // One pair and none make the same maps as of does.
+        return entries.length == 1 ? of(entries[0].getKey(), entries[0].getValue()) : of();
     }
 
     static <K, V> Map.Entry<K, V> entry(K k, V v) {

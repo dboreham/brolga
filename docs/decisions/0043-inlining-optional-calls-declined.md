@@ -49,3 +49,5 @@ Why the calls are not inlined today: in the first round the receiver may be null
 - Havlak's growth in live data under the extra null-check run is explained and removed. A report of live bytes by class at each collection would find it.
 - The inliner's limits get the measured study that decision [0030](0030-inline-deepest-call-first.md) says they lack, and it changes them.
 - `keyFor` becomes inlinable into its callers, so that removing the `Optional`s becomes possible and the gain is allocations, not calls.
+
+Decision [0213](0213-a-method-that-calls-nothing-has-a-larger-inline-limit-where-calls-run-often.md) raises the block limit only for callees that call nothing, where calls run often. It doesn't reach `Optional.filter` or `Optional.or`, because they call.

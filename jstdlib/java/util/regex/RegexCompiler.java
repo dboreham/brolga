@@ -75,7 +75,8 @@ final class RegexCompiler {
             }
             case Rx.Look l -> {
                 boolean ahead = l.direction() == RegexCode.AHEAD;
-                int at = op(RegexCode.LOOK, l.negative() ? 1 : 0, l.direction(), Rx.minLength(l.body()),
+                int at = op(RegexCode.LOOK, l.negative() ? 1 : 0, l.direction(),
+                        ahead ? Rx.minLength(l.body()) : Rx.minCodePoints(l.body()),
                         ahead ? Rx.maxLength(l.body()) : LookBehindLimit.maxLength(l.body()), 0);
                 emit(l.body());
                 op(RegexCode.LOOK_END);

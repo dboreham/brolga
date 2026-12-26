@@ -243,6 +243,13 @@ public class DateParsing {
         "Mrz 1 1970",
         "Okt 1 1970",
         "Dez 1 1970",
+        // Numbers past the int range keep their low 32 bits.
+        "Jan 4294967295 2000 GMT",
+        "Jan 4294967297 2000 GMT",
+        "Jan 1 4294969296 GMT",
+        "Jan 1 2000 4294967301:00 GMT",
+        "Jan 1 2000 GMT+4294967297",
+        "Jan 1 2000 GMT+999999999999",
     };
 
     static void run(String zone) {

@@ -45,8 +45,14 @@ public class FilesCopyMove {
         };
     }
 
-    /** Gives one byte, then fails. */
-    static InputStream failing() {
+    static final class Boom extends Error {
+        Boom() {
+            super("boom");
+        }
+    }
+
+    /** Gives one byte, then fails with what {@code name} says. */
+    static InputStream failing(String name) {
         return new InputStream() {
             private int calls;
 
@@ -58,7 +64,11 @@ public class FilesCopyMove {
             @Override
             public int read(byte[] b, int off, int len) throws IOException {
                 if (calls++ > 0) {
-                    throw new IOException("boom");
+                    switch (name) {
+                        case "failing-stream" -> throw new IOException("boom");
+                        case "throwing-stream" -> throw new IllegalStateException("boom");
+                        default -> throw new Boom();
+                    }
                 }
                 b[off] = 'a';
                 return 1;
@@ -82,14 +92,22 @@ public class FilesCopyMove {
                 case "stream":
                     InputStream bytes = new ByteArrayInputStream(new byte[] {'s', 't', 'r'});
                     return "copied " + Files.copy(bytes, target, options);
+                case "delete":
+                    Files.delete(target);
+                    return "deleted";
+                case "write":
+                    Files.writeString(target, "new");
+                    return "written";
                 case "failing-stream":
-                    return "copied " + Files.copy(failing(), target, options);
+                case "throwing-stream":
+                case "error-stream":
+                    return "copied " + Files.copy(failing(operation), target, options);
                 default:
                     throw new AssertionError(operation);
             }
         } catch (NullPointerException e) {
             return "NullPointerException";
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Boom e) {
             return e.getClass().getName() + ": " + e.getMessage();
         }
     }

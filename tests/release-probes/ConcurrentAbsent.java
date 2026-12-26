@@ -6,7 +6,6 @@ public class ConcurrentAbsent {
         new ForkJoinPool();
         new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, null);
         Executors.newScheduledThreadPool(1);
-        new ExecutorCompletionService<Object>(Runnable::run);
         CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS);
         new CountDownLatch(1);
         new Semaphore(1);

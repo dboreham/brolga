@@ -511,12 +511,14 @@ impl Encoder {
                 descriptor,
                 jvm_type,
                 visibility,
+                is_final,
             } in fields
             {
                 self.str(name);
                 self.str(descriptor);
                 self.jvm_type(jvm_type);
                 self.visibility(*visibility);
+                self.bool(*is_final);
             }
         }
         self.len(methods.len());
@@ -900,6 +902,7 @@ impl Decoder<'_> {
             descriptor: self.str()?,
             jvm_type: self.jvm_type()?,
             visibility: self.visibility()?,
+            is_final: self.bool()?,
         })
     }
 

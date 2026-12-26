@@ -232,6 +232,11 @@ public class MessageDigests {
         System.out.println("eq a,d=" + MessageDigest.isEqual(a, d));
         System.out.println("eq a,e=" + MessageDigest.isEqual(a, e));
         System.out.println("eq a,f=" + MessageDigest.isEqual(a, f));
+        // A second array that is a period of the first differs from it by its length alone.
+        byte[] twice = {1, 2, 1, 2};
+        System.out.println("eq twice,once=" + MessageDigest.isEqual(twice, new byte[] {1, 2}));
+        System.out.println("eq once,twice=" + MessageDigest.isEqual(new byte[] {1, 2}, twice));
+        System.out.println("eq zeros,z=" + MessageDigest.isEqual(new byte[3], z));
     }
 
     private static class CloneableCustomDigest extends MessageDigest implements Cloneable {

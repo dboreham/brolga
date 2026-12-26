@@ -9,7 +9,7 @@ public class CheckModeGaps {
 
     public static long callMissingSystemAndModifier(int x) {
         legacySubroutine(x);
-        long t = System.mapLibraryName("HOME").length();
+        long t = Character.getName(65).length();
         int abs = java.lang.reflect.Modifier.isPublic(x) ? 1 : 0;
         int clamped = java.lang.reflect.Modifier.isStatic(abs) ? 1 : 0;
         return t + clamped;

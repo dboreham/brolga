@@ -31,6 +31,15 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
         E item;
         Entry<E> next;
         Entry<E> previous;
+
+        /** Forgets the element and both neighbours, and returns the one that came next. */
+        Entry<E> empty() {
+            Entry<E> follower = next;
+            item = null;
+            next = null;
+            previous = null;
+            return follower;
+        }
     }
     private Entry<E> firstEntry;
     private Entry<E> lastEntry;
@@ -62,20 +71,18 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
         return size;
     }
 
-    /** Unlinks every entry, so a traversal holding one sees its element and link cleared, as on the JVM. */
     @Override
     public void clear() {
-        for (Entry<E> entry = firstEntry; entry != null;) {
-            Entry<E> next = entry.next;
-            entry.item = null;
-            entry.next = null;
-            entry.previous = null;
-            entry = next;
-        }
+        Entry<E> entry = firstEntry;
         firstEntry = null;
         lastEntry = null;
         size = 0;
         modCount++;
+        // Empties each entry. The collector does not need that, but a stream that has read one
+        // link ahead does: it hands over null and ends there, as on the JVM.
+        while (entry != null) {
+            entry = entry.empty();
+        }
     }
 
     @Override
@@ -196,7 +203,7 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
 
     private void checkExistingIndex(int index) {
         if (index < 0 || index >= size) {
-            throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
+            throw positionError(index, size);
         }
     }
 
@@ -268,8 +275,20 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
         ++size;
     }
 
+    // add(e) and addLast(e) are separate to a subclass: on the JVM neither calls the other, nor
+    // anything else that it may override.
+    @Override
+    public boolean add(E e) {
+        append(e);
+        return true;
+    }
+
     @Override
     public void addLast(E e) {
+        append(e);
+    }
+
+    private void append(E e) {
         Entry<E> entry = new Entry<>();
         entry.item = e;
         entry.previous = lastEntry;
@@ -348,11 +367,11 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
     }
 
     @Override
-    public boolean removeFirstOccurrence(Object o) {
+    public boolean remove(Object o) {
         Entry<E> entry = firstEntry;
         while (entry != null) {
             if (o == null ? entry.item == null : o.equals(entry.item)) {
-                removeEntry(entry);
+                removeMatched(entry);
                 return true;
             }
             entry = entry.next;
@@ -360,12 +379,18 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
         return false;
     }
 
+    // Through remove(Object), which a subclass may override, as on the JVM.
+    @Override
+    public boolean removeFirstOccurrence(Object o) {
+        return remove(o);
+    }
+
     @Override
     public boolean removeLastOccurrence(Object o) {
         Entry<E> entry = lastEntry;
         while (entry != null) {
             if (o == null ? entry.item == null : o.equals(entry.item)) {
-                removeEntry(entry);
+                removeMatched(entry);
                 return true;
             }
             entry = entry.previous;
@@ -393,6 +418,14 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
         return new ReversedLinkedList<>(this);
     }
 
+    // Removes the entry that equals() matched, unless that call already has: a removed entry has no
+    // predecessor and is not the first.
+    private void removeMatched(Entry<E> entry) {
+        if (entry.previous != null || entry == firstEntry) {
+            removeEntry(entry);
+        }
+    }
+
     /** Unlinks the entry and clears it, so a traversal holding it stops there, as on the JVM. Returns its element. */
     private E removeEntry(Entry<E> entry) {
         E item = entry.item;
@@ -406,9 +439,7 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
         } else {
             lastEntry = entry.previous;
         }
-        entry.item = null;
-        entry.next = null;
-        entry.previous = null;
+        entry.empty();
         --size;
         ++modCount;
         return item;
@@ -529,7 +560,7 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
         }
 
         private void checkConcurrentModification() {
-            if (version < modCount) {
+            if (version != modCount) {
                 throw new ConcurrentModificationException();
             }
         }
@@ -547,7 +578,7 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
 
         @Override
         public E next() {
-            if (version < modCount) {
+            if (version != modCount) {
                 throw new ConcurrentModificationException();
             }
             if (prevEntry == null) {
@@ -560,11 +591,11 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
 
         @Override
         public void remove() {
+            if (version != modCount) {
+                throw new ConcurrentModificationException();
+            }
             if (currentEntry == null) {
                 throw new IllegalStateException();
-            }
-            if (version < modCount) {
-                throw new ConcurrentModificationException();
             }
             removeEntry(currentEntry);
             version = modCount;
@@ -572,31 +603,45 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
         }
     }
 
-    /** Object.clone keeps the receiver's class and a subclass's fields; the entries are then copied. */
     @Override
-    @SuppressWarnings("unchecked")
     public Object clone() {
-        LinkedList<E> result;
-        try {
-            result = (LinkedList<E>) super.clone();
-        } catch (CloneNotSupportedException e) {
-            throw new InternalError(e);
-        }
-        result.firstEntry = null;
-        result.lastEntry = null;
-        result.modCount = 0;
-        for (var entry = firstEntry; entry != null; entry = entry.next) {
-            Entry<E> entryCopy = new Entry<>();
-            entryCopy.item = entry.item;
-            entryCopy.previous = result.lastEntry;
-            if (result.lastEntry != null) {
-                result.lastEntry.next = entryCopy;
-            } else {
-                result.firstEntry = entryCopy;
+        if (getClass() == LinkedList.class) {
+            // Nothing here can be overridden, so the nodes are copied without a call on the copy.
+            LinkedList<E> copy = new LinkedList<>();
+            for (Entry<E> entry = firstEntry; entry != null; entry = entry.next) {
+                copy.append(entry.item);
             }
-            result.lastEntry = entryCopy;
+            return copy;
         }
-        return result;
+        // A reversed view holds no entries of its own, so its clone is another view of the same
+        // list, as on the JVM.
+        LinkedList<E> copy = emptyCopy();
+        copy.addFrom(firstEntry);
+        return copy;
+    }
+
+    // A copy of this object, with its class and its fields, that holds no entries. It lets go of the
+    // source's entries, leaving them as they are.
+    @SuppressWarnings("unchecked")
+    private LinkedList<E> emptyCopy() {
+        try {
+            LinkedList<E> copy = (LinkedList<E>) super.clone();
+            copy.firstEntry = null;
+            copy.lastEntry = null;
+            copy.size = 0;
+            copy.modCount = 0;
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    // Adds the source's elements through add(), which a subclass may override. Each link is read
+    // once add() has returned, so the walk goes on through what that call left of the source.
+    private void addFrom(Entry<E> first) {
+        for (Entry<E> entry = first; entry != null; entry = entry.next) {
+            add(entry.item);
+        }
     }
 
     private static class ReversedLinkedList<E> extends LinkedList<E> {

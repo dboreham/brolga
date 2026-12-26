@@ -24,8 +24,9 @@ use brolga_frontend::java_dialect::{
     JavaCatchExceptionOp, JavaCheckExceptionOp, JavaCmpPred, JavaCondBrOp, JavaConstDoubleOp,
     JavaConstFloatOp, JavaConstIntOp, JavaConstLongOp, JavaConstNullOp, JavaFieldFactCheckOp,
     JavaFieldValueFactCheckOp, JavaGetFieldOp, JavaGetStaticOp, JavaICmpOp, JavaInitClassCheckOp,
-    JavaLocalLoadOp, JavaLocalStoreOp, JavaNonnullFoldCheckOp, JavaPutFieldOp, JavaPutStaticOp,
-    JavaRefCmpOp, JavaRefType, JavaSwitchOp, JavaUnaryOp, JavaUnaryOpKind, JavaUpcastOp,
+    JavaLoadCheckOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaNonnullFoldCheckOp, JavaPutFieldOp,
+    JavaPutStaticOp, JavaRefCmpOp, JavaRefType, JavaSwitchOp, JavaUnaryOp, JavaUnaryOpKind,
+    JavaUpcastOp, JavaViewLoadOp, JavaViewStoreOp,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -378,7 +379,7 @@ fn cost(ctx: &Context, op: Ptr<Operation>) -> Option<u32> {
     if let Some(unary) = Operation::get_op::<JavaUnaryOp>(op, ctx) {
         use JavaUnaryOpKind::*;
         return match unary.kind(ctx) {
-            Neg | Abs | I2l | L2i | I2b | I2c | I2s => Some(1),
+            Neg | Abs | I2l | L2i | I2b | I2c | I2s | F2Bits | Bits2f | D2Bits | Bits2d => Some(1),
             I2f | I2d | L2f | L2d | F2d | D2f => Some(SLOW),
             // A square root is slow. A conversion to an integer is a runtime call, and a rounding
             // is one on a CPU without SSE4.1.
@@ -390,7 +391,11 @@ fn cost(ctx: &Context, op: Ptr<Operation>) -> Option<u32> {
         let stored = op.deref(ctx).get_operand(2);
         return (!stored.get_type(ctx).deref(ctx).is::<JavaRefType>()).then_some(1);
     }
+    if Operation::is_op::<JavaViewStoreOp>(op, ctx) {
+        return Some(1);
+    }
     if is_one_of!(
+        JavaViewLoadOp,
         JavaGetFieldOp,
         JavaGetStaticOp,
         JavaArrayLengthOp,
@@ -424,13 +429,14 @@ fn cost(ctx: &Context, op: Ptr<Operation>) -> Option<u32> {
         JavaNonnullFoldCheckOp,
         JavaInitClassCheckOp,
         JavaFieldFactCheckOp,
-        JavaFieldValueFactCheckOp
+        JavaFieldValueFactCheckOp,
+        JavaLoadCheckOp
     )
     .then_some(0)
 }
 
 /// The predicate that holds with the operands exchanged.
-fn mirror(pred: JavaCmpPred) -> JavaCmpPred {
+pub(crate) fn mirror(pred: JavaCmpPred) -> JavaCmpPred {
     match pred {
         JavaCmpPred::Eq => JavaCmpPred::Eq,
         JavaCmpPred::Ne => JavaCmpPred::Ne,

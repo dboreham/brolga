@@ -52,6 +52,14 @@ public class Random extends Object implements RandomGenerator, Serializable {
         setSeed(seed);
     }
 
+    // brolgac: stores the three fields as given. It calls nothing that a subclass can override,
+    // because Random.from's wrapper refuses setSeed, and it draws nothing.
+    private Random(long seed, double storedGaussian, boolean haveStoredGaussian) {
+        this.seed = seed;
+        this.storedGaussian = storedGaussian;
+        this.haveStoredGaussian = haveStoredGaussian;
+    }
+
     public void setSeed(@SuppressWarnings("unused") long seed) {
         this.seed = (seed ^ 0x5DEECE66DL) & ((1L << 48) - 1);
         // brolgac: a new seed discards the stored second gaussian, as the JDK documents.
@@ -68,23 +76,30 @@ public class Random extends Object implements RandomGenerator, Serializable {
 
     private static final class Wrapper extends Random {
         private final RandomGenerator generator;
-        private final boolean constructed;
 
+        // brolgac: the wrapper overrides every method that reads Random's own state, so that state
+        // is left as a new object's fields. Making it asks nothing of the generator, as
+        // tests/probes/RandomConstruction.java shows on the JVM.
         Wrapper(RandomGenerator generator) {
+            super(0L, 0.0, false);
             this.generator = generator;
-            this.constructed = true;
         }
 
+        // brolgac: Random.from documents the exception; that it has no message and no cause is what
+        // tests/probes/RandomFromWrapper.java prints on the JVM.
         @Override
         public void setSeed(long seed) {
-            if (constructed) {
-                throw new UnsupportedOperationException();
-            }
+            throw new UnsupportedOperationException();
         }
 
         @Override
         protected int next(int bits) {
             return generator.nextInt() >>> (32 - bits);
+        }
+
+        @Override
+        public boolean isDeprecated() {
+            return generator.isDeprecated();
         }
 
         @Override
@@ -98,8 +113,23 @@ public class Random extends Object implements RandomGenerator, Serializable {
         }
 
         @Override
+        public int nextInt(int origin, int bound) {
+            return generator.nextInt(origin, bound);
+        }
+
+        @Override
         public long nextLong() {
             return generator.nextLong();
+        }
+
+        @Override
+        public long nextLong(long bound) {
+            return generator.nextLong(bound);
+        }
+
+        @Override
+        public long nextLong(long origin, long bound) {
+            return generator.nextLong(origin, bound);
         }
 
         @Override
@@ -118,13 +148,103 @@ public class Random extends Object implements RandomGenerator, Serializable {
         }
 
         @Override
+        public float nextFloat(float bound) {
+            return generator.nextFloat(bound);
+        }
+
+        @Override
+        public float nextFloat(float origin, float bound) {
+            return generator.nextFloat(origin, bound);
+        }
+
+        @Override
         public double nextDouble() {
             return generator.nextDouble();
         }
 
         @Override
+        public double nextDouble(double bound) {
+            return generator.nextDouble(bound);
+        }
+
+        @Override
+        public double nextDouble(double origin, double bound) {
+            return generator.nextDouble(origin, bound);
+        }
+
+        @Override
         public double nextGaussian() {
             return generator.nextGaussian();
+        }
+
+        @Override
+        public double nextGaussian(double mean, double stddev) {
+            return generator.nextGaussian(mean, stddev);
+        }
+
+        @Override
+        public double nextExponential() {
+            return generator.nextExponential();
+        }
+
+        @Override
+        public IntStream ints() {
+            return generator.ints();
+        }
+
+        @Override
+        public IntStream ints(long streamSize) {
+            return generator.ints(streamSize);
+        }
+
+        @Override
+        public IntStream ints(int origin, int bound) {
+            return generator.ints(origin, bound);
+        }
+
+        @Override
+        public IntStream ints(long streamSize, int origin, int bound) {
+            return generator.ints(streamSize, origin, bound);
+        }
+
+        @Override
+        public LongStream longs() {
+            return generator.longs();
+        }
+
+        @Override
+        public LongStream longs(long streamSize) {
+            return generator.longs(streamSize);
+        }
+
+        @Override
+        public LongStream longs(long origin, long bound) {
+            return generator.longs(origin, bound);
+        }
+
+        @Override
+        public LongStream longs(long streamSize, long origin, long bound) {
+            return generator.longs(streamSize, origin, bound);
+        }
+
+        @Override
+        public DoubleStream doubles() {
+            return generator.doubles();
+        }
+
+        @Override
+        public DoubleStream doubles(long streamSize) {
+            return generator.doubles(streamSize);
+        }
+
+        @Override
+        public DoubleStream doubles(double origin, double bound) {
+            return generator.doubles(origin, bound);
+        }
+
+        @Override
+        public DoubleStream doubles(long streamSize, double origin, double bound) {
+            return generator.doubles(streamSize, origin, bound);
         }
     }
 
@@ -169,7 +289,7 @@ public class Random extends Object implements RandomGenerator, Serializable {
 
     @Override
     public long nextLong() {
-        return ((long) nextInt() << 32) + nextInt();
+        return ((long) next(32) << 32) + next(32);
     }
 
     // brolgac: the documented next(1) and four bytes per nextInt(), low byte first.
@@ -240,6 +360,8 @@ public class Random extends Object implements RandomGenerator, Serializable {
     }
 
     // brolgac: the sized streams are mapped ranges, so count() draws nothing, as on the JVM.
+    // The bounded streams draw from nextInt(), nextLong() and nextDouble() and do not call an
+    // override of the bounded methods (fixture RandomCalls).
 
     private static void checkSize(long streamSize) {
         if (streamSize < 0) {
@@ -254,7 +376,7 @@ public class Random extends Object implements RandomGenerator, Serializable {
     }
 
     private static void checkRange(double origin, double bound) {
-        if (!(Double.NEGATIVE_INFINITY < origin && origin < bound && bound < Double.POSITIVE_INFINITY)) {
+        if (!Double.isFinite(origin) || !Double.isFinite(bound) || origin >= bound) {
             throw new IllegalArgumentException("bound must be greater than origin");
         }
     }
@@ -269,7 +391,13 @@ public class Random extends Object implements RandomGenerator, Serializable {
     public IntStream ints(long streamSize, int origin, int bound) {
         checkSize(streamSize);
         checkRange(origin, bound);
-        return LongStream.range(0, streamSize).mapToInt(i -> nextInt(origin, bound));
+        return LongStream.range(0, streamSize).mapToInt(i -> RandomGenerator.super.nextInt(origin, bound));
+    }
+
+    @Override
+    public IntStream ints(int origin, int bound) {
+        checkRange(origin, bound);
+        return IntStream.generate(() -> RandomGenerator.super.nextInt(origin, bound));
     }
 
     @Override
@@ -282,7 +410,13 @@ public class Random extends Object implements RandomGenerator, Serializable {
     public LongStream longs(long streamSize, long origin, long bound) {
         checkSize(streamSize);
         checkRange(origin, bound);
-        return LongStream.range(0, streamSize).map(i -> nextLong(origin, bound));
+        return LongStream.range(0, streamSize).map(i -> RandomGenerator.super.nextLong(origin, bound));
+    }
+
+    @Override
+    public LongStream longs(long origin, long bound) {
+        checkRange(origin, bound);
+        return LongStream.generate(() -> RandomGenerator.super.nextLong(origin, bound));
     }
 
     @Override
@@ -295,6 +429,12 @@ public class Random extends Object implements RandomGenerator, Serializable {
     public DoubleStream doubles(long streamSize, double origin, double bound) {
         checkSize(streamSize);
         checkRange(origin, bound);
-        return LongStream.range(0, streamSize).mapToDouble(i -> nextDouble(origin, bound));
+        return LongStream.range(0, streamSize).mapToDouble(i -> RandomGenerator.super.nextDouble(origin, bound));
+    }
+
+    @Override
+    public DoubleStream doubles(double origin, double bound) {
+        checkRange(origin, bound);
+        return DoubleStream.generate(() -> RandomGenerator.super.nextDouble(origin, bound));
     }
 }

@@ -25,6 +25,16 @@ public class BitSets {
         }
     }
 
+    /** Prints the class of what the call throws; the message of a NullPointerException is the JVM's. */
+    static void refuses(String label, Runnable call) {
+        try {
+            call.run();
+            System.out.println(label + ": returned");
+        } catch (RuntimeException e) {
+            System.out.println(label + ": " + e.getClass().getName());
+        }
+    }
+
     static BitSet of(int... bits) {
         BitSet s = new BitSet();
         for (int b : bits) {
@@ -188,6 +198,15 @@ public class BitSets {
             s.set(64, 70);
             return s.toString();
         });
+        for (BitSet receiver : new BitSet[] {new BitSet(), of(3)}) {
+            String name = "null to " + receiver + " ";
+            refuses(name + "and", () -> receiver.and(null));
+            refuses(name + "or", () -> receiver.or(null));
+            refuses(name + "xor", () -> receiver.xor(null));
+            refuses(name + "andNot", () -> receiver.andNot(null));
+            refuses(name + "intersects", () -> receiver.intersects(null));
+            show(name + "equals", () -> receiver.equals(null));
+        }
         show("clear all", () -> {
             BitSet s = of(5, 500);
             s.clear();

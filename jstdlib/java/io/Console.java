@@ -2,6 +2,7 @@ package java.io;
 
 import java.nio.charset.Charset;
 import java.util.Locale;
+import java.util.Objects;
 import brolga.internal.NativeFiles;
 
 /**
@@ -21,8 +22,12 @@ public final class Console implements Flushable {
 
     private Console() {
         charset = NativeFiles.pathCharset();
-        writer = new PrintWriter(new OutputStreamWriter(new Output(), charset));
-        reader = new BufferedReader(new InputStreamReader(new Input(), charset));
+        writer = new PrintWriter(new OutputStreamWriter(new Output(), charset)) {
+            /** As the console's docs say, this leaves the output open. It does not flush. */
+            @Override
+            public void close() {}
+        };
+        reader = new LineKeeper(new InputStreamReader(new Input(), charset));
     }
 
     /** What {@code System.console()} returns. */
@@ -145,6 +150,107 @@ public final class Console implements Flushable {
 
     public boolean isTerminal() {
         return true;
+    }
+
+    /**
+     * The console's reader. A read stops at a line end, and takes a '\n' after '\r' only if it has
+     * arrived with it. Closing does nothing and there is no mark, as on the JVM.
+     *
+     * <p>A failed read loses no chars. {@link #readLine} returns what it has of the line if that
+     * call brought a new char, and otherwise throws and keeps those chars. A bulk read returns the
+     * chars it has. The JVM drops them in some of these cases (ConsoleFailedReads).
+     */
+    private static final class LineKeeper extends BufferedReader {
+        LineKeeper(Reader in) {
+            super(in);
+        }
+
+        /** Takes what is buffered up to a line end, and reads the input at most once. */
+        @Override
+        public int read(char[] cbuf, int off, int len) throws IOException {
+            synchronized (lock) {
+                Objects.checkFromIndexSize(off, len, cbuf.length);
+                int n = 0;
+                boolean readInput = false;
+                while (n < len) {
+                    if (buffered() == 0) {
+                        if (readInput) {
+                            break;
+                        }
+                        readInput = true;
+                    }
+                    int c;
+                    try {
+                        c = read();
+                    } catch (IOException e) {
+                        if (n > 0) {
+                            break;
+                        }
+                        throw e;
+                    }
+                    if (c < 0) {
+                        break;
+                    }
+                    cbuf[off + n++] = (char) c;
+                    if (c == '\r' && n < len && takeBuffered('\n')) {
+                        cbuf[off + n++] = '\n';
+                    }
+                    if (c == '\r' || c == '\n') {
+                        break;
+                    }
+                }
+                return n == 0 && len > 0 ? -1 : n;
+            }
+        }
+
+        /** The console's docs say that closing its reader leaves the input open. */
+        @Override
+        public void close() {}
+
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
+
+        @Override
+        public void mark(int readAheadLimit) throws IOException {
+            throw new IOException("mark() not supported");
+        }
+
+        @Override
+        public void reset() throws IOException {
+            throw new IOException("reset() not supported");
+        }
+
+        @Override
+        public String readLine() throws IOException {
+            synchronized (lock) {
+                int held = buffered();
+                StringBuilder line = new StringBuilder();
+                while (true) {
+                    int c;
+                    try {
+                        c = read();
+                    } catch (IOException e) {
+                        if (line.length() > held) {
+                            return line.toString();
+                        }
+                        putBack(line);
+                        throw e;
+                    }
+                    if (c < 0) {
+                        return line.isEmpty() ? null : line.toString();
+                    }
+                    if (c == '\n' || c == '\r') {
+                        if (c == '\r') {
+                            takeBuffered('\n');
+                        }
+                        return line.toString();
+                    }
+                    line.append((char) c);
+                }
+            }
+        }
     }
 
     private static final class Input extends InputStream {

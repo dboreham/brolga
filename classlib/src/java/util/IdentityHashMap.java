@@ -225,9 +225,13 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
         public boolean remove(Object object) {
             if (object instanceof Map.Entry) {
                 Entry<?, ?> oEntry = (Entry<?, ?>) object;
+                // brolgac: the key and the value are asked before the look-up, also for a key the
+                // map lacks, as tests/fixtures/MapUserCalls.java shows of the JVM.
+                Object key = oEntry.getKey();
+                Object value = oEntry.getValue();
                 // brolgac: the static type picks removeEntry(HashEntry) over removeEntry(Object key).
-                HashEntry<K, V> entry = associatedMap.getEntry(oEntry.getKey());
-                if (valuesEq(entry, oEntry)) {
+                HashEntry<K, V> entry = associatedMap.getEntry(key);
+                if (entry != null && areSameValues(entry.getValue(), value)) {
                     associatedMap.removeEntry(entry);
                     return true;
                 }
@@ -239,17 +243,13 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
         public boolean contains(Object object) {
             if (object instanceof Map.Entry) {
                 Entry<?, ?> oEntry = (Entry<?, ?>) object;
-                Entry<K, V> entry = associatedMap.getEntry(oEntry.getKey());
-                return valuesEq(entry, oEntry);
+                // brolgac: as in remove.
+                Object key = oEntry.getKey();
+                Object value = oEntry.getValue();
+                Entry<K, V> entry = associatedMap.getEntry(key);
+                return entry != null && areSameValues(entry.getValue(), value);
             }
             return false;
-        }
-
-        private static boolean valuesEq(Entry<?, ?> entry, Entry<?, ?> oEntry) {
-            return entry != null
-                    && (entry.getValue() == null
-                    ? oEntry.getValue() == null
-                    : areSameValues(entry.getValue(), oEntry.getValue()));
         }
 
         @Override
@@ -609,37 +609,17 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
 
     @Override
     public boolean equals(Object o) {
-        if (o == this) {
+        if (this == o) {
             return true;
         }
-        if (!(o instanceof IdentityHashMap<?, ?> other)) {
-            return o instanceof Map<?, ?> map && entrySet().equals(map.entrySet());
-        }
-        if (other.size() != size()) {
-            return false;
-        }
-        for (Map.Entry<K, V> entry : entrySet()) {
-            HashEntry<?, ?> match = other.getEntry(entry.getKey());
-            if (match == null || match.value != entry.getValue()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    @Override
-    public int hashCode() {
-        int hash = 0;
-        for (Map.Entry<K, V> entry : entrySet()) {
-            hash += System.identityHashCode(entry.getKey()) ^ System.identityHashCode(entry.getValue());
-        }
-        return hash;
+        // The documented definition, which compares by identity through this map's entry set.
+        return o instanceof Map<?, ?> other && entrySet().equals(other.entrySet());
     }
 
     @Override
     public boolean remove(Object key, Object value) {
         HashEntry<K, V> entry = getEntry(key);
-        if (entry == null || entry.value != value) {
+        if (entry == null || !areSameValues(value, entry.value)) {
             return false;
         }
         removeEntry(entry);
@@ -649,7 +629,7 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
     @Override
     public boolean replace(K key, V oldValue, V newValue) {
         HashEntry<K, V> entry = getEntry(key);
-        if (entry == null || entry.value != oldValue) {
+        if (entry == null || !areSameValues(oldValue, entry.value)) {
             return false;
         }
         entry.value = newValue;

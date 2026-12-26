@@ -59,6 +59,12 @@ public final class Long extends Number implements Comparable<Long> {
             throw new NumberFormatException("Cannot parse null string");
         }
         Integer.checkRadix(radix);
+        if (radix == 10) {
+            long value = Integer.shortDecimal(s, 18);
+            if (value != MIN_VALUE) {
+                return value;
+            }
+        }
         return parse(s, 0, s.length(), radix, false);
     }
 
@@ -75,32 +81,35 @@ public final class Long extends Number implements Comparable<Long> {
         if (begin == end) {
             throw Integer.malformed("", radix);
         }
+        // Probe LibraryRewrite logs one charAt for each index, so the sign's char is not read again.
         int i = begin;
-        boolean negative = false;
-        char first = s.charAt(i);
-        if (first == '-' || first == '+') {
-            negative = first == '-';
+        char c = Integer.charAt(s, i);
+        boolean negative = c == '-';
+        if (negative || c == '+') {
             if (++i == end) {
                 throw Integer.failure(s, begin, end, i, radix, ranged);
             }
+            c = Integer.charAt(s, i);
         }
 
-        // Accumulates negatively, because MIN_VALUE has no positive counterpart.
-        long limit = negative ? MIN_VALUE : -MAX_VALUE;
-        long bound = limit / radix;
-        long result = 0;
-        for (; i < end; ++i) {
-            int digit = Character.digit(s.charAt(i), radix);
-            if (digit < 0 || result < bound) {
+        // The magnitude is unsigned: MIN_VALUE stands for 2^63.
+        long limit = negative ? MIN_VALUE : MAX_VALUE;
+        long magnitude = 0;
+        while (true) {
+            int digit = Character.digit(c, radix);
+            // radix <= 36 < 2^6: below 2^57 the next value is under 2^63, so it is within either limit.
+            // Else a product with a high half is past it; one without is compared with limit - digit.
+            // The failing index is that of the first digit that passes the limit.
+            if (digit < 0 || magnitude >>> 57 != 0 && (Math.unsignedMultiplyHigh(magnitude, radix) != 0
+                    || compareUnsigned(magnitude * radix, limit - digit) > 0)) {
                 throw Integer.failure(s, begin, end, i, radix, ranged);
             }
-            result *= radix;
-            if (result < limit + digit) {
-                throw Integer.failure(s, begin, end, i, radix, ranged);
+            magnitude = magnitude * radix + digit;
+            if (++i == end) {
+                return negative ? -magnitude : magnitude;
             }
-            result -= digit;
+            c = Integer.charAt(s, i);
         }
-        return negative ? result : -result;
     }
 
     public static long parseLong(String s) throws NumberFormatException {
@@ -127,31 +136,34 @@ public final class Long extends Number implements Comparable<Long> {
         return parseUnsignedLong(s, 10);
     }
 
+    /** As {@code parse}, without a minus sign and with every bit of the long for the magnitude. */
     private static long parseUnsigned(CharSequence s, int begin, int end, int radix, boolean ranged) {
         if (begin == end) {
             throw Integer.malformed("", radix);
         }
         int i = begin;
-        char first = s.charAt(i);
+        char first = Integer.charAt(s, i);
         if (first == '-') {
-            throw new NumberFormatException("Illegal leading minus sign on unsigned string " + s + ".");
+            throw Integer.unsignedMinus(s);
         }
         if (first == '+' && ++i == end) {
             throw Integer.failure(s, begin, end, i, radix, ranged);
         }
-        long bound = divideUnsigned(-1L, radix);
-        long result = 0;
+        long value = 0;
         for (; i < end; ++i) {
-            int digit = Character.digit(s.charAt(i), radix);
+            int digit = Character.digit(Integer.charAt(s, i), radix);
             if (digit < 0) {
                 throw Integer.failure(s, begin, end, i, radix, ranged);
             }
-            if (compareUnsigned(result, bound) > 0 || compareUnsigned(result * radix, -1L - digit) > 0) {
-                throw new NumberFormatException("String value " + s + " exceeds range of unsigned long.");
+            // Multiplies and adds in halves of 32 bits, so that what passes 64 bits stays visible.
+            long low = (value & 0xFFFFFFFFL) * radix + digit;
+            long high = (value >>> 32) * radix + (low >>> 32);
+            if (high >>> 32 != 0) {
+                throw Integer.unsignedOverflow(s, "long");
             }
-            result = result * radix + digit;
+            value = high << 32 | low & 0xFFFFFFFFL;
         }
-        return result;
+        return value;
     }
 
     public static Long valueOf(String s, int radix) throws NumberFormatException {
@@ -299,20 +311,19 @@ public final class Long extends Number implements Comparable<Long> {
     }
 
     public static Long getLong(String nm, Long val) {
-        String v;
-        try {
-            v = System.getProperty(nm);
-        } catch (IllegalArgumentException | NullPointerException e) {
+        // getProperty rejects a null or empty name, for which the default is documented.
+        if (nm == null || nm.isEmpty()) {
             return val;
         }
-        if (v != null) {
-            try {
-                return decode(v);
-            } catch (NumberFormatException e) {
-                // An unparsable value counts as unset.
-            }
+        String property = System.getProperty(nm);
+        if (property == null) {
+            return val;
         }
-        return val;
+        try {
+            return decode(property);
+        } catch (NumberFormatException e) {
+            return val;
+        }
     }
 
     public static int numberOfLeadingZeros(long i) {
@@ -447,7 +458,11 @@ public final class Long extends Number implements Comparable<Long> {
     }
 
     public static int compareUnsigned(long x, long y) {
-        return compare(x + MIN_VALUE, y + MIN_VALUE);
+        // A set top bit makes a value the larger one unsigned and the smaller one signed.
+        if ((x < 0) != (y < 0)) {
+            return x < 0 ? 1 : -1;
+        }
+        return compare(x, y);
     }
     
     public static long min(long a, long b) {

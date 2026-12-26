@@ -1,11 +1,11 @@
 # URIAndURL
 
-This library does not have `java.net`, including `URI` and `URL`.
+This library has `java.net.URI`, `URLEncoder` and `URLDecoder`, but not `URL`, `IDN` or networking.
 
-For a local file path, use `Path.of("data.bin")` for a known local file only when the input is already a path, not a URI string. URI parsing and network access need a JVM.
+To take an address apart, use `URI`. Opening a connection needs a JVM.
 
 ```java
 static void exampleURIAndURL() throws Exception {
-    System.out.println(Path.of("data.bin").getFileName());
+    System.out.println(URI.create("https://example.com/data.bin").getPath());
 }
 ```

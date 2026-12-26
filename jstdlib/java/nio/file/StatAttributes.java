@@ -1,6 +1,7 @@
 package java.nio.file;
 
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.GroupPrincipal;
 import java.nio.file.attribute.PosixFileAttributes;
@@ -201,6 +202,23 @@ final class StatAttributes implements PosixFileAttributes {
             }
         }
         return set;
+    }
+
+    /**
+     * The mode that one initial attribute of a new file gives. Permissions are the only thing a
+     * file can be created with, under the name either of two views has for them.
+     */
+    static int initialBits(FileAttribute<?> attribute) {
+        return switch (attribute.name()) {
+            case "posix:permissions", "unix:permissions" -> {
+                @SuppressWarnings("unchecked")
+                Set<PosixFilePermission> permissions = (Set<PosixFilePermission>) attribute.value();
+                yield bits(permissions);
+            }
+            // By probe, the refusal asks for the name a second time.
+            default -> throw new UnsupportedOperationException(
+                    "'" + attribute.name() + "' not supported as initial attribute");
+        };
     }
 
     /** The nine permission bits of {@code permissions}; a null element is an error. */

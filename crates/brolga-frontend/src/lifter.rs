@@ -40,12 +40,14 @@ use crate::{
         lookup_source_line,
     },
     frames::{Frame, OpFrames},
+    handles,
+    handles::var_handles,
     hierarchy::{ClassOrigin, ProgramMetadata, build_program_metadata},
     index::{IndexedLibrary, LibraryClasses},
     indy::{
         ConcatConstArg, IndySite, LAMBDA_INSTANCE_FIELD, LambdaSiteMap, RECIPE_TAG_ARG,
         RECIPE_TAG_CONST, RecordField, RecordMethodKind, ResolvedIndy, SwitchKind, SwitchLabel,
-        SynthesizedLambda, emit_lambda_clinit, emit_lambda_init, emit_lambda_sam,
+        SynthesizedLambda, emit_lambda_clinit, emit_lambda_init, emit_lambda_sam, emit_unbox,
         jvm_type_descriptor, name_lambdas, resolve_dynamic_bootstrap, resolve_indy,
     },
     is_jdk_class, is_library_class,
@@ -58,16 +60,20 @@ use crate::{
         JavaGetStaticOp, JavaICmpOp, JavaInitClassOp, JavaInstanceOfOp, JavaInvokeInterfaceOp,
         JavaInvokeSpecialOp, JavaInvokeStaticOp, JavaInvokeVirtualOp, JavaLocalLoadOp,
         JavaLocalStoreOp, JavaMonitorEnterOp, JavaMonitorExitOp, JavaMultiNewArrayOp,
-        JavaNewArrayOp, JavaNewOp, JavaPutFieldOp, JavaPutStaticOp, JavaRefCmpOp, JavaRefType,
-        JavaReturnOp, JavaStaticFieldOp, JavaSwitchOp, JavaThrowOp, JavaUnaryOp, JavaUnaryOpKind,
-        JavaUnwindReturnOp, JavaUpcastOp, ReceiverRule, jvm_type_to_pliron,
+        JavaNativeLoadOp, JavaNativeStoreOp, JavaNewArrayOp, JavaNewOp, JavaPutFieldOp,
+        JavaPutStaticOp, JavaRefCmpOp, JavaRefType, JavaReturnOp, JavaStaticFieldOp, JavaSwitchOp,
+        JavaThrowOp, JavaUnaryOp, JavaUnaryOpKind, JavaUnwindReturnOp, JavaUpcastOp, NativeAccess,
+        ReceiverRule, jvm_type_to_pliron, request_inline,
     },
     launch::Launch,
     linkage::{EmptySlot, Invoke, Mismatch, emit_empty_slot_stub},
     locking, logging_format, mangle_field_symbol, mangle_method_symbol,
     message_format::{self, MESSAGE_FORMAT},
+    null_messages::{self, LocalName, LocalNames, NullAction, NullMessage, Sources},
     services, spliterator_streams,
 };
+
+mod method_handle;
 
 const CLASS_CHANGE_ERROR: &str = "java/lang/IncompatibleClassChangeError";
 const ABSTRACT_METHOD_ERROR: &str = "java/lang/AbstractMethodError";
@@ -178,6 +184,10 @@ struct MethodBodies<'c> {
     library: Option<&'c LibraryClasses>,
     lambdas: Vec<SynthesizedLambda>,
     lambda_sites: LambdaSiteMap,
+    /// The generated class that each call of `findStatic` or `findVirtual` goes to.
+    handle_sites: handles::Sites,
+    /// Whether the program makes stubs through which C calls Java.
+    upcalls: bool,
     /// How the entry class is launched, when the program has one.
     launch: Option<Launch>,
     sources: ConcreteMethods,
@@ -578,6 +588,8 @@ impl<'a> BodyLifter<'a, '_> {
                     is_static,
                     symbol,
                     &bodies.lambda_sites,
+                    &bodies.handle_sites,
+                    bodies.upcalls,
                     self.metadata,
                     self.op_locations,
                     self.op_methods,
@@ -725,8 +737,11 @@ fn refuse_preview_classes(class_files: &[ClassFile]) -> Result<(), FrontendError
     ))))
 }
 
+/// The library classes that a generated class of the same name replaces.
+pub(crate) const REPLACEABLE: [&str; 2] = [services::CLASS_PATH_PROVIDERS, bundles::BUNDLE_FACTORY];
+
 /// Splits the generated classes that replace an indexed library class from `class_files`: each
-/// such class with the library slot it takes. Only [`services::CLASS_PATH_PROVIDERS`] is replaced.
+/// such class with the library slot it takes. Only the [`REPLACEABLE`] classes are replaced.
 #[allow(
     clippy::type_complexity,
     reason = "One caller takes both lists apart at once."
@@ -736,18 +751,29 @@ fn take_library_replacements<'c>(
     class_files: Vec<ClassFile<'c>>,
 ) -> Result<(Vec<(usize, ClassFile<'c>)>, Vec<ClassFile<'c>>), FrontendError> {
     let mut replacements = Vec::new();
-    let mut rest = Vec::with_capacity(class_files.len());
+    let mut rest: Vec<ClassFile<'c>> = Vec::with_capacity(class_files.len());
     for cf in class_files {
-        let slot = if cf.class_name()?.to_rust_string() == services::CLASS_PATH_PROVIDERS {
-            library
-                .iter()
-                .position(|class| class.info.name == services::CLASS_PATH_PROVIDERS)
+        let name = cf.class_name()?.to_rust_string();
+        let slot = if REPLACEABLE.contains(&name.as_str()) {
+            library.iter().position(|class| class.info.name == name)
         } else {
             None
         };
         match slot {
             Some(slot) => replacements.push((slot, cf)),
-            None => rest.push(cf),
+            // With the library among the input class files, the later, generated class wins.
+            None => {
+                if REPLACEABLE.contains(&name.as_str()) {
+                    let mut kept = Vec::with_capacity(rest.len() + 1);
+                    for earlier in rest {
+                        if earlier.class_name()?.to_rust_string() != name {
+                            kept.push(earlier);
+                        }
+                    }
+                    rest = kept;
+                }
+                rest.push(cf);
+            }
         }
     }
     Ok((replacements, rest))
@@ -847,6 +873,14 @@ fn load_program<'c>(
     facts.reserve(class_files.len());
     for cf in &class_files {
         facts.push(ClassFacts::from_class_file(cf)?);
+    }
+    // The classes of the program's method handles follow every class of its own.
+    let handles = handles::plan(&class_files, &facts)?;
+    let vars = var_handles::plan(&class_files, &facts, &handles.classes)?;
+    let mut class_files = class_files;
+    for cf in handles.classes.into_iter().chain(vars.classes) {
+        facts.push(ClassFacts::from_class_file(&cf)?);
+        class_files.push(cf);
     }
     let class_names: Vec<String> = facts.iter().map(|class| class.info.name.clone()).collect();
     let (lambdas, lambda_sites) = name_lambdas(&mut facts);
@@ -1014,6 +1048,13 @@ fn load_program<'c>(
             library,
             lambdas,
             lambda_sites,
+            handle_sites: handles::Sites {
+                lookups: handles.sites,
+                var_finds: vars.finds,
+                var_accesses: vars.accesses,
+                view_factory: vars.view_factory,
+            },
+            upcalls: handles.upcalls,
             launch,
             sources: ConcreteMethods(sources),
             order,
@@ -1055,6 +1096,22 @@ fn stores_local_zero(instructions: &[Instruction]) -> bool {
     })
 }
 
+/// The annotation by which a library method asks its callers to take it in.
+const INLINE_ANNOTATION: &str = "Lbrolga/internal/Inline;";
+
+fn asks_to_be_inlined(cp: &ConstantPool, method: &Method) -> Result<bool, FrontendError> {
+    for attribute in &method.attributes {
+        if let Attribute::RuntimeInvisibleAnnotations { annotations, .. } = attribute {
+            for annotation in annotations {
+                if cp.try_get_utf8(annotation.type_index)? == INLINE_ANNOTATION {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "A method is lifted from its class, the program's tables and the lists lifting appends to."
@@ -1068,6 +1125,8 @@ fn lift_method(
     is_static: bool,
     mangled_sym: &str,
     lambda_sites: &LambdaSiteMap,
+    handle_sites: &handles::Sites,
+    upcalls: bool,
     metadata: &ProgramMetadata,
     op_locations: &mut FxHashMap<Ptr<Operation>, BytecodeSite>,
     op_methods: &mut FxHashMap<Ptr<Operation>, MethodId>,
@@ -1133,6 +1192,9 @@ fn lift_method(
 
     let func_ty = FunctionType::get(ctx, param_tys, ret_tys);
     let func = FuncOp::new(ctx, make_ident(mangled_sym), func_ty);
+    if is_library_class(class_name) && asks_to_be_inlined(cp, method)? {
+        request_inline(ctx, func);
+    }
     let func_region = func.get_region(ctx);
     let prologue_bb = func.get_entry_block(ctx);
 
@@ -1180,6 +1242,8 @@ fn lift_method(
         op_frames,
         overpass: None,
         lambda_sites,
+        handle_sites,
+        upcalls,
         func_region,
         instructions,
         handlers,
@@ -1195,6 +1259,9 @@ fn lift_method(
         this_is_local_zero: !is_static && !stores_local_zero(instructions),
         entry_origins: FxHashMap::default(),
         pending_init: None,
+        describes: !is_library_class(class_name),
+        dereferences: Vec::new(),
+        defined_at: FxHashMap::default(),
         findings,
     };
 
@@ -1210,6 +1277,7 @@ fn lift_method(
             lifter.lift_block(block_pc)?;
         }
         lifter.report_absent_catch_types();
+        lifter.describe_dereferences(code_attrs, is_static, next_slot, &full_jvm_params)?;
         Ok(())
     })();
     if let Err(err) = lift_res {
@@ -1325,6 +1393,8 @@ struct MethodLifter<'a> {
     /// The overpass frame of the current instruction, applied once its sites are recorded.
     overpass: Option<OverpassFrame>,
     lambda_sites: &'a LambdaSiteMap,
+    handle_sites: &'a handles::Sites,
+    upcalls: bool,
     func_region: Ptr<Region>,
     instructions: &'a [Instruction],
     handlers: Vec<ResolvedHandler>,
@@ -1358,6 +1428,12 @@ struct MethodLifter<'a> {
     entry_origins: FxHashMap<usize, Vec<UninitOrigin>>,
     /// Findings that leave the body liftable, so that a check also reports what follows them.
     findings: &'a mut Vec<Finding>,
+    /// Whether the method's `NullPointerException`s take messages: it is program code.
+    describes: bool,
+    /// Each instruction that dereferences a reference, with what it does and the reference.
+    dereferences: Vec<(usize, NullAction, Value)>,
+    /// The instruction that first pushed each value, which describes it.
+    defined_at: FxHashMap<Value, usize>,
 }
 
 enum StepOutcome {
@@ -1457,6 +1533,7 @@ impl<'a> MethodLifter<'a> {
             method,
             line: site.line,
             caller: None,
+            message: None,
         });
         let no_line = BytecodeSite {
             bytecode_offset: 0,
@@ -1579,7 +1656,18 @@ impl<'a> MethodLifter<'a> {
             let prev_tail_op = bb.deref(self.ctx).get_tail();
             let prev_last_bb = self.func_region.deref(self.ctx).get_tail();
             let instr = &self.instructions[pc];
+            if self.describes
+                && let Some((action, below)) = null_messages::dereference(self.cp, instr)
+                && let Some(&reference) = stack.iter().rev().nth(below)
+            {
+                self.dereferences.push((pc, action, reference));
+            }
             let outcome = self.lift_instruction(&mut bb, &mut stack, pc, instr)?;
+            if self.describes
+                && let Some(&top) = stack.last()
+            {
+                self.defined_at.entry(top).or_insert(pc);
+            }
             if matches!(outcome, StepOutcome::MayThrow) {
                 self.emit_exception_check_if_guarded(&mut bb, pc)?;
             }
@@ -1612,6 +1700,85 @@ impl<'a> MethodLifter<'a> {
         Err(FrontendError::Verification(format!(
             "basic block at pc {start_pc} fell off end of bytecode without terminator"
         )))
+    }
+
+    /// Records the message of each dereference in `op_frames`.
+    fn describe_dereferences(
+        &mut self,
+        code_attrs: &[Attribute],
+        is_static: bool,
+        parameter_slots: u16,
+        params: &[JvmType],
+    ) -> Result<(), FrontendError> {
+        if self.dereferences.is_empty() {
+            return Ok(());
+        }
+        let mut local_names = Vec::new();
+        for attribute in code_attrs {
+            let Attribute::LocalVariableTable { variables, .. } = attribute else {
+                continue;
+            };
+            for local in variables {
+                let start = u32::from(local.start_pc);
+                local_names.push(LocalName {
+                    range: start..start + u32::from(local.length),
+                    slot: local.index,
+                    name_index: local.name_index,
+                });
+                self.cp.try_get_utf8(local.name_index)?;
+            }
+        }
+        let mut parameters = FxHashMap::default();
+        let mut slot = 0;
+        for (i, ty) in params.iter().enumerate() {
+            // `this` is not numbered.
+            if is_static || i > 0 {
+                parameters.insert(slot, i + usize::from(is_static));
+            }
+            slot += ty.slot_width();
+        }
+        let offsets = &self.offsets;
+        let written = null_messages::written_parameters(
+            self.instructions,
+            parameter_slots,
+            |pc, instruction| {
+                instruction
+                    .branch_offsets()
+                    .filter_map(|d| offsets.branch_target(pc, d).ok())
+                    .collect()
+            },
+        );
+        // Many edges can pass one value.
+        for incoming in self.merge_incoming.values_mut() {
+            let mut seen = FxHashSet::default();
+            incoming.retain(|value| seen.insert(*value));
+        }
+        let defined_at = &self.defined_at;
+        let sources = Sources {
+            ctx: self.ctx,
+            cp: self.cp,
+            instructions: self.instructions,
+            defined_at: &|v| defined_at.get(&v).copied(),
+            merge_incoming: &self.merge_incoming,
+            byte_offset: &|pc| offsets.byte_offset(pc),
+            local_names: &LocalNames::new(&local_names),
+            is_static,
+            parameters: &parameters,
+            written: &written,
+            resolved: Default::default(),
+        };
+        let method = self.op_frames.chains.method_index(self.method_id);
+        for (pc, action, reference) in std::mem::take(&mut self.dereferences) {
+            let source = sources.source(reference, pc);
+            let message = self
+                .op_frames
+                .chains
+                .message_index(NullMessage { action, source });
+            self.op_frames
+                .null_messages
+                .insert((method, offsets.byte_offset(pc)), message);
+        }
+        Ok(())
     }
 
     fn lift_instruction(
@@ -2466,12 +2633,30 @@ impl<'a> MethodLifter<'a> {
                 {
                     return Ok(thrown);
                 }
-                let is_math_op =
-                    JavaUnaryOpKind::for_math_call(&site.owner, &site.name, &site.descriptor)
+                if let Some(access) =
+                    NativeAccess::for_call(&site.owner, &site.name, &site.descriptor)
+                {
+                    match access {
+                        NativeAccess::Load(kind) => {
+                            let ty = site.ret_ty.expect("a native load returns its value");
+                            let op = JavaNativeLoadOp::new(self.ctx, kind, site.args[0], ty);
+                            op.get_operation().insert_at_back(*bb, self.ctx);
+                            stack.push(op.get_result(self.ctx));
+                        }
+                        NativeAccess::Store(kind) => {
+                            let op =
+                                JavaNativeStoreOp::new(self.ctx, kind, site.args[0], site.args[1]);
+                            op.get_operation().insert_at_back(*bb, self.ctx);
+                        }
+                    }
+                    return Ok(StepOutcome::Continue);
+                }
+                let is_instruction =
+                    JavaUnaryOpKind::for_static_call(&site.owner, &site.name, &site.descriptor)
                         .is_some()
                         || JavaBinOpKind::for_math_call(&site.owner, &site.name, &site.descriptor)
                             .is_some();
-                if is_math_op {
+                if is_instruction {
                     self.emit_static_method_guard(
                         bb,
                         &site.owner,
@@ -2481,11 +2666,11 @@ impl<'a> MethodLifter<'a> {
                     )?;
                 }
                 if let Some(kind) =
-                    JavaUnaryOpKind::for_math_call(&site.owner, &site.name, &site.descriptor)
+                    JavaUnaryOpKind::for_static_call(&site.owner, &site.name, &site.descriptor)
                 {
                     let ty = site
                         .ret_ty
-                        .expect("a Math instruction returns its operand type");
+                        .expect("an instruction's method returns a value");
                     let op = JavaUnaryOp::new(self.ctx, kind, site.args[0], ty);
                     op.get_operation().insert_at_back(*bb, self.ctx);
                     stack.push(op.get_result(self.ctx));
@@ -2501,6 +2686,22 @@ impl<'a> MethodLifter<'a> {
                     op.get_operation().insert_at_back(*bb, self.ctx);
                     stack.push(op.get_result(self.ctx));
                     return Ok(StepOutcome::Continue);
+                }
+                if site.owner == var_handles::BYTE_VIEWS {
+                    if self.class_name == var_handles::BYTE_VIEWS
+                        && let Some(access) = var_handles::placeholder(&site.name)
+                    {
+                        self.lift_view_access(*bb, stack, access, &site);
+                        return Ok(StepOutcome::Continue);
+                    }
+                    if site.name == var_handles::MAKE
+                        && let Some(factory) = &self.handle_sites.view_factory
+                    {
+                        site.owner = Cow::Owned(factory.clone());
+                    }
+                }
+                if site.owner == handles::METHOD_HANDLES && site.name == "lookup" {
+                    return self.lift_lookup(bb, stack, pc);
                 }
                 if site.owner == services::SERVICE_LOADER
                     && site.name == "load"
@@ -2698,6 +2899,26 @@ impl<'a> MethodLifter<'a> {
                 let (class_idx, nat_idx) = self.cp.try_get_method_ref(*idx)?;
                 let mut site =
                     self.resolve_call_site(*class_idx, *nat_idx, true, "invokevirtual", stack)?;
+                if site.owner == method_handle::METHOD_HANDLE
+                    && site.name == method_handle::INVOKE_EXACT
+                {
+                    return self.lift_invoke_exact(bb, stack, pc, site);
+                }
+                if site.owner == handles::LOOKUP
+                    && (site.name == handles::FIND_STATIC || site.name == handles::FIND_VIRTUAL)
+                {
+                    return self.lift_find(bb, stack, pc, site);
+                }
+                if site.owner == handles::LOOKUP
+                    && (site.name == var_handles::FIND_VAR
+                        || site.name == var_handles::FIND_STATIC_VAR)
+                {
+                    return self.lift_find_var(bb, stack, pc, site);
+                }
+                if site.owner == var_handles::VAR_HANDLE && var_handles::is_access_mode(&site.name)
+                {
+                    return self.lift_var_access(bb, stack, pc, site);
+                }
                 if let Some(thrown) =
                     self.lift_mismatched_call(bb, Invoke::Virtual, false, &site, pc)?
                 {
@@ -2745,6 +2966,21 @@ impl<'a> MethodLifter<'a> {
                 let (class_idx, nat_idx) = self.cp.try_get_interface_method_ref(*idx)?;
                 let site =
                     self.resolve_call_site(*class_idx, *nat_idx, true, "invokeinterface", stack)?;
+                // The runtime has the code that C enters for x86-64 only.
+                if !cfg!(target_arch = "x86_64")
+                    && site.owner == "java/lang/foreign/Linker"
+                    && site.name == "upcallStub"
+                {
+                    return Err(FrontendError::Unsupported(Box::new(Finding::unsupported(
+                        FindingKind::MissingImplementation {
+                            class: site.owner.to_string(),
+                            owner: site.owner.to_string(),
+                            name: site.name.to_string(),
+                            descriptor: site.descriptor.to_string(),
+                        },
+                        self.location_for_pc(pc),
+                    ))));
+                }
                 if let Some(thrown) =
                     self.lift_mismatched_call(bb, Invoke::Interface, true, &site, pc)?
                 {
@@ -3395,6 +3631,16 @@ impl<'a> MethodLifter<'a> {
             method: self.method_id.clone(),
             bytecode_offset: self.offsets.byte_offset(pc),
         };
+        if let Some(lambda) = self.lambda_sites.get(&site)
+            && let Some(method) = handles::answered_at_call(&lambda.impl_owner, &lambda.impl_name)
+        {
+            return Err(FrontendError::Unsupported(Box::new(Finding::unsupported(
+                FindingKind::MethodLookupReference {
+                    method: method.to_owned(),
+                },
+                loc,
+            ))));
+        }
         let resolved = resolve_indy(
             self.cf,
             self.class_name,
@@ -4615,33 +4861,24 @@ impl<'a> MethodLifter<'a> {
                         );
                         cbr_eq.get_operation().insert_at_back(test_bb, self.ctx);
                     } else {
+                        let (boxed_class, primitive) = int_label_box(selector_type);
                         let int_eq_bb = BasicBlock::new(self.ctx, None, vec![]);
                         int_eq_bb.insert_at_back(self.func_region, self.ctx);
-                        let is_int = JavaInstanceOfOp::new(self.ctx, selector, "java/lang/Integer");
-                        is_int.get_operation().insert_at_back(test_bb, self.ctx);
-                        let cbr_int = JavaCondBrOp::new(
+                        let is_boxed = JavaInstanceOfOp::new(self.ctx, selector, boxed_class);
+                        is_boxed.get_operation().insert_at_back(test_bb, self.ctx);
+                        let cbr_boxed = JavaCondBrOp::new(
                             self.ctx,
-                            is_int.get_result(self.ctx),
+                            is_boxed.get_result(self.ctx),
                             int_eq_bb,
                             vec![],
                             next_bb,
                             vec![],
                         );
-                        cbr_int.get_operation().insert_at_back(test_bb, self.ctx);
+                        cbr_boxed.get_operation().insert_at_back(test_bb, self.ctx);
 
                         let mut eq_cur = int_eq_bb;
-                        let cast = JavaCheckCastOp::new(self.ctx, selector, "java/lang/Integer");
-                        cast.get_operation().insert_at_back(eq_cur, self.ctx);
-                        let unboxed = JavaInvokeVirtualOp::new(
-                            self.ctx,
-                            "java/lang/Integer",
-                            "intValue",
-                            "()I",
-                            vec![cast.get_result(self.ctx)],
-                            Some(i32_ty),
-                        );
-                        unboxed.get_operation().insert_at_back(eq_cur, self.ctx);
-                        let unboxed_val = unboxed.get_operation().deref(self.ctx).get_result(0);
+                        let unboxed_val =
+                            emit_unbox(self.ctx, eq_cur, selector, boxed_class, &primitive);
                         self.emit_exception_check_if_guarded(&mut eq_cur, pc)?;
                         let k_val = JavaConstIntOp::new(self.ctx, *val);
                         k_val.get_operation().insert_at_back(eq_cur, self.ctx);
@@ -5287,6 +5524,20 @@ fn primitive_type_of_wrapper(owner: &str) -> Option<char> {
         "java/lang/Void" => 'V',
         _ => return None,
     })
+}
+
+/// The box that an `int` label of a `typeSwitch` is compared with, and what it holds. `javac` gives
+/// the constants of a switch on a `Character`, a `Byte` and a `Short` as `int` labels too.
+fn int_label_box(selector: &JvmType) -> (&'static str, JvmType) {
+    let JvmType::Reference(class) = selector else {
+        panic!("{selector:?} is not a box");
+    };
+    match class.as_str() {
+        "java/lang/Character" => ("java/lang/Character", JvmType::Char),
+        "java/lang/Byte" => ("java/lang/Byte", JvmType::Byte),
+        "java/lang/Short" => ("java/lang/Short", JvmType::Short),
+        _ => ("java/lang/Integer", JvmType::Int),
+    }
 }
 
 fn primitive_wrapper_class(prim_desc: &str) -> Option<&'static str> {

@@ -9,6 +9,9 @@ import java.util.function.Function;
 /** A program's own stage, which inherits the interface's default methods. */
 public class CompletionStageDefaults {
     static final class Own<T> implements CompletionStage<T> {
+        /** Whether the three methods that recovering uses write down their calls. */
+        static boolean trace;
+
         private final CompletionStage<T> inner;
 
         Own(CompletionStage<T> inner) {
@@ -152,6 +155,7 @@ public class CompletionStageDefaults {
 
         @Override
         public <U> CompletionStage<U> thenCompose(Function<? super T, ? extends CompletionStage<U>> fn) {
+            note("thenCompose");
             return new Own<>(inner.thenCompose(fn));
         }
 
@@ -167,16 +171,19 @@ public class CompletionStageDefaults {
 
         @Override
         public <U> CompletionStage<U> handle(BiFunction<? super T, Throwable, ? extends U> fn) {
+            note("handle");
             return new Own<>(inner.handle(fn));
         }
 
         @Override
         public <U> CompletionStage<U> handleAsync(BiFunction<? super T, Throwable, ? extends U> fn) {
+            note("handleAsync");
             return new Own<>(inner.handleAsync(fn));
         }
 
         @Override
         public <U> CompletionStage<U> handleAsync( BiFunction<? super T, Throwable, ? extends U> fn, Executor executor) {
+            note("handleAsync on " + (executor == null ? "null" : "an executor"));
             return new Own<>(inner.handleAsync(fn, executor));
         }
 
@@ -198,6 +205,12 @@ public class CompletionStageDefaults {
         @Override
         public CompletionStage<T> exceptionally(Function<Throwable, ? extends T> fn) {
             return new Own<>(inner.exceptionally(fn));
+        }
+
+        private static void note(String call) {
+            if (trace) {
+                System.out.print("{" + call + "} ");
+            }
         }
 
         @Override
@@ -249,5 +262,30 @@ public class CompletionStageDefaults {
         CompletionStage<String> recovered = new Own<>(later).exceptionallyAsync(t -> "later " + describe(t));
         later.completeExceptionally(new IllegalStateException("in time"));
         print("later", recovered);
+        calls("calls, value", CompletableFuture.completedFuture("value"));
+        calls("calls, failed", failed);
+        calls("calls, not yet", new CompletableFuture<>());
     }
+
+    /** Which of the stage's methods recovering calls, also for arguments nothing has looked at yet. */
+    static void calls(String name, CompletableFuture<String> source) {
+        Own<String> own = new Own<>(source);
+        Function<Throwable, String> recover = t -> "recovered " + describe(t);
+        Executor direct = Runnable::run;
+        for (int form = 0; form < 4; form++) {
+            System.out.print(name + " " + form + ": ");
+            Own.trace = true;
+            CompletionStage<String> result = switch (form) {
+                case 0 -> own.exceptionallyAsync(recover);
+                case 1 -> own.exceptionallyAsync(recover, direct);
+                case 2 -> own.exceptionallyAsync(null);
+                default -> own.exceptionallyAsync(recover, null);
+            };
+            CompletableFuture<String> future = result.toCompletableFuture();
+            if (source.isDone()) {
+                future.handle((v, t) -> v).join();
+            }
+            Own.trace = false;
+            System.out.println(!future.isDone() ? "pending" : future.isCompletedExceptionally() ? "failed" : future.join());
+        }    }
 }

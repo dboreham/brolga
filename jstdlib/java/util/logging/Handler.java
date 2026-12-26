@@ -62,13 +62,18 @@ public abstract class Handler {
 
     /**
      * Whether the record's level reaches this handler's level, which must not be {@code OFF}, and
-     * the filter, if any, accepts it.
+     * the filter, if any, accepts it. A null record is never loggable. Which calls are made and in
+     * what order, a subclass can see; they are the JVM's (probe tests/probes/LastFacts, the
+     * {@code handler} and {@code null record} lines).
      */
     public boolean isLoggable(LogRecord record) {
-        int levelValue = getLevel().intValue();
-        if (record == null || record.getLevel().intValue() < levelValue || levelValue == Level.OFF.intValue()) {
+        int threshold = getLevel().intValue();
+        boolean appropriate = record != null && record.getLevel().intValue() >= threshold
+                && threshold != Level.OFF.intValue();
+        if (!appropriate) {
             return false;
         }
-        return filter == null || filter.isLoggable(record);
+        Filter accepting = getFilter();
+        return accepting == null || accepting.isLoggable(record);
     }
 }

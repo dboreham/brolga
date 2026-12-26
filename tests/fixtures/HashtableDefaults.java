@@ -152,5 +152,49 @@ public class HashtableDefaults {
         functionsThatChangeTheTable();
         stateAfterAChangeAndNullRules();
         visitOrder();
+        keyCalls();
+    }
+
+    static String calls = "";
+
+    static final class Counted {
+        final int hash;
+        final String name;
+        Counted(int hash, String name) { this.hash = hash; this.name = name; }
+        @Override
+        public int hashCode() {
+            calls += "h(" + name + ")";
+            return hash;
+        }
+        @Override
+        public boolean equals(Object o) {
+            calls += "eq(" + name + "," + ((Counted) o).name + ")";
+            return o instanceof Counted c && c.hash == hash;
+        }
+    }
+
+    // A lookup asks the key it is given for its hash once, and asks the stored key whether it is equal.
+    static void keyCalls() {
+        Hashtable<Counted, String> t = new Hashtable<>();
+        Counted stored = new Counted(1, "stored");
+        Counted copy = new Counted(1, "copy");
+        Counted other = new Counted(12, "other");
+        t.put(stored, "v");
+        showCalls("get", () -> t.get(copy));
+        showCalls("get same", () -> t.get(stored));
+        showCalls("get absent", () -> t.get(other));
+        showCalls("containsKey", () -> t.containsKey(copy));
+        showCalls("getOrDefault", () -> t.getOrDefault(copy, "d"));
+        showCalls("put", () -> t.put(copy, "w"));
+        showCalls("putIfAbsent", () -> t.putIfAbsent(copy, "x"));
+        showCalls("computeIfAbsent", () -> t.computeIfAbsent(copy, k -> "y"));
+        showCalls("remove absent", () -> t.remove(other));
+        showCalls("remove", () -> t.remove(copy));
+    }
+
+    static void showCalls(String name, Supplier<Object> step) {
+        calls = "";
+        Object result = step.get();
+        System.out.println(name + ": " + result + " " + calls);
     }
 }

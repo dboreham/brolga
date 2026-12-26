@@ -6,13 +6,12 @@
 /CONTRIBUTING.md @nanodeath
 /clippy.toml @nanodeath
 /deny.toml @nanodeath
+/docs/agents/ @nanodeath
 /docs/contributors/ @nanodeath
 /justfile @nanodeath
 /nightly-toolchain.toml @nanodeath
 /rustfmt.toml @nanodeath
-/scripts/ @nanodeath
-/scripts/github_wait.py @nanodeath
-/scripts/outside_items.py @nanodeath
+/scripts/guards/ @nanodeath
 /crates/brolgac/src/stdlib.rs @nanodeath
 /tests/budget/ @nanodeath
 /tests/corpus/drivers/ @nanodeath

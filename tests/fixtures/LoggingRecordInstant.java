@@ -47,5 +47,18 @@ public class LoggingRecordInstant {
         System.setProperty("java.util.logging.SimpleFormatter.format", "%1$tQ %1$tN %1$s%n");
         System.out.print(new SimpleFormatter().format(record));
         System.out.print(new SimpleFormatter().format(overridden));
+
+        // The formatter asks once, so seconds and nanoseconds are of one instant.
+        LogRecord moving = new LogRecord(Level.INFO, "moving") {
+            int asked;
+
+            @Override
+            public Instant getInstant() {
+                System.out.println("getInstant");
+                return ++asked % 2 == 1 ? Instant.ofEpochSecond(1, 2) : Instant.ofEpochSecond(3, 4);
+            }
+        };
+        System.out.print(new SimpleFormatter().format(moving));
+        System.out.print(new SimpleFormatter().format(moving));
     }
 }

@@ -382,6 +382,7 @@ public interface ChronoLocalDate
     // shows this default refusing them.
     @Override
     public default ChronoLocalDate with(TemporalField field, long newValue) {
+        // Temporal.with: a field that is not a ChronoField adjusts the date itself.
         if (field instanceof ChronoField) {
             throw new UnsupportedTemporalTypeException("Unsupported field: " + field);
         }
@@ -395,6 +396,7 @@ public interface ChronoLocalDate
 
     @Override
     public default ChronoLocalDate plus(long amountToAdd, TemporalUnit unit) {
+        // Temporal.plus: a unit that is not a ChronoUnit adds itself to the date.
         if (unit instanceof ChronoUnit) {
             throw new UnsupportedTemporalTypeException("Unsupported unit: " + unit);
         }

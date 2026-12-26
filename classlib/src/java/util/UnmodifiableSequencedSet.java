@@ -21,7 +21,7 @@ package java.util;
 
 
 class UnmodifiableSequencedSet<E> extends UnmodifiableSet<E> implements SequencedSet<E> {
-    private final boolean emptyReportsAbsence;
+    final boolean emptyReportsAbsence;
 
     UnmodifiableSequencedSet(SequencedSet<? extends E> underlyingSet) {
         this(underlyingSet, false);

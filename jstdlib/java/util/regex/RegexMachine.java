@@ -569,7 +569,8 @@ final class RegexMachine {
             int low = transparentBounds ? 0 : regionStart;
             int minLength = code[pc + 3];
             int maxLength = code[pc + 4];
-            if (code[pc + 2] == RegexCode.BEHIND_BY_CODE_POINTS) {
+            boolean byCodePoints = code[pc + 2] == RegexCode.BEHIND_BY_CODE_POINTS;
+            if (byCodePoints) {
                 // Counting stops at the start of the text, so near it a start can come too late
                 // for the body to fit; trying it can still read to the end of the input.
                 minLength = charsSpanned(pos, minLength);
@@ -577,9 +578,18 @@ final class RegexMachine {
             }
 
             // Wrapping arithmetic, as on the JVM: a huge or negative maximum reaches back to `low`.
-            int stop = Math.max(low, pos - maxLength);
-            for (int start = pos - minLength; start >= stop; start--) {
-                if (run(pc + 6, start, pos) >= 0) {
+            int stop = pos - maxLength;
+            // Stepping by chars, a surrogate pair is one code point of the longest length.
+            boolean stretch = !byCodePoints && maxLength >= 0;
+            for (int start = pos; start >= low && start >= stop; start--) {
+                // No body starts inside a pair, as none does in a forward match; the JVM's
+                // lookbehind can (fixture RegexLookbehindDocumented).
+                if (start > low && start < pos && Character.isLowSurrogate(text.charAt(start))
+                        && Character.isHighSurrogate(text.charAt(start - 1))) {
+                    if (stretch) {
+                        stop--;
+                    }
+                } else if (start <= pos - minLength && run(pc + 6, start, pos) >= 0) {
                     found = true;
                     break;
                 }
@@ -763,15 +773,8 @@ final class RegexMachine {
 
     /** Sets a group's two registers, as two calls of set would. */
     private void setSpan(int register, int start, int end) {
-        if (undoTop + 4 > undo.length) {
-            growUndo();
-        }
-        undo[undoTop++] = register;
-        undo[undoTop++] = registers[register];
-        registers[register] = start;
-        undo[undoTop++] = register + 1;
-        undo[undoTop++] = registers[register + 1];
-        registers[register + 1] = end;
+        set(register, start);
+        set(register + 1, end);
     }
 
     private void growUndo() {

@@ -19,6 +19,7 @@
  */
 package java.util;
 
+import java.io.Serializable;
 import java.util.stream.Stream;
 import java.util.RandomAccess;
 import java.util.function.BiFunction;
@@ -289,7 +290,7 @@ public final class Collections {
         if (n < 0) {
             throw new IllegalArgumentException("List length = " + n);
         }
-        final class Copies extends AbstractList<T> implements RandomAccess {
+        class Copies extends AbstractList<T> implements RandomAccess, Serializable {
             @Override public T get(int index) {
                 Objects.checkIndex(index, n);
                 return o;
@@ -297,12 +298,12 @@ public final class Collections {
             @Override public int size() {
                 return n;
             }
+            // As on the JVM, no size of it splits and an empty one reports no order.
             @Override public Spliterator<T> spliterator() {
                 return Spliterators.__jrtWhole(this, __jrtCharacteristics());
             }
             @Override public int __jrtCharacteristics() {
-                int sized = Spliterator.SIZED | Spliterator.SUBSIZED;
-                return n == 0 ? sized : sized | Spliterator.ORDERED;
+                return n == 0 ? Spliterator.SIZED | Spliterator.SUBSIZED : super.__jrtCharacteristics();
             }
         }
         return new Copies();
@@ -392,41 +393,51 @@ public final class Collections {
      * iterator to each probe, so it costs O(n) steps and O(log n) comparisons, as documented.
      */
     public static <T> int binarySearch(List<? extends T> list, T key, Comparator<? super T> c) {
-        if (c == null) {
-            c = NaturalOrder.instance();
+        Comparator<? super T> order = c != null ? c : NaturalOrder.instance();
+        if (!(list instanceof RandomAccess) && list.size() >= SEARCH_BY_INDEX_BELOW) {
+            int size = list.size();
+            return searchAlong(list.listIterator(), 0, size, key, order);
         }
-        int size = list.size();
-        ListIterator<? extends T> walker = size < SEARCH_BY_INDEX_BELOW || list instanceof RandomAccess
-                ? null
-                : list.listIterator();
         int low = 0;
-        int high = size - 1;
-        while (low <= high) {
-            int mid = (low + high) >>> 1;
-            int cmp = c.compare(walker == null ? list.get(mid) : elementAt(walker, mid), key);
-            if (cmp < 0) {
-                low = mid + 1;
-            } else if (cmp > 0) {
-                high = mid - 1;
+        for (int span = list.size(); span > 0;) {
+            // The middle of the span, or the lower of its two middles.
+            int half = (span - 1) >>> 1;
+            int found = order.compare(list.get(low + half), key);
+            if (found < 0) {
+                low += half + 1;
+                span -= half + 1;
+            } else if (found > 0) {
+                span = half;
             } else {
-                return mid;
+                return low + half;
             }
         }
-        return -(low + 1);
+        return -low - 1;
     }
 
-    /** Moves the iterator to the element at index and returns it, leaving the iterator just past it. */
-    private static <T> T elementAt(ListIterator<? extends T> it, int index) {
-        T element;
-        if (it.nextIndex() <= index) {
-            do {
-                element = it.next();
-            } while (it.nextIndex() <= index);
-        } else {
-            do {
-                element = it.previous();
-            } while (it.nextIndex() > index);
+    /** The same search of the {@code span} elements from {@code low}, moving one iterator to each middle. */
+    private static <T> int searchAlong(ListIterator<? extends T> cursor, int low, int span, T key,
+            Comparator<? super T> order) {
+        if (span <= 0) {
+            return -low - 1;
         }
+        int half = (span - 1) >>> 1;
+        int found = order.compare(elementAt(cursor, low + half), key);
+        if (found < 0) {
+            return searchAlong(cursor, low + half + 1, span - half - 1, key, order);
+        }
+        return found > 0 ? searchAlong(cursor, low, half, key, order) : low + half;
+    }
+
+    /** The element at {@code index}, reached by single steps from where the iterator stands. */
+    private static <T> T elementAt(ListIterator<? extends T> it, int index) {
+        int next = it.nextIndex();
+        boolean forward = index >= next;
+        int steps = forward ? index - next + 1 : next - index;
+        T element;
+        do {
+            element = forward ? it.next() : it.previous();
+        } while (--steps > 0);
         return element;
     }
 
@@ -680,6 +691,28 @@ public final class Collections {
         }
     }
 
+    // brolgac: a wrapper from the same method is returned as it is, as on the JVM. A sorted map's view
+    // that reports absence when empty is wrapped, so that the result refuses removals outright.
+    @SuppressWarnings("unchecked")
+    public static <T> SequencedCollection<T> unmodifiableSequencedCollection(SequencedCollection<? extends T> c) {
+        Objects.requireNonNull(c);
+        if (c.getClass() == UnmodifiableSequencedCollection.class
+                && !((UnmodifiableSequencedCollection<?>) c).emptyReportsAbsence) {
+            return (SequencedCollection<T>) c;
+        }
+        return new UnmodifiableSequencedCollection<>(c);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> SequencedSet<T> unmodifiableSequencedSet(SequencedSet<? extends T> s) {
+        Objects.requireNonNull(s);
+        if (s.getClass() == UnmodifiableSequencedSet.class
+                && !((UnmodifiableSequencedSet<?>) s).emptyReportsAbsence) {
+            return (SequencedSet<T>) s;
+        }
+        return new UnmodifiableSequencedSet<>(s);
+    }
+
     public static <T> Collection<T> unmodifiableCollection(final Collection<? extends T> c) {
         Objects.requireNonNull(c);
         return new UnmodifiableCollection<>(c);
@@ -791,6 +824,10 @@ public final class Collections {
         return new CheckedCollection<>(c, type);
     }
 
+    public static <E> Queue<E> checkedQueue(Queue<E> queue, Class<E> type) {
+        return new CheckedQueue<>(queue, type);
+    }
+
     public static <E> Set<E> checkedSet(Set<E> s, Class<E> type) {
         return new CheckedSet<>(s, type);
     }
@@ -801,6 +838,27 @@ public final class Collections {
 
     public static <K, V> Map<K, V> checkedMap(Map<K, V> m, Class<K> keyType, Class<V> valueType) {
         return new CheckedMap<>(m, keyType, valueType);
+    }
+
+    public static <E> SortedSet<E> checkedSortedSet(SortedSet<E> s, Class<E> type) {
+        return new CheckedSortedSet<>(s, type);
+    }
+
+    public static <E> NavigableSet<E> checkedNavigableSet(NavigableSet<E> s, Class<E> type) {
+        return new CheckedNavigableSet<>(s, type);
+    }
+
+    public static <K, V> SortedMap<K, V> checkedSortedMap(SortedMap<K, V> m, Class<K> keyType, Class<V> valueType) {
+        return new CheckedSortedMap<>(m, keyType, valueType);
+    }
+
+    public static <K, V> NavigableMap<K, V> checkedNavigableMap(NavigableMap<K, V> m, Class<K> keyType,
+            Class<V> valueType) {
+        return new CheckedNavigableMap<>(m, keyType, valueType);
+    }
+
+    public static <T> Queue<T> asLifoQueue(Deque<T> deque) {
+        return new LifoQueue<>(deque);
     }
 
     public static int frequency(Collection<?> c, Object o) {

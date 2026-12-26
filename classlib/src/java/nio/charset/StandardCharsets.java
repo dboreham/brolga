@@ -21,9 +21,9 @@ package java.nio.charset;
 
 import brolga.internal.SingleByteCharset;
 
-// brolgac: UTF_32, UTF_32BE and UTF_32LE are inherited from Utf32Charsets, which is initialized
-// only when one of them is read.
-public final class StandardCharsets implements Utf32Charsets {
+// brolgac: the UTF-16 and UTF-32 constants are inherited from Utf16Charsets and Utf32Charsets,
+// each initialized only when one of its constants is read.
+public final class StandardCharsets implements Utf16Charsets, Utf32Charsets {
     private StandardCharsets() {
     }
 
@@ -31,7 +31,4 @@ public final class StandardCharsets implements Utf32Charsets {
     public static final Charset UTF_8 = new Utf8Charset();
     public static final Charset US_ASCII = SingleByteCharset.ascii();
     public static final Charset ISO_8859_1 = SingleByteCharset.latin1();
-    public static final Charset UTF_16 = Utf16Charset.marked();
-    public static final Charset UTF_16BE = Utf16Charset.bigEndian();
-    public static final Charset UTF_16LE = Utf16Charset.littleEndian();
 }

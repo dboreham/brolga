@@ -45,17 +45,15 @@ public class ChoiceFormat extends NumberFormat {
         int length = template.length();
         int index = 0;
         while (index < length) {
-            int relation = index;
-            while (relation < length && "#<\u2264|".indexOf(template.charAt(relation)) < 0) {
-                relation++;
-            }
-            String limitText = template.substring(index, relation).trim();
+            StringBuilder before = new StringBuilder();
+            int relation = unquote(template, index, "#<\u2264|", before);
             if (relation == length) {
                 break;
             }
+            String limitText = before.toString();
             char kind = template.charAt(relation);
             if (kind == '|') {
-                if (!limitText.isEmpty()) {
+                if (!limitText.trim().isEmpty()) {
                     throw new IllegalArgumentException("Each interval must contain a number before a format");
                 }
                 index = relation + 1;
@@ -72,7 +70,7 @@ public class ChoiceFormat extends NumberFormat {
                 throw new IllegalArgumentException("Incorrect order of intervals, must be in ascending order");
             }
             StringBuilder text = new StringBuilder();
-            index = readFormat(template, relation + 1, text);
+            index = unquote(template, relation + 1, "|", text) + 1;
             limits.add(limit);
             formats.add(text.toString());
         }
@@ -93,23 +91,28 @@ public class ChoiceFormat extends NumberFormat {
         return Double.parseDouble(text);
     }
 
-    /** Reads a format up to an unquoted '|', undoing quotes; returns the index after the '|'. */
-    private static int readFormat(String template, int index, StringBuilder text) {
+    /**
+     * Appends the chars from {@code index} to {@code text}, undoing quotes, and returns the index of the
+     * first unquoted char that is in {@code ends}, or the length.
+     */
+    private static int unquote(String template, int index, String ends, StringBuilder text) {
         boolean quoted = false;
         while (index < template.length()) {
-            char c = template.charAt(index++);
+            char c = template.charAt(index);
             if (c == '\'') {
-                if (index < template.length() && template.charAt(index) == '\'') {
-                    text.append('\'');
+                // Two apostrophes are one, inside quotes or out; a single one opens or closes them.
+                if (template.startsWith("'", index + 1)) {
+                    text.append(c);
                     index++;
                 } else {
                     quoted = !quoted;
                 }
-            } else if (c == '|' && !quoted) {
+            } else if (!quoted && ends.indexOf(c) >= 0) {
                 break;
             } else {
                 text.append(c);
             }
+            index++;
         }
         return index;
     }
@@ -137,17 +140,24 @@ public class ChoiceFormat extends NumberFormat {
 
     @Override
     public StringBuffer format(double value, StringBuffer buffer, FieldPosition field) {
-        for (int i = choiceLimits.length - 1; i >= 0; i--) {
-            if (choiceLimits[i] <= value) {
-                return buffer.append(choiceFormats[i]);
-            }
-        }
-        return buffer.append(choiceFormats[0]);
+        return buffer.append(chosen(value));
     }
 
+    // brolgac: by probe, a long does not go through an override of format(double), whatever the
+    // documentation says of this method (the fixture TextFormats).
     @Override
     public StringBuffer format(long value, StringBuffer buffer, FieldPosition field) {
-        return format((double) value, buffer, field);
+        return buffer.append(chosen(value));
+    }
+
+    /** The format of the last limit that {@code value} reaches, or the first when it reaches none. */
+    private String chosen(double value) {
+        for (int i = choiceLimits.length - 1; i >= 0; i--) {
+            if (choiceLimits[i] <= value) {
+                return choiceFormats[i];
+            }
+        }
+        return choiceFormats[0];
     }
 
     public Object[] getFormats() {

@@ -1,7 +1,7 @@
-# Written by scripts/classlib_import.py. `edited` is true when the committed file differs
+# Written by scripts/guards/classlib_import.py. `edited` is true when the committed file differs
 # from the tool's output. `header_sha256` is the hash of the upstream licence header, which
 # every file must still start with. `licences` names every licence header before the code,
-# in order. `scripts/classlib_import.py lint` checks all three. A `derived` entry is a file
+# in order. `scripts/guards/classlib_import.py lint` checks all three. A `derived` entry is a file
 # split from a recorded one: it keeps that file's headers and licences, and lint checks them.
 
 source = "teavm-classlib"
@@ -1041,6 +1041,46 @@ licences = ["Apache-2.0"]
 edited = true
 
 [[file]]
+class = "java.net.URI"
+path = "java/net/URI.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TURI.java"
+upstream_sha256 = "0e9cedc97a420edf7bedb434e627e4bdd718e44e3d2ca7be5052e3c1b16a9376"
+import_sha256 = "9aee91f46bd8ed3d815b195441bd71661f923a7d6a174438b8b34a3590b53796"
+header_sha256 = "909033dc17b0d7a7de26de5342a1db1ee47f97e8465fa88899ca5891f5b6eafb"
+licences = ["Apache-2.0"]
+edited = true
+
+[[file]]
+class = "java.net.URISyntaxException"
+path = "java/net/URISyntaxException.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TURISyntaxException.java"
+upstream_sha256 = "602d508c09cadb8f77213ee493a0f52b2491e952f5abcdcf3770be24264bb498"
+import_sha256 = "754c1ac1913e1422b52dd6754d1f280b2634ea42e464ef8c26a05f5763013f9b"
+header_sha256 = "909033dc17b0d7a7de26de5342a1db1ee47f97e8465fa88899ca5891f5b6eafb"
+licences = ["Apache-2.0"]
+edited = true
+
+[[file]]
+class = "java.net.URLDecoder"
+path = "java/net/URLDecoder.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TURLDecoder.java"
+upstream_sha256 = "0bfbec1932eec5262d6c7e0efd061637164cc9881750d716c6e724881f391b61"
+import_sha256 = "61cf39691d9c4aac8cbac2714180fdf85a5b1b8d83fbb4c3c216fa4f0b211917"
+header_sha256 = "dcaa1d01e8ac1bd04e9836d2001d555ce1ca7bfa5dc58123863b04c1be5c67e9"
+licences = ["Apache-2.0"]
+edited = true
+
+[[file]]
+class = "java.net.URLEncoder"
+path = "java/net/URLEncoder.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TURLEncoder.java"
+upstream_sha256 = "d0a903c29576c8fe7407d912fb15ecd25b167bf8f50af6af9a6e31f93d67bcdd"
+import_sha256 = "c93c84c9575296fcb66899f7bc1c07fbe96858b17a51c76baa8417808ac84805"
+header_sha256 = "dcaa1d01e8ac1bd04e9836d2001d555ce1ca7bfa5dc58123863b04c1be5c67e9"
+licences = ["Apache-2.0"]
+edited = true
+
+[[file]]
 class = "java.nio.Buffer"
 path = "java/nio/Buffer.java"
 upstream = "classlib/src/main/java/org/teavm/classlib/java/nio/TBuffer.java"
@@ -1707,6 +1747,16 @@ upstream = "classlib/src/main/java/org/teavm/classlib/java/nio/file/TFileSystemE
 upstream_sha256 = "cd937faf284523ae2f79ea7af4d30032514dadc145f22f5971a9083340f5b940"
 import_sha256 = "5f6e571611f94de3e90a9767524ef0d62d709723e0022cf3fef59db894f8228c"
 header_sha256 = "0052bf028f989a0dbfaf2ea51fee4256390a9ddc857f029384a6f37786725fbd"
+licences = ["Apache-2.0"]
+edited = false
+
+[[file]]
+class = "java.nio.file.FileSystemNotFoundException"
+path = "java/nio/file/FileSystemNotFoundException.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/nio/file/TFileSystemNotFoundException.java"
+upstream_sha256 = "8c4d8dd1da3dfae85f9f498dd20d458eafdde88037fbeb4037fd0ba3831ee649"
+import_sha256 = "861f40dc2b1c8431b113605296c595f6fb9d6464c84a92c1e01ab6ce7c43fff0"
+header_sha256 = "8f8be219089c20fe26ce91141095322d0cf5d541c45e49f210fd3e9f99d9e8a0"
 licences = ["Apache-2.0"]
 edited = false
 
@@ -4316,6 +4366,26 @@ path = "java/util/zip/Checksum.java"
 upstream = "classlib/src/main/java/org/teavm/classlib/java/util/zip/TChecksum.java"
 upstream_sha256 = "4f3e41991a2873fbca889930faf26a5970b4e22075377ba7955303f096c7bcae"
 import_sha256 = "87d9cd9780181c78ae95ddb10fe35e859f566a90f2ed11ba7d7b935e1d44274e"
+header_sha256 = "985cb63b2703758439486862b9f27e00dbfe437a49df0fe3f4eadc1670c75d75"
+licences = ["Apache-2.0"]
+edited = false
+
+[[file]]
+class = "java.util.zip.DataFormatException"
+path = "java/util/zip/DataFormatException.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/util/zip/TDataFormatException.java"
+upstream_sha256 = "6f255af25509481aeb424151b8cd4f4172e30408a3e325eb44b1a857126327d7"
+import_sha256 = "26333f4f5f5a7ade55dd956bf5b327eacf5e270a39f36bae20eea36d1d6f5efe"
+header_sha256 = "985cb63b2703758439486862b9f27e00dbfe437a49df0fe3f4eadc1670c75d75"
+licences = ["Apache-2.0"]
+edited = false
+
+[[file]]
+class = "java.util.zip.ZipException"
+path = "java/util/zip/ZipException.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/util/zip/TZipException.java"
+upstream_sha256 = "2f581cdcb031ea912e5a2b62c0e9c7386f5340cf1ce311c712ea780e7f7649a8"
+import_sha256 = "f03e1ab0857c3057e4488adcce2af5b6d62b2b8a7dc156ba7cf339b7a4f7510a"
 header_sha256 = "985cb63b2703758439486862b9f27e00dbfe437a49df0fe3f4eadc1670c75d75"
 licences = ["Apache-2.0"]
 edited = false

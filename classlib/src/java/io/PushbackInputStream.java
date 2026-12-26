@@ -45,7 +45,10 @@ public class PushbackInputStream extends FilterInputStream {
         if (buf == null) {
             throw new IOException("Stream closed");
         }
-        return buf.length - pos + in.available();
+        int more = in.available();
+        long sum = (long) buf.length - pos + more;
+        // As the JVM answers a sum past an int and a negative count (FilesAvailable).
+        return more < 0 || sum > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) sum;
     }
 
     @Override

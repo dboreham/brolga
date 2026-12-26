@@ -132,6 +132,100 @@ public class NumberParsing {
         t("lmisc", () -> Long.toBinaryString(-1L).length() + " " + Long.toOctalString(Long.MIN_VALUE) + " " + Long.toUnsignedString(Long.MIN_VALUE) + " " + Long.toString(Long.MIN_VALUE));
         t("short", () -> Short.reverseBytes((short) 0x1234) + " " + Short.toUnsignedInt((short) -1) + " " + Short.hashCode((short) -1) + " " + Byte.toUnsignedInt((byte) -1) + " " + Byte.toUnsignedLong((byte) -1) + " " + Short.toString((short) -5) + " " + Byte.hashCode((byte) -3));
         radixes();
+        boundaries();
+        random();
+    }
+
+    /** A string, as a sequence that is not a {@code String}. */
+    record Letters(String text) implements CharSequence {
+        public int length() {
+            return text.length();
+        }
+
+        public char charAt(int index) {
+            return text.charAt(index);
+        }
+
+        public CharSequence subSequence(int begin, int end) {
+            return text.subSequence(begin, end);
+        }
+
+        @Override
+        public String toString() {
+            return text;
+        }
+    }
+
+    static void all(String s, int radix) {
+        String n = "\"" + s + "\" r" + radix;
+        t("i " + n, () -> Integer.parseInt(s, radix));
+        t("l " + n, () -> Long.parseLong(s, radix));
+        t("ui " + n, () -> Integer.parseUnsignedInt(s, radix));
+        t("ul " + n, () -> Long.parseUnsignedLong(s, radix));
+        t("vi " + n, () -> Integer.valueOf(s, radix));
+        t("vl " + n, () -> Long.valueOf(s, radix));
+        t("di " + n, () -> Integer.decode(s));
+        t("dl " + n, () -> Long.decode(s));
+        if (radix == 10) {
+            t("i1 " + n, () -> Integer.parseInt(s) + " " + Integer.valueOf(s));
+            t("l1 " + n, () -> Long.parseLong(s) + " " + Long.valueOf(s));
+        }
+        for (CharSequence c : new CharSequence[] {s, new StringBuilder(s), new Letters(s)}) {
+            t("ri " + n, () -> Integer.parseInt(c, 0, c.length(), radix));
+            t("rl " + n, () -> Long.parseLong(c, 0, c.length(), radix));
+            t("rui " + n, () -> Integer.parseUnsignedInt(c, 0, c.length(), radix));
+            t("rul " + n, () -> Long.parseUnsignedLong(c, 0, c.length(), radix));
+        }
+    }
+
+    /** Lengths around 9 and 18 digits, both ends of each range, signs and characters past ASCII. */
+    static void boundaries() {
+        String[] strings = {
+            "999999999", "-999999999", "+999999999", "1000000000", "-1000000000", "0000000001",
+            "00000000000000000001", "999999999999999999", "-999999999999999999",
+            "1000000000000000000", "-1000000000000000000", "2147483646", "2147483647",
+            "2147483648", "-2147483648", "-2147483649", "4294967295", "4294967296",
+            "9223372036854775806", "9223372036854775807", "9223372036854775808",
+            "-9223372036854775808", "-9223372036854775809", "18446744073709551615",
+            "18446744073709551616", "+", "-", "+-1", "-+1", "++", "", "0", "+0", "-0", "1-",
+            "12345678x", "x12345678", "1234567890x", "/", ":", "1:", "1/", "\u0663\u0664",
+            "-\uff11\uff12", "1\u0663", "\uff21", "\uff5a", "\u00b2", "\u2164", "\ud835\udfcf",
+            "1\ud835\udfcf", "\ud835", "-\udfcf", "\u2212\u0031"};
+        for (String s : strings) {
+            all(s, 10);
+            all(s, 16);
+            all(s, 36);
+        }
+        for (int radix : new int[] {-1, 0, 1, 2, 36, 37}) {
+            all("1", radix);
+            all("", radix);
+        }
+        t("i null", () -> Integer.parseInt((String) null, 10));
+        t("l null", () -> Long.parseLong((String) null, 10));
+        for (int radix = 2; radix <= 36; radix++) {
+            for (long end : new long[] {Integer.MAX_VALUE, Integer.MIN_VALUE, Long.MAX_VALUE, Long.MIN_VALUE}) {
+                String s = Long.toString(end, radix);
+                all(s, radix);
+                all(s + "0", radix);
+                all(s.substring(0, s.length() - 1) + Character.forDigit(
+                        (Character.digit(s.charAt(s.length() - 1), radix) + 1) % radix, radix), radix);
+            }
+        }
+    }
+
+    /** Random strings, mostly digits, with a fixed seed. */
+    static void random() {
+        String alphabet = "0123456789012345678901234567890123456789+-aAfFzZ xX#\u0663\uff15\ud835\udfcf";
+        java.util.Random random = new java.util.Random(696);
+        for (int k = 0; k < 1500; k++) {
+            StringBuilder b = new StringBuilder(k % 3 == 0 ? "-" : k % 7 == 0 ? "+" : "");
+            int length = random.nextInt(22);
+            boolean decimal = k % 2 == 0;
+            for (int i = 0; i < length; i++) {
+                b.append(alphabet.charAt(random.nextInt(decimal ? 10 : alphabet.length())));
+            }
+            all(b.toString(), k % 5 == 0 ? 2 + random.nextInt(35) : 10);
+        }
     }
 
     static void radixes() {

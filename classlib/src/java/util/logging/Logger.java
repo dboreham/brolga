@@ -116,18 +116,14 @@ public class Logger {
     }
 
     public void log(LogRecord record) {
-        if (!isLoggable(record.getLevel())) {
+        if (!isLoggable(record.getLevel()) || filter != null && !filter.isLoggable(record)) {
             return;
         }
-        if (filter != null && !filter.isLoggable(record)) {
-            return;
-        }
-        for (Logger logger = this; logger != null; logger = logger.parent) {
+        // An ancestor's handlers get the record whatever that ancestor's level and filter are.
+        for (Logger logger = this; logger != null;
+                logger = logger.getUseParentHandlers() ? logger.getParent() : null) {
             for (Handler handler : logger.getHandlers()) {
                 handler.publish(record);
-            }
-            if (!logger.useParentHandlers) {
-                break;
             }
         }
     }
@@ -247,18 +243,19 @@ public class Logger {
 
     /** Logs {@code ENTRY} followed by a placeholder for each parameter. */
     public void entering(String sourceClass, String sourceMethod, Object[] params) {
+        // Without parameters there is no message to build, and logp makes the level check.
         if (params == null) {
-            entering(sourceClass, sourceMethod);
+            logp(Level.FINER, sourceClass, sourceMethod, "ENTRY");
             return;
         }
         if (!isLoggable(Level.FINER)) {
             return;
         }
-        StringBuilder msg = new StringBuilder("ENTRY");
+        StringBuilder message = new StringBuilder("ENTRY");
         for (int i = 0; i < params.length; i++) {
-            msg.append(" {").append(i).append('}');
+            message.append(" {").append(i).append('}');
         }
-        logp(Level.FINER, sourceClass, sourceMethod, msg.toString(), params);
+        logp(Level.FINER, sourceClass, sourceMethod, message.toString(), params);
     }
 
     public void exiting(String sourceClass, String sourceMethod) {

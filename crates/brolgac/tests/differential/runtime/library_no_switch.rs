@@ -33,17 +33,20 @@ type Row = (&'static str, &'static [&'static str]);
 
 #[rustfmt::skip]
 const SECTIONS: &[(&str, &[Row])] = &[
-    // A lookup starts again if the map changed during a callback, and a write follows the
+    // A search answers from what the map holds after its callbacks, and a write follows the
     // answer of `findForWrite` with no switch between.
     (MAP, &[
-        ("find", &[EQUALS]),
-        ("computationOf", &[EQUALS]),
+        ("find", &[EQUALS, "java/util/concurrent/ConcurrentHashMap.findChanged"]),
+        ("findChanged", &[EQUALS]),
+        ("unasked", &[]),
+        ("unaskedComputation", &[]),
         ("read", &[HASH_CODE, "java/util/concurrent/ConcurrentHashMap.find"]),
         ("findForWrite", &[
-            "java/util/concurrent/ConcurrentHashMap.computationOf",
-            "java/util/concurrent/ConcurrentHashMap.find",
-            "java/util/concurrent/ConcurrentHashMap.waitFor",
+            EQUALS,
+            "java/util/concurrent/ConcurrentHashMap.findUncomputed",
+            "java/util/concurrent/ConcurrentHashMap.findUncomputed",
         ]),
+        ("findUncomputed", &[EQUALS, EQUALS, "java/util/concurrent/ConcurrentHashMap.waitFor"]),
         ("waitFor", &[PARK]),
         ("put", &[HASH_CODE, FIND_FOR_WRITE, "java/util/concurrent/ConcurrentHashMap.put"]),
         ("putIfAbsent", &["java/util/concurrent/ConcurrentHashMap.put"]),
@@ -75,7 +78,6 @@ const SECTIONS: &[(&str, &[Row])] = &[
         // The waiters' iterator cannot switch. The compiler counts every iterator in the
         // program as a target, and the map's own calls a function.
         ("end", &["java/util/Iterator.next"]),
-        ("changed", &[]),
         ("insert", &[]),
         ("store", &[]),
         ("unlink", &[]),
@@ -372,11 +374,14 @@ const SECTIONS: &[(&str, &[Row])] = &[
             "java/util/concurrent/CompletableFuture.fire",
         ]),
     ]),
-    // `set` and `setException` look at the status again after the task's own code.
+    // `set` and `setException` look at the status again after the task's own code. `get` ends in
+    // `outcome`, whose exception asks the task's failure for its text.
     ("java/util/concurrent/FutureTask", &[
         ("get", &[
             "java/util/concurrent/Completions.await",
             "java/util/concurrent/Completions.await",
+            "java/util/concurrent/FutureTask.outcome",
+            "java/util/concurrent/FutureTask.outcome",
         ]),
         ("set", &[
             "java/util/concurrent/FutureTask.finish",
@@ -389,13 +394,15 @@ const SECTIONS: &[(&str, &[Row])] = &[
             "java/util/concurrent/FutureTask.finish",
         ]),
         ("run", &[
-            "java/util/concurrent/Callable.call",
-            "java/util/concurrent/FutureTask.set",
-            "java/util/concurrent/FutureTask.setException",
+            "java/util/concurrent/FutureTask.execute",
         ]),
         ("runAndReset", &[
+            "java/util/concurrent/FutureTask.execute",
+        ]),
+        ("execute", &[
             "java/util/concurrent/Callable.call",
             "java/util/concurrent/FutureTask.setException",
+            "java/util/concurrent/FutureTask.set",
         ]),
         ("finish", &[
             "java/util/concurrent/Completions.fireAll",
@@ -414,7 +421,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             "java/util/concurrent/ThreadPoolExecutor.start",
             "java/util/concurrent/ThreadPoolExecutor.start",
             "java/util/concurrent/ThreadPoolExecutor.takeBack",
-            "java/util/concurrent/ThreadPoolExecutor.tryTerminate",
+            "java/util/concurrent/ThreadPoolExecutor.leaveIfDrained",
         ]),
         ("takeBack", &[
             "java/util/Iterator.next",
@@ -436,10 +443,22 @@ const SECTIONS: &[(&str, &[Row])] = &[
             "java/lang/Runnable.run",
             "java/lang/Runnable.run",
         ]),
+        // The yield follows a wait that gave no task, or one left out because the pool changed
+        // while the queue was asked, with `waiting` false. The pool is looked at afresh after it.
         ("take", &[
+            "java/lang/Thread.yield",
+            "java/util/concurrent/ThreadPoolExecutor.nextQueued",
+        ]),
+        // `waiting` is set with no switch between the last look at the pool and the wait.
+        ("nextQueued", &[
             "java/util/concurrent/BlockingQueue.poll",
             "java/util/concurrent/BlockingQueue.take",
         ]),
+        // No queue here switches in `isEmpty`. With one that does, `take` compares the state
+        // and `drained` after the question before a wait, and asks that question again after a
+        // wait that ran out. A `true` only ends the thread, which `left` makes good.
+        ("endsInsteadOfWaiting", &[]),
+        ("canDoWithoutAfterRunOut", &[]),
         ("left", &[
             "java/util/concurrent/ThreadPoolExecutor.start",
             "java/util/concurrent/ThreadPoolExecutor.start",
@@ -448,6 +467,10 @@ const SECTIONS: &[(&str, &[Row])] = &[
             "java/util/concurrent/ThreadPoolExecutor.tryTerminate",
         ]),
         ("wake", &[]),
+        // A thread woken for nothing asks the queue again.
+        ("leaveIfDrained", &[
+            "java/util/concurrent/ThreadPoolExecutor.tryTerminate",
+        ]),
         ("tryTerminate", &[
             "java/util/concurrent/Completions.fireAll",
             "java/util/concurrent/Completions.fireAll",
@@ -468,20 +491,23 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ]),
         ("close", &[
             "java/util/concurrent/Completions.await",
+            "java/util/concurrent/Completions.awaitUninterruptibly",
             "java/util/concurrent/ThreadPoolExecutor.shutdown",
             "java/util/concurrent/ThreadPoolExecutor.shutdownNow",
         ]),
         ("setCorePoolSize", &[
+            "java/util/concurrent/ThreadPoolExecutor.startForQueued",
+        ]),
+        ("startForQueued", &[
             "java/util/concurrent/ThreadPoolExecutor.start",
         ]),
         ("remove", &[
             "java/util/concurrent/BlockingQueue.remove",
-            "java/util/concurrent/ThreadPoolExecutor.tryTerminate",
+            "java/util/concurrent/ThreadPoolExecutor.leaveIfDrained",
         ]),
         ("purge", &[
-            "java/util/Iterator.next",
-            "java/util/Iterator.remove",
-            "java/util/concurrent/ThreadPoolExecutor.tryTerminate",
+            "java/util/concurrent/BlockingQueue.removeIf",
+            "java/util/concurrent/ThreadPoolExecutor.leaveIfDrained",
         ]),
     ]),
     // The shutdown flag is looked at again after the factory.
@@ -489,9 +515,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ("execute", &[
             "java/util/LinkedHashSet.add",
             "java/util/LinkedHashSet.remove",
-            "java/util/LinkedHashSet.remove",
             "java/util/concurrent/ThreadFactory.newThread",
-            "java/util/concurrent/ThreadPerTaskExecutor.terminationChanged",
             "java/util/concurrent/ThreadPerTaskExecutor.terminationChanged",
         ]),
         ("shutdown", &[
@@ -519,6 +543,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ]),
         ("close", &[
             "java/util/concurrent/Completions.await",
+            "java/util/concurrent/Completions.awaitUninterruptibly",
             "java/util/concurrent/TerminatingExecutorService.shutdown",
             "java/util/concurrent/TerminatingExecutorService.shutdownNow",
         ]),

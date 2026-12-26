@@ -1,10 +1,20 @@
 package java.nio.file;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URLDecoder;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import brolga.internal.FileUris;
 import brolga.internal.NativeFiles;
+import brolga.internal.Pieces;
 import brolga.internal.RealPaths;
 import brolga.internal.StartDirectory;
 
@@ -20,41 +30,127 @@ final class UnixPath implements Path {
         this.path = path;
     }
 
+    /*
+     * A path is a root or none, then names, and its text writes each once with one '/' between
+     * names. The names are the non-empty stretches between the '/'s of all the strings: where one
+     * string ends and the next begins parts two names as a '/' does.
+     */
     static UnixPath of(String first, String... more) {
-        StringBuilder joined = new StringBuilder(first);
-        for (String segment : more) {
-            if (!segment.isEmpty()) {
-                if (joined.length() > 0) {
-                    joined.append('/');
-                }
-                joined.append(segment);
-            }
+        // One string already in that form is the text as it stands.
+        String text = more.length == 0 && isPathText(first) ? first : pathText(first, more);
+        // Both refusals wait until every string has been read: a null one comes first (probe
+        // LastFactsBeside, Path.of("\0", (String) null)). A NUL comes before an unmappable
+        // character wherever each stands (LastFactsBeside, U+D800 then a NUL), and the two show
+        // different inputs (LastFacts, "a\0//b" with "c/", and "a//" then U+DC00 and "/").
+        if (text.indexOf('\0') >= 0) {
+            throw new InvalidPathException(asGiven(first, more), "Nul character not allowed");
         }
-        return new UnixPath(normalizeAndCheck(joined.toString()));
+        if (!NativeFiles.encodable(text)) {
+            throw new InvalidPathException(text, "Malformed input or input contains unmappable characters");
+        }
+        return new UnixPath(text);
     }
 
-    private static String normalizeAndCheck(String input) {
-        if (input.indexOf('\0') >= 0) {
-            throw new InvalidPathException(input, "Nul character not allowed");
+    /** The path a {@code file:} URI names; no other scheme has a file system here. */
+    static UnixPath ofUri(URI uri) {
+        String scheme = uri.getScheme();
+        if (scheme == null) {
+            throw new IllegalArgumentException("Missing scheme");
         }
-        StringBuilder out = new StringBuilder(input.length());
-        char previous = 0;
-        for (int i = 0; i < input.length(); i++) {
-            char c = input.charAt(i);
-            if (c != '/' || previous != '/') {
-                out.append(c);
+        if (!scheme.equalsIgnoreCase("file")) {
+            throw new FileSystemNotFoundException("Provider \"" + scheme + "\" not installed");
+        }
+        if (uri.isOpaque()) {
+            throw new IllegalArgumentException("URI is not hierarchical");
+        }
+        String path = FileUris.path(uri);
+        // A URI written with an empty authority is read from its raw path (fixtures UriConversions
+        // and PathFromUriBytes); the other forms keep what URI decoded.
+        if (uri.toString().startsWith("file:///")) {
+            String raw = uri.getRawPath();
+            refuseUnescaped(raw);
+            path = textOfEscapes(raw);
+        }
+        return of(path);
+    }
+
+    /**
+     * The text that the bytes of a raw ASCII path spell in the charset of file names. Refuses bytes
+     * that would come back changed, where a JVM keeps them (test PathFromUriNotText).
+     */
+    private static String textOfEscapes(String raw) {
+        // ISO-8859-1 gives each byte its own char. '+' would read as a blank, which it is not here.
+        byte[] bytes = URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.ISO_8859_1)
+                .getBytes(StandardCharsets.ISO_8859_1);
+        Charset charset = NativeFiles.pathCharset();
+        String text = new String(bytes, charset);
+        if (!Arrays.equals(text.getBytes(charset), bytes)) {
+            throw new IllegalArgumentException(
+                    "Escaped bytes are not " + charset.name() + " text, so a path cannot hold them");
+        }
+        return text;
+    }
+
+    /** Refuses a char outside ASCII or an escaped NUL, whichever stands first. */
+    private static void refuseUnescaped(String raw) {
+        int nul = raw.indexOf("%00");
+        int end = nul < 0 ? raw.length() : nul;
+        for (int i = 0; i < end; i++) {
+            if (raw.charAt(i) >= 0x80) {
+                throw new IllegalArgumentException("Bad escape");
             }
-            previous = c;
         }
-        if (out.length() > 1 && out.charAt(out.length() - 1) == '/') {
-            out.setLength(out.length() - 1);
+        if (nul >= 0) {
+            throw new IllegalArgumentException("Nul character not allowed");
         }
-        String normalized = out.toString();
-        if (!NativeFiles.encodable(normalized)) {
-            throw new InvalidPathException(normalized,
-                    "Malformed input or input contains unmappable characters");
+    }
+
+    private static boolean isPathText(String s) {
+        return !s.contains("//") && (s.length() < 2 || !s.endsWith("/"));
+    }
+
+    private static String pathText(String first, String[] more) {
+        StringBuilder text = new StringBuilder();
+        addNames(text, first);
+        for (String s : more) {
+            addNames(text, s);
         }
-        return normalized;
+        return text.toString();
+    }
+
+    /** Writes the names in {@code s} after what {@code text} holds, and the root if {@code s} starts the path with one. */
+    private static void addNames(StringBuilder text, String s) {
+        int length = s.length();
+        // Nothing is written so far only if every earlier string was empty.
+        if (text.length() == 0 && length > 0 && s.charAt(0) == '/') {
+            text.append('/');
+        }
+        int start = 0;
+        while (start < length) {
+            int slash = s.indexOf('/', start);
+            int end = slash < 0 ? length : slash;
+            if (end > start) {
+                if (text.length() > 0 && text.charAt(text.length() - 1) != '/') {
+                    text.append('/');
+                }
+                text.append(s, start, end);
+            }
+            start = end + 1;
+        }
+    }
+
+    /** The non-empty strings joined and otherwise untouched, which a refusal for a NUL shows. */
+    private static String asGiven(String first, String[] more) {
+        List<String> parts = new ArrayList<>();
+        if (!first.isEmpty()) {
+            parts.add(first);
+        }
+        for (String s : more) {
+            if (!s.isEmpty()) {
+                parts.add(s);
+            }
+        }
+        return String.join("/", parts);
     }
 
     /**
@@ -73,7 +169,8 @@ final class UnixPath implements Path {
             if (path.equals("/")) {
                 names = new String[0];
             } else {
-                names = (isAbsolute() ? path.substring(1) : path).split("/", -1);
+                // The text has no trailing '/', so no name is dropped from the end.
+                names = Pieces.of(isAbsolute() ? path.substring(1) : path, '/');
             }
         }
         return names;
@@ -278,6 +375,50 @@ final class UnixPath implements Path {
         return new UnixPath(follow
                 ? RealPaths.real(absolute.path, path)
                 : RealPaths.unresolved(absolute.path));
+    }
+
+    /**
+     * The {@code file:} URI of the absolute path, its bytes escaped where the path component does
+     * not allow them as they are, ending in {@code /} when it names a directory.
+     */
+    @Override
+    public URI toUri() {
+        // java.net.URI's constructor knows what a path may hold, but takes text, and the bytes of
+        // a name need not be UTF-8. So each byte goes in as one char: an ASCII byte as itself,
+        // which the constructor quotes where needed, and any other 0x100 higher, among letters,
+        // which it leaves alone.
+        byte[] bytes = ((UnixPath) toAbsolutePath()).bytes();
+        char[] standIns = new char[bytes.length];
+        for (int i = 0; i < bytes.length; i++) {
+            int b = bytes[i] & 0xff;
+            standIns[i] = (char) (b < 0x80 ? b : 0x100 + b);
+        }
+        String quoted;
+        try {
+            quoted = new URI("file", null, new String(standIns), null).getRawPath();
+        } catch (URISyntaxException e) {
+            throw new AssertionError(e);
+        }
+        // The empty authority is written out, as in file:/// (fixture UriFiles).
+        StringBuilder text = new StringBuilder("file://");
+        for (int i = 0; i < quoted.length(); i++) {
+            char c = quoted.charAt(i);
+            if (c < 0x80) {
+                text.append(c);
+            } else {
+                // The byte is 0x80 or more, so it has two hexadecimal digits.
+                text.append('%').append(Integer.toHexString(c - 0x100).toUpperCase(Locale.ROOT));
+            }
+        }
+        // The file system is asked about the path as it was given, which can be examined where the
+        // absolute one is too long (fixture UriFiles). A failure means no slash.
+        long[] attributes = new long[NativeFiles.ATTR_SLOTS];
+        if (NativeFiles.status(systemPath(), true, attributes) == 0
+                && attributes[NativeFiles.ATTR_KIND] == NativeFiles.KIND_DIRECTORY
+                && text.charAt(text.length() - 1) != '/') {
+            text.append('/');
+        }
+        return URI.create(text.toString());
     }
 
     private byte[] bytes() {

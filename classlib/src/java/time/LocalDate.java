@@ -1552,11 +1552,7 @@ public final class LocalDate
      * @throws IllegalArgumentException if the end date is before this date
      */
     public Stream<LocalDate> datesUntil(LocalDate endExclusive) {
-        long until = endExclusive.toEpochDay() - toEpochDay();
-        if (until < 0) {
-            throw new IllegalArgumentException(endExclusive + " < " + this);
-        }
-        return dates(until, 0, 1);
+        return datesUntil(endExclusive, Period.ofDays(1));
     }
 
     /**
@@ -1575,37 +1571,31 @@ public final class LocalDate
         if (step.isZero()) {
             throw new IllegalArgumentException("step is zero");
         }
+        // By probe, a missing end date is reported before the signs are compared.
         long until = endExclusive.toEpochDay() - toEpochDay();
         long months = step.toTotalMonths();
         long days = step.getDays();
-        if ((months < 0 && days > 0) || (months > 0 && days < 0)) {
+        if ((months > 0 && days < 0) || (months < 0 && days > 0)) {
             throw new IllegalArgumentException("period months and days are of opposite sign");
         }
         boolean forward = months > 0 || days > 0;
         if (forward ? until < 0 : until > 0) {
             throw new IllegalArgumentException(endExclusive + (forward ? " < " : " > ") + this);
         }
-        if (until == 0) {
-            return Stream.empty();
-        }
-        if (!forward && months == 0 && days == 0) {
-            // Years and months that cancel, with no days, leave no step to count by; OpenJDK
-            // reports that as a division by zero.
-            throw new ArithmeticException("/ by zero");
-        }
-        // The dates move away from this one at least a day per step, so the last date before the
-        // end is among the first |until| + 1. Out-of-range dates count as past the end.
-        long low = 0;
-        long high = Math.abs(until);
-        while (low < high) {
-            long mid = low + (high - low + 1) / 2;
-            if (isBeforeEnd(mid, months, days, until)) {
-                low = mid;
+        // A step moves at least 28 days for each of its months, so the date at index `past`
+        // is not before the end, and the count is found by halving. A step such as P1Y-12M,
+        // which moves nowhere, divides by zero here, as it does on a JVM.
+        long before = 0;
+        long past = until == 0 ? 0 : Math.abs(until) / (28 * Math.abs(months) + Math.abs(days)) + 1;
+        while (past - before > 1) {
+            long middle = (before + past) >>> 1;
+            if (isBeforeEnd(middle, months, days, until)) {
+                before = middle;
             } else {
-                high = mid - 1;
+                past = middle;
             }
         }
-        return dates(low + 1, months, days);
+        return dates(past, months, days);
     }
 
     private boolean isBeforeEnd(long n, long months, long days, long until) {

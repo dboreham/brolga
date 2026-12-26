@@ -21,8 +21,6 @@ package java.nio.charset;
 
 import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
-import java.util.HashMap;
-import java.util.Map;
 
 public final class CoderResult {
     public static final CoderResult UNDERFLOW = new CoderResult((byte) 0, 0);
@@ -32,12 +30,15 @@ public final class CoderResult {
     // their own class, so CoderResult's initializer only builds the two constants above and runs
     // before main, and code that tests for them needs no class initialization check.
     private static final class Cache {
-        static final Map<Integer, CoderResult> MALFORMED = new HashMap<>();
-        static final Map<Integer, CoderResult> UNMAPPABLE = new HashMap<>();
+        static CoderResult malformed;
+        static CoderResult unmappable;
     }
 
     private byte kind;
     private int length;
+    // The results of one kind form a tree: below depth d, bit d of the length picks the side.
+    private CoderResult clearBit;
+    private CoderResult setBit;
 
     CoderResult(byte kind, int length) {
         super();
@@ -73,18 +74,45 @@ public final class CoderResult {
     }
 
     public static CoderResult malformedForLength(int length) {
-        return cached(Cache.MALFORMED, (byte) 2, length);
+        checkLength(length);
+        if (Cache.malformed == null) {
+            Cache.malformed = new CoderResult((byte) 2, length);
+        }
+        return find(Cache.malformed, length);
     }
 
     public static CoderResult unmappableForLength(int length) {
-        return cached(Cache.UNMAPPABLE, (byte) 3, length);
+        checkLength(length);
+        if (Cache.unmappable == null) {
+            Cache.unmappable = new CoderResult((byte) 3, length);
+        }
+        return find(Cache.unmappable, length);
     }
 
-    private static CoderResult cached(Map<Integer, CoderResult> cache, byte kind, int length) {
+    private static void checkLength(int length) {
         if (length <= 0) {
             throw new IllegalArgumentException("Non-positive length");
         }
-        return cache.computeIfAbsent(length, n -> new CoderResult(kind, n));
+    }
+
+    // At most 32 steps, since two lengths differ in some bit. No back edge, where a task may switch,
+    // lies between finding a side empty and filling it (fixture CoderResults).
+    private static CoderResult find(CoderResult node, int length) {
+        for (int bits = length; node.length != length; bits >>>= 1) {
+            boolean set = (bits & 1) != 0;
+            CoderResult next = set ? node.setBit : node.clearBit;
+            if (next == null) {
+                next = new CoderResult(node.kind, length);
+                if (set) {
+                    node.setBit = next;
+                } else {
+                    node.clearBit = next;
+                }
+                return next;
+            }
+            node = next;
+        }
+        return node;
     }
 
     public void throwException() throws CharacterCodingException {

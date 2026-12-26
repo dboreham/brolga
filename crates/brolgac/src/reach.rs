@@ -36,7 +36,7 @@ use brolga_frontend::{
     ClassInfo, ClassOrigin, EmptySlot, Finding, FindingKind, FindingLocation, FrontendError,
     LiftedProgram, MethodId, MethodInfo, ProgramMetadata, SlotError, is_library_class,
     java_dialect::{
-        JavaEnumLabelOp, JavaGetStaticOp, JavaInitClassOp, JavaInvokeInterfaceOp,
+        JavaCCallOp, JavaEnumLabelOp, JavaGetStaticOp, JavaInitClassOp, JavaInvokeInterfaceOp,
         JavaInvokeSpecialOp, JavaInvokeStaticOp, JavaInvokeVirtualOp, JavaNewOp, JavaPutStaticOp,
         JavaStaticFieldOp,
     },
@@ -64,12 +64,14 @@ use crate::{
     },
     lowering::{SYSTEM_STREAM_FIELDS, UNCAUGHT_HANDLER},
     program_facts::{self, ProgramFact, ProgramFacts},
-    shutdown,
+    shutdown, upcalls,
     why::{DispatchPair, EdgeKind, GraphNode, ReachGraph},
 };
 
 const CLS_OBJECT: &str = "java/lang/Object";
 const CLS_SYSTEM: &str = "java/lang/System";
+/// The library class through which a program opens libraries of C.
+const NATIVE_LIBRARIES: &str = "brolga/internal/NativeLibraries";
 
 /// What can execute in a program, from its entry point.
 #[derive(Debug, Clone, Default)]
@@ -80,6 +82,12 @@ pub struct Reachability {
     pub initialized: FxHashSet<String>,
     /// Classes that can have instances.
     pub instantiated: FxHashSet<String>,
+    /// Runtime functions that a reachable call selects from a vtable or itable entry. A table
+    /// entry naming any other is never called through.
+    pub dispatched_natives: FxHashSet<String>,
+    /// Lowering does not check that a call through a table finds a method. Only a test sets this,
+    /// when it breaks the analysis to see what the program does.
+    pub unchecked_tables: bool,
     /// Static fields that can be read or written, by symbol. Every other static field is
     /// removed.
     pub static_fields: FxHashSet<String>,
@@ -94,6 +102,9 @@ pub struct Reachability {
     pub facts: ProgramFacts,
     /// Every edge the analysis followed, when [`analyze`] was asked to record them.
     pub graph: Option<ReachGraph>,
+    /// Some reached code calls a C function or loads a library, whose constructors are C code too.
+    /// The program then keeps stack for C on every thread.
+    pub calls_c: bool,
 }
 
 /// A dispatched call: a vtable slot, or a slot of an interface's itable.
@@ -933,6 +944,10 @@ impl Analysis<'_> {
                 || RawNode::Method(symbol.to_owned()),
                 EdgeKind::Registration,
             );
+            // The runtime calls the method that runs callbacks, in a program that makes stubs.
+            if symbol == *upcalls::OPEN_SYMBOL {
+                self.reach(&upcalls::RUN_SYMBOL);
+            }
             // The runtime calls the hooks' runner, in a program that can register a hook.
             if symbol == *shutdown::ADD_SYMBOL {
                 self.reach(&shutdown::RUNNER_SYMBOL);
@@ -1036,7 +1051,9 @@ impl Analysis<'_> {
     fn dispatch(&mut self, class: &str, site: &DispatchSite) {
         let entry = match site {
             DispatchSite::VTable { receiver, slot } => {
-                if !self.is_subtype(class, receiver) {
+                // Arrays are no class of their own: a call on one selects from `Object`'s table.
+                let array = class == CLS_OBJECT && receiver.starts_with('[');
+                if !array && !self.is_subtype(class, receiver) {
                     return;
                 }
                 let entry = &self.class_layout(class).vtable[*slot];
@@ -1080,6 +1097,7 @@ impl Analysis<'_> {
                 self.restore_cause(before);
             }
             Some((symbol, true)) => {
+                self.result.dispatched_natives.insert(symbol.clone());
                 let before = self.set_pair_cause(site, class, EdgeKind::RuntimeCallback);
                 self.runtime_callbacks(&symbol);
                 self.restore_cause(before);
@@ -1185,7 +1203,10 @@ impl Analysis<'_> {
                 interface_id,
                 slot,
             }),
-            CallTarget::Inline(_) | CallTarget::Erased | CallTarget::Unresolved(_) => {}
+            CallTarget::Inline(_)
+            | CallTarget::Erased
+            | CallTarget::CurrentThread
+            | CallTarget::Unresolved(_) => {}
         }
     }
 
@@ -1298,6 +1319,10 @@ impl Analysis<'_> {
     }
 
     fn scan_op(&mut self, ctx: &Context, op: Ptr<Operation>) {
+        self.result.calls_c |= Operation::is_op::<JavaCCallOp>(op, ctx)
+            || Operation::get_op::<JavaInvokeStaticOp>(op, ctx).is_some_and(|call| {
+                call.owner(ctx) == NATIVE_LIBRARIES && call.name(ctx) == "open"
+            });
         if program_facts::query_fact(ctx, op).is_some() {
             // Answered by the compiler: `prune` folds each branch on it.
             program_facts::assert_query_branches(ctx, op);

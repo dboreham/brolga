@@ -24,6 +24,7 @@ use std::{
     fmt,
 };
 
+use brolga_frontend::bundles::BUNDLE_FACTORY;
 use brolga_frontend::{
     Finding, FindingKind, FindingLocation, ProvidesRemedy,
     services::{
@@ -537,6 +538,8 @@ pub(crate) struct ClassSummary {
     superclass: Option<String>,
     interfaces: Vec<String>,
     pub(crate) public_no_arg_constructor: bool,
+    /// Whether it has a constructor without parameters, of any access.
+    pub(crate) no_arg_constructor: bool,
 }
 
 pub(crate) type ClassIndex = FxHashMap<String, ClassSummary>;
@@ -558,15 +561,16 @@ pub(crate) fn build_index(program: &[Vec<u8>], stdlib: &[Vec<u8>]) -> ClassIndex
             let Some(name) = name_of(class.this_class) else {
                 continue;
             };
-            let public_no_arg_constructor = class.methods.iter().any(|m| {
-                m.access_flags.contains(MethodAccessFlags::PUBLIC)
-                    && cp
-                        .try_get_utf8(m.name_index)
-                        .is_ok_and(|n| n.to_str_lossy() == "<init>")
+            let no_arg_constructor = class.methods.iter().find(|m| {
+                cp.try_get_utf8(m.name_index)
+                    .is_ok_and(|n| n.to_str_lossy() == "<init>")
                     && cp
                         .try_get_utf8(m.descriptor_index)
                         .is_ok_and(|d| d.to_str_lossy() == "()V")
             });
+            let public_no_arg_constructor = no_arg_constructor
+                .is_some_and(|m| m.access_flags.contains(MethodAccessFlags::PUBLIC));
+            let no_arg_constructor = no_arg_constructor.is_some();
             index.entry(name).or_insert_with(|| ClassSummary {
                 access: class.access_flags,
                 superclass: (class.super_class != 0)
@@ -578,6 +582,7 @@ pub(crate) fn build_index(program: &[Vec<u8>], stdlib: &[Vec<u8>]) -> ClassIndex
                     .filter_map(|&i| name_of(i))
                     .collect(),
                 public_no_arg_constructor,
+                no_arg_constructor,
             });
         }
         index
@@ -669,7 +674,32 @@ fn generate<'t>(tables: &'t BTreeMap<&str, Vec<Entry>>) -> Result<Generated<'t>,
 
 /// A class `name` implementing `ServiceFactory` for `provider`.
 pub(crate) fn factory_class(name: &str, provider: &str) -> Result<Vec<u8>, CompilerError> {
-    let mut b = Builder::new(name, &[FACTORY])?;
+    factory_builder(name, provider, FACTORY)?.finish()
+}
+
+/// A [`factory_class`] that also implements `BundleFactory`: its `initialize` runs the provider's
+/// static initializer and no constructor.
+pub(crate) fn bundle_factory_class(name: &str, provider: &str) -> Result<Vec<u8>, CompilerError> {
+    let mut b = factory_builder(name, provider, BUNDLE_FACTORY)?;
+    let class = b.class(provider)?;
+    b.method(
+        MethodAccessFlags::PUBLIC,
+        "initialize",
+        "()V",
+        1,
+        1,
+        vec![
+            Instruction::New(class),
+            Instruction::Pop,
+            Instruction::Return,
+        ],
+    )?;
+    b.finish()
+}
+
+/// The constructor, `create` and `type` of a factory that implements `interface`.
+fn factory_builder(name: &str, provider: &str, interface: &str) -> Result<Builder, CompilerError> {
+    let mut b = Builder::new(name, &[interface])?;
     let object_init = b.method_ref(OBJECT, "<init>", "()V")?;
     b.method(
         MethodAccessFlags::PUBLIC,
@@ -706,7 +736,7 @@ pub(crate) fn factory_class(name: &str, provider: &str) -> Result<Vec<u8>, Compi
         1,
         vec![Instruction::Ldc_w(class), Instruction::Areturn],
     )?;
-    b.finish()
+    Ok(b)
 }
 
 /// Builds one class file.
@@ -743,6 +773,32 @@ impl Builder {
         })
     }
 
+    /// A public interface `name` that extends `interfaces`.
+    pub(crate) fn interface(name: &str, interfaces: &[&str]) -> Result<Self, CompilerError> {
+        let mut builder = Self::new(name, interfaces)?;
+        builder.class.access_flags =
+            ClassAccessFlags::PUBLIC | ClassAccessFlags::INTERFACE | ClassAccessFlags::ABSTRACT;
+        Ok(builder)
+    }
+
+    /// Declares a public abstract method.
+    pub(crate) fn abstract_method(
+        &mut self,
+        name: &str,
+        descriptor: &str,
+    ) -> Result<(), CompilerError> {
+        let cp = &mut self.class.constant_pool;
+        let name_index = cp.add_utf8(name).map_err(class_file_error)?;
+        let descriptor_index = cp.add_utf8(descriptor).map_err(class_file_error)?;
+        self.class.methods.push(Method {
+            access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::ABSTRACT,
+            name_index,
+            descriptor_index,
+            attributes: Vec::new(),
+        });
+        Ok(())
+    }
+
     pub(crate) fn class(&mut self, name: &str) -> Result<u16, CompilerError> {
         self.class
             .constant_pool
@@ -750,7 +806,6 @@ impl Builder {
             .map_err(class_file_error)
     }
 
-    #[cfg(test)]
     pub(crate) fn string(&mut self, text: &str) -> Result<u16, CompilerError> {
         self.class
             .constant_pool

@@ -27,6 +27,27 @@ Fixtures whose names say they probe a limit of the system are not run (`PROBES_A
 
 No fixture crashes, and none differs in what it computes.
 
+## After upstream's 0.2
+
+2026-12-25, with upstream's `main` at its 0.2 release merged in (835 fixtures), same machine.
+
+| Outcome | Fixtures |
+| --- | --- |
+| Same output and status as the JVM | 699 |
+| Different | 29 |
+| Left out: uses sockets, which a build for Windows refuses | 17 |
+| Left out: the Linux build does not match the JVM when run this way | 76 |
+
+The counts are from the run before `StackWalking` was fixed, with that fixture moved to the
+first row after it was rerun alone. The new differences are file times (Windows keeps units of
+100 ns, and keeps a time before 1970), three more fixtures that make symbolic links, and one
+that takes `/x` for a folder that does not exist, where this machine has a drive `X:`.
+
+Rust 1.101 gives the runtime thread-local variables that the linker places, and GNU ld 2.41
+then writes an executable that fails when Windows loads it anywhere but where it was linked
+for. So a build for Windows links with `--disable-dynamicbase` and without relocations, which
+gives up address space layout randomization until the linker is newer or another is used.
+
 ## Symbolic links
 
 Reading and following a link works for any process. `Files.createSymbolicLink` fails with

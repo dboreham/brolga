@@ -55,15 +55,21 @@ public class BitSet implements Cloneable, Serializable {
         return new BitSet(Arrays.copyOf(longs, n));
     }
 
-    public static BitSet valueOf(LongBuffer lb) {
-        LongBuffer rest = lb.slice();
-        int n = rest.remaining();
-        while (n > 0 && rest.get(n - 1) == 0) {
-            n--;
+    /** A set that keeps {@code longs} as its words, cut after the highest nonzero one. */
+    private static BitSet owning(long[] longs) {
+        BitSet set = new BitSet(longs);
+        set.trimUsed();
+        if (set.used < longs.length) {
+            set.words = Arrays.copyOf(longs, set.used);
         }
-        long[] longs = new long[n];
-        rest.get(longs);
-        return new BitSet(longs);
+        return set;
+    }
+
+    public static BitSet valueOf(LongBuffer lb) {
+        // The copy is read, so that the buffer's position stays.
+        long[] longs = new long[lb.remaining()];
+        lb.duplicate().get(longs);
+        return owning(longs);
     }
 
     public static BitSet valueOf(byte[] bytes) {
@@ -71,34 +77,25 @@ public class BitSet implements Cloneable, Serializable {
     }
 
     public static BitSet valueOf(ByteBuffer bb) {
-        ByteBuffer rest = bb.slice().order(ByteOrder.LITTLE_ENDIAN);
-        int n = rest.remaining();
-        while (n > 0 && rest.get(n - 1) == 0) {
-            n--;
+        ByteBuffer little = bb.slice().order(ByteOrder.LITTLE_ENDIAN);
+        int length = little.remaining();
+        long[] longs = new long[(int) ((length + 7L) >>> 3)];
+        int whole = length >>> 3;
+        for (int i = 0; i < whole; i++) {
+            longs[i] = little.getLong(8 * i);
         }
-        long[] longs = new long[(n + 7) / 8];
-        rest.limit(n);
-        int i = 0;
-        while (rest.remaining() >= 8) {
-            longs[i++] = rest.getLong();
+        for (int i = 8 * whole; i < length; i++) {
+            longs[whole] |= (little.get(i) & 0xFFL) << 8 * i;
         }
-        for (int shift = 0; rest.hasRemaining(); shift += 8) {
-            longs[i] |= (rest.get() & 0xFFL) << shift;
-        }
-        return new BitSet(longs);
+        return owning(longs);
     }
 
     public byte[] toByteArray() {
-        if (used == 0) {
-            return new byte[0];
-        }
-        int length = 8 * (used - 1);
-        for (long last = words[used - 1]; last != 0; last >>>= 8) {
-            length++;
-        }
-        byte[] bytes = new byte[length];
-        for (int i = 0; i < length; i++) {
-            bytes[i] = (byte) (words[i >>> 3] >>> ((i & 7) << 3));
+        // With bit Integer.MAX_VALUE set, length() is negative as an int.
+        byte[] bytes = new byte[(int) ((Integer.toUnsignedLong(length()) + 7) >>> 3)];
+        for (int i = 0; i < bytes.length; i++) {
+            // Byte i holds bits 8i to 8i + 7; a shift count is taken mod 64.
+            bytes[i] = (byte) (words[i >>> 3] >>> 8 * i);
         }
         return bytes;
     }
@@ -114,14 +111,19 @@ public class BitSet implements Cloneable, Serializable {
     }
 
     private static void checkFromTo(int fromIndex, int toIndex) {
-        if (fromIndex < 0) {
-            throw new IndexOutOfBoundsException("fromIndex < 0: " + fromIndex);
+        // In order from a start of 0 or more, both are valid.
+        if (fromIndex >= 0 && fromIndex <= toIndex) {
+            return;
         }
-        if (toIndex < 0) {
-            throw new IndexOutOfBoundsException("toIndex < 0: " + toIndex);
-        }
-        if (fromIndex > toIndex) {
-            throw new IndexOutOfBoundsException("fromIndex: " + fromIndex + " > toIndex: " + toIndex);
+        throw new IndexOutOfBoundsException(fromIndex < 0 ? "fromIndex < 0: " + fromIndex
+                : toIndex < 0 ? "toIndex < 0: " + toIndex
+                : "fromIndex: " + fromIndex + " > toIndex: " + toIndex);
+    }
+
+    /** For a search that goes down, where -1 is allowed and finds nothing. */
+    private static void checkFromDown(int fromIndex) {
+        if (fromIndex < -1) {
+            throw new IndexOutOfBoundsException("fromIndex < -1: " + fromIndex);
         }
     }
 
@@ -154,20 +156,15 @@ public class BitSet implements Cloneable, Serializable {
         if (fromIndex == toIndex) {
             return;
         }
-        int first = wordOf(fromIndex);
         int last = wordOf(toIndex - 1);
         use(last + 1);
-        long firstMask = -1L << fromIndex;
-        long lastMask = -1L >>> -toIndex;
-        if (first == last) {
-            words[first] ^= firstMask & lastMask;
-        } else {
-            words[first] ^= firstMask;
-            for (int i = first + 1; i < last; i++) {
-                words[i] = ~words[i];
-            }
-            words[last] ^= lastMask;
+        // The first word starts at fromIndex and the later ones at their lowest bit.
+        long mask = -1L << fromIndex;
+        for (int w = wordOf(fromIndex); w < last; w++) {
+            words[w] ^= mask;
+            mask = -1L;
         }
+        words[last] ^= mask & -1L >>> -toIndex;
         trimUsed();
     }
 
@@ -191,20 +188,14 @@ public class BitSet implements Cloneable, Serializable {
         if (fromIndex == toIndex) {
             return;
         }
-        int first = wordOf(fromIndex);
         int last = wordOf(toIndex - 1);
         use(last + 1);
-        long firstMask = -1L << fromIndex;
-        long lastMask = -1L >>> -toIndex;
-        if (first == last) {
-            words[first] |= firstMask & lastMask;
-        } else {
-            words[first] |= firstMask;
-            for (int i = first + 1; i < last; i++) {
-                words[i] = -1L;
-            }
-            words[last] |= lastMask;
+        long mask = -1L << fromIndex;
+        for (int w = wordOf(fromIndex); w < last; w++) {
+            words[w] |= mask;
+            mask = -1L;
         }
+        words[last] |= mask & -1L >>> -toIndex;
     }
 
     public void set(int fromIndex, int toIndex, boolean value) {
@@ -218,38 +209,26 @@ public class BitSet implements Cloneable, Serializable {
     public void clear(int bitIndex) {
         checkIndex(bitIndex);
         int w = wordOf(bitIndex);
-        if (w >= used) {
-            return;
+        // A word that is not in use is zero already, and only one that empties can lower the count.
+        if (w < used && (words[w] &= ~(1L << bitIndex)) == 0) {
+            trimUsed();
         }
-        words[w] &= ~(1L << bitIndex);
-        trimUsed();
     }
 
     public void clear(int fromIndex, int toIndex) {
         checkFromTo(fromIndex, toIndex);
-        if (fromIndex == toIndex) {
-            return;
-        }
-        int first = wordOf(fromIndex);
-        if (first >= used) {
+        // Every bit from length() on is clear already; length() is unsigned here, as in toByteArray.
+        toIndex = (int) Math.min(toIndex, Integer.toUnsignedLong(length()));
+        if (fromIndex >= toIndex) {
             return;
         }
         int last = wordOf(toIndex - 1);
-        long lastMask = -1L >>> -toIndex;
-        if (last >= used) {
-            last = used - 1;
-            lastMask = -1L;
+        long mask = -1L << fromIndex;
+        for (int w = wordOf(fromIndex); w < last; w++) {
+            words[w] &= ~mask;
+            mask = -1L;
         }
-        long firstMask = -1L << fromIndex;
-        if (first == last) {
-            words[first] &= ~(firstMask & lastMask);
-        } else {
-            words[first] &= ~firstMask;
-            for (int i = first + 1; i < last; i++) {
-                words[i] = 0;
-            }
-            words[last] &= ~lastMask;
-        }
+        words[last] &= ~(mask & -1L >>> -toIndex);
         trimUsed();
     }
 
@@ -267,109 +246,82 @@ public class BitSet implements Cloneable, Serializable {
 
     public BitSet get(int fromIndex, int toIndex) {
         checkFromTo(fromIndex, toIndex);
-        int length = length();
-        if (length <= fromIndex || fromIndex == toIndex) {
-            return new BitSet(0);
+        // length() is negative with bit Integer.MAX_VALUE set, and the JVM then finds no bits in
+        // any range (BitSetRanges, "top").
+        int width = Math.max(Math.min(toIndex, length()), fromIndex) - fromIndex;
+        // The JVM's size() is the range cut at length(), and clone() keeps it (LibBitSetProbe).
+        BitSet range = new BitSet(width);
+        int count = range.words.length;
+        for (int i = 0, w = wordOf(fromIndex); i < count; i++, w++) {
+            long above = w + 1 < used ? words[w + 1] : 0;
+            // Two shifts, so that nothing comes from above when fromIndex starts a word.
+            range.words[i] = words[w] >>> fromIndex | above << 1 << ~fromIndex;
         }
-        toIndex = Math.min(toIndex, length);
-        BitSet result = new BitSet(toIndex - fromIndex);
-        int count = wordCount(toIndex - fromIndex);
-        int source = wordOf(fromIndex);
-        int shift = fromIndex & 63;
-        for (int i = 0; i < count; i++, source++) {
-            long low = words[source] >>> shift;
-            long high = shift != 0 && source + 1 < used ? words[source + 1] << -shift : 0;
-            result.words[i] = low | high;
+        if (count > 0) {
+            range.words[count - 1] &= -1L >>> -width;
+            range.used = count;
+            range.trimUsed();
         }
-        result.words[count - 1] &= -1L >>> -(toIndex - fromIndex);
-        result.used = count;
-        result.trimUsed();
-        return result;
+        return range;
     }
 
     public int nextSetBit(int fromIndex) {
-        if (fromIndex < 0) {
-            throw new IndexOutOfBoundsException("fromIndex < 0: " + fromIndex);
-        }
-        int w = wordOf(fromIndex);
-        if (w >= used) {
-            return -1;
-        }
-        long word = words[w] & (-1L << fromIndex);
-        while (word == 0) {
-            if (++w == used) {
-                return -1;
+        checkFromTo(fromIndex, Integer.MAX_VALUE);
+        // The shift drops the bits below `low` in the first word, and none in the words above.
+        for (int w = wordOf(fromIndex), low = fromIndex & 63; w < used; w++, low = 0) {
+            long word = words[w] >>> low;
+            if (word != 0) {
+                return 64 * w + low + Long.numberOfTrailingZeros(word);
             }
-            word = words[w];
         }
-        return w * 64 + Long.numberOfTrailingZeros(word);
+        return -1;
     }
 
     public int nextClearBit(int fromIndex) {
-        if (fromIndex < 0) {
-            throw new IndexOutOfBoundsException("fromIndex < 0: " + fromIndex);
-        }
-        int w = wordOf(fromIndex);
-        if (w >= used) {
-            return fromIndex;
-        }
-        long word = ~words[w] & (-1L << fromIndex);
-        while (word == 0) {
-            if (++w == used) {
-                return w * 64;
+        checkFromTo(fromIndex, Integer.MAX_VALUE);
+        // Every bit beyond the words in use is clear, so the loop ends there at the latest. With
+        // all bits up to Integer.MAX_VALUE set the answer overflows, as on the JVM (LibBitSetProbe).
+        for (int w = wordOf(fromIndex), low = fromIndex & 63;; w++, low = 0) {
+            long word = (w < used ? ~words[w] : -1L) >>> low;
+            if (word != 0) {
+                return 64 * w + low + Long.numberOfTrailingZeros(word);
             }
-            word = ~words[w];
         }
-        return w * 64 + Long.numberOfTrailingZeros(word);
     }
 
     public int previousSetBit(int fromIndex) {
-        if (fromIndex < 0) {
-            if (fromIndex == -1) {
-                return -1;
+        checkFromDown(fromIndex);
+        // Nothing is set from length() on.
+        int from = Math.min(fromIndex, length() - 1);
+        // The shift drops the bits above `from` in its own word, and none in the words below.
+        for (int w = from >> 6, top = from & 63; w >= 0; w--, top = 63) {
+            long word = words[w] << 63 - top;
+            if (word != 0) {
+                return 64 * w + top - Long.numberOfLeadingZeros(word);
             }
-            throw new IndexOutOfBoundsException("fromIndex < -1: " + fromIndex);
         }
-        int w = wordOf(fromIndex);
-        if (w >= used) {
-            return length() - 1;
-        }
-        long word = words[w] & (-1L >>> -(fromIndex + 1));
-        while (word == 0) {
-            if (w-- == 0) {
-                return -1;
-            }
-            word = words[w];
-        }
-        return w * 64 + 63 - Long.numberOfLeadingZeros(word);
+        return -1;
     }
 
     public int previousClearBit(int fromIndex) {
-        if (fromIndex < 0) {
-            if (fromIndex == -1) {
-                return -1;
+        checkFromDown(fromIndex);
+        // A -1 gives word -1, so the loop does not run.
+        for (int w = fromIndex >> 6, top = fromIndex & 63; w >= 0; w--, top = 63) {
+            long word = (w < used ? ~words[w] : -1L) << 63 - top;
+            if (word != 0) {
+                return 64 * w + top - Long.numberOfLeadingZeros(word);
             }
-            throw new IndexOutOfBoundsException("fromIndex < -1: " + fromIndex);
         }
-        int w = wordOf(fromIndex);
-        if (w >= used) {
-            return fromIndex;
-        }
-        long word = ~words[w] & (-1L >>> -(fromIndex + 1));
-        while (word == 0) {
-            if (w-- == 0) {
-                return -1;
-            }
-            word = ~words[w];
-        }
-        return w * 64 + 63 - Long.numberOfLeadingZeros(word);
+        return -1;
     }
 
     public int length() {
         if (used == 0) {
             return 0;
         }
-        return 64 * (used - 1) + (64 - Long.numberOfLeadingZeros(words[used - 1]));
+        // With bit Integer.MAX_VALUE set the sum overflows, as on the JVM (FlaggedRewrite
+        // "length at the top").
+        return 64 * used - Long.numberOfLeadingZeros(words[used - 1]);
     }
 
     public boolean isEmpty() {
@@ -377,7 +329,9 @@ public class BitSet implements Cloneable, Serializable {
     }
 
     public boolean intersects(BitSet set) {
-        for (int i = Math.min(used, set.used) - 1; i >= 0; i--) {
+        // Only the words that both sets use can share a bit.
+        int shared = Math.min(set.used, used);
+        for (int i = 0; i < shared; i++) {
             if ((words[i] & set.words[i]) != 0) {
                 return true;
             }
@@ -394,46 +348,38 @@ public class BitSet implements Cloneable, Serializable {
     }
 
     public void and(BitSet set) {
-        if (this == set) {
-            return;
-        }
-        while (used > set.used) {
-            words[--used] = 0;
-        }
+        // An empty receiver reads nothing of the argument below.
+        Objects.requireNonNull(set);
+        // A word the argument does not use is zero there, so it is zero in the result.
         for (int i = 0; i < used; i++) {
-            words[i] &= set.words[i];
+            words[i] &= i < set.used ? set.words[i] : 0;
         }
         trimUsed();
     }
 
     public void or(BitSet set) {
-        if (this == set) {
-            return;
-        }
-        int common = Math.min(used, set.used);
-        use(set.used);
-        for (int i = 0; i < common; i++) {
+        int count = set.used;
+        use(count);
+        // The top word of the result is nonzero in one of the two sets, so none needs trimming.
+        for (int i = 0; i < count; i++) {
             words[i] |= set.words[i];
-        }
-        if (common < set.used) {
-            System.arraycopy(set.words, common, words, common, set.used - common);
         }
     }
 
     public void xor(BitSet set) {
-        int common = Math.min(used, set.used);
-        use(set.used);
-        for (int i = 0; i < common; i++) {
+        // Read once: with this set as the argument, the words turn to zero and stay counted.
+        int count = set.used;
+        use(count);
+        for (int i = 0; i < count; i++) {
             words[i] ^= set.words[i];
-        }
-        if (common < set.used) {
-            System.arraycopy(set.words, common, words, common, set.used - common);
         }
         trimUsed();
     }
 
     public void andNot(BitSet set) {
-        for (int i = Math.min(used, set.used) - 1; i >= 0; i--) {
+        // Only the words that both sets use can change.
+        int shared = Math.min(set.used, used);
+        for (int i = 0; i < shared; i++) {
             words[i] &= ~set.words[i];
         }
         trimUsed();
@@ -455,21 +401,8 @@ public class BitSet implements Cloneable, Serializable {
 
     @Override
     public boolean equals(Object obj) {
-        if (!(obj instanceof BitSet set)) {
-            return false;
-        }
-        if (this == set) {
-            return true;
-        }
-        if (used != set.used) {
-            return false;
-        }
-        for (int i = 0; i < used; i++) {
-            if (words[i] != set.words[i]) {
-                return false;
-            }
-        }
-        return true;
+        // The highest used word is never zero, so the same bits mean the same used words.
+        return obj instanceof BitSet other && Arrays.equals(words, 0, used, other.words, 0, other.used);
     }
 
     @Override

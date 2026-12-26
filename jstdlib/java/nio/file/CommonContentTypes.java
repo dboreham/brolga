@@ -10,6 +10,27 @@ final class CommonContentTypes {
     private CommonContentTypes() {
     }
 
+    /** 1 in a program built for macOS, else 0. */
+    private static native int onMacOS();
+
+    /**
+     * The type macOS itself has for a lower-case extension where it is another one than {@link #of} has.
+     * Null for any other extension, and always null on Linux.
+     */
+    static String ofMacOS(String extension) {
+        if (onMacOS() == 0) {
+            return null;
+        }
+        return switch (extension) {
+            case "bin" -> "application/macbinary";
+            case "gz" -> "application/x-gzip";
+            case "m4a" -> "audio/x-m4a";
+            case "rtf" -> "text/rtf";
+            case "wav" -> "audio/vnd.wave";
+            default -> null;
+        };
+    }
+
     /** The type for a lower-case extension, or null. */
     static String of(String extension) {
         return switch (extension) {

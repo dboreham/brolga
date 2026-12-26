@@ -44,31 +44,42 @@ public abstract class Formatter {
      * when it has parameters and a brace followed by a digit; unchanged otherwise, or when it is
      * not a valid pattern. A parameter that needs locale data the library lacks throws, so the
      * parameter is never dropped without a report, and so does a date or time element.
+     *
+     * <p>Probe FormatMessageCalls: the record's message, its bundle, the bundle's entry and the
+     * record's parameters are asked for in this order, once each, and no monitor is held.
      */
-    public synchronized String formatMessage(LogRecord record) {
-        String format = record.getMessage();
+    public String formatMessage(LogRecord record) {
+        String text = record.getMessage();
         ResourceBundle bundle = record.getResourceBundle();
-        if (bundle != null && format != null) {
+        if (bundle != null) {
+            // By the probe a missing entry is the only failure of a lookup that is passed over: a
+            // value that is no string, and anything else the bundle throws, reach the caller.
             try {
-                format = bundle.getString(format);
-            } catch (MissingResourceException e) {
-                // The message is not a key; it is used as written.
+                text = bundle.getString(text);
+            } catch (MissingResourceException absent) {
+                // The key is then the format string, as documented.
             }
         }
-        Object[] parameters = record.getParameters();
-        if (format == null || parameters == null || parameters.length == 0) {
-            return format;
+        // By the probe an Exception from getParameters, of any class, leaves the text as it is,
+        // and a Throwable that is no Exception reaches the caller.
+        Object[] parameters;
+        try {
+            parameters = record.getParameters();
+        } catch (Exception failure) {
+            return text;
         }
-        if (!hasArgumentReference(format)) {
-            return format;
+        // The documented rules; a record without a message has no text to look for a reference in.
+        if (parameters == null || parameters.length == 0 || text == null || !hasArgumentReference(text)) {
+            return text;
         }
         try {
-            // brolgac: an entry that builds no date subformats, so logging links no date formatting.
-            return MessageFormat.__jrtFormatLogMessage(format, parameters);
-        } catch (UnsupportedOperationException e) {
-            throw e;
-        } catch (Exception e) {
-            return format;
+            return MessageFormat.__jrtFormatLogMessage(text, parameters);
+        } catch (UnsupportedOperationException refusal) {
+            // The library's own refusal. MessageFormat reports an argument's as another class.
+            throw refusal;
+        } catch (Exception failure) {
+            // By the probe, a pattern or an argument that fails leaves the text as it is.
+            return text;
         }
     }
 

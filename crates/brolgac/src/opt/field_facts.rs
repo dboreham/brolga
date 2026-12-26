@@ -24,9 +24,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use brolga_frontend::{
     ClassInfo, ClassOrigin, FieldInfo, ProgramMetadata, Visibility,
     java_dialect::{
-        JavaBrOp, JavaCheckCastOp, JavaCheckExceptionOp, JavaCondBrOp, JavaEnumLabelOp,
-        JavaFieldFactCheckOp, JavaGetFieldOp, JavaGetStaticOp, JavaInitClassOp, JavaInstanceOfOp,
-        JavaInvokeSpecialOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaPutFieldOp, JavaPutStaticOp,
+        JavaBrOp, JavaCCallOp, JavaCheckCastOp, JavaCheckExceptionOp, JavaCondBrOp,
+        JavaEnumLabelOp, JavaFieldFactCheckOp, JavaGetFieldOp, JavaGetStaticOp, JavaInitClassOp,
+        JavaInstanceOfOp, JavaInvokeInterfaceOp, JavaInvokeSpecialOp, JavaInvokeStaticOp,
+        JavaInvokeVirtualOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaPutFieldOp, JavaPutStaticOp,
         JavaRefCmpOp, JavaReturnOp, JavaSwitchOp, JavaUpcastOp,
     },
     mangle_method_symbol,
@@ -54,12 +55,7 @@ use pliron::{
 
 use crate::{
     execution::JavaThreads,
-    opt::{
-        OpProvenance,
-        decisions::DecisionLog,
-        domtree::DomTree,
-        null_check::{CallKind, with_call},
-    },
+    opt::{OpProvenance, decisions::DecisionLog, domtree::DomTree, null_check::CallKind},
 };
 
 /// The longest chain of constructor calls followed before giving up. Chains follow the class
@@ -251,7 +247,8 @@ impl<'m> FieldFacts<'m> {
         ignored: &[FieldPremise],
         java_threads: JavaThreads,
     ) -> Self {
-        let hidden = crate::reach::runtime_called_methods(metadata);
+        let mut hidden = crate::reach::runtime_called_methods(metadata);
+        hidden.push(crate::upcalls::RUN_SYMBOL.clone());
         let mut roles = FxHashMap::default();
         let mut candidates = FxHashSet::default();
         let mut candidates_by_name: FxHashMap<(&str, &str), Vec<&str>> = FxHashMap::default();
@@ -794,26 +791,28 @@ impl<'m> FieldFacts<'m> {
                     Prefix::Constructs(r.method.symbol.as_str())
                 });
         }
-        if with_call(ctx, op, |_, _, _, _| ()).is_some() {
-            return Prefix::Runs;
+        match effect_of(ctx, op) {
+            // A write reads nothing.
+            None | Some(Effect::WriteStatic) => Prefix::Inert,
+            // C can call back, and the callback runs any code. A label can run its enum's
+            // initializer and `values()`.
+            Some(Effect::Invoke | Effect::CCall | Effect::EnumLabel) => Prefix::Runs,
+            Some(Effect::ReadStatic) => {
+                let g = Operation::get_op::<JavaGetStaticOp>(op, ctx)
+                    .expect("only java.get_static reads a static field");
+                self.resolve(&g.owner(ctx), &g.name(ctx), &g.descriptor(ctx), true)
+                    .map_or(Prefix::Runs, Prefix::Reads)
+            }
+            Some(Effect::Init) => {
+                let i = Operation::get_op::<JavaInitClassOp>(op, ctx)
+                    .expect("only java.init_class initializes a class");
+                if i.class_name(ctx) == class.name {
+                    Prefix::Inert
+                } else {
+                    Prefix::Runs
+                }
+            }
         }
-        if let Some(g) = Operation::get_op::<JavaGetStaticOp>(op, ctx) {
-            return self
-                .resolve(&g.owner(ctx), &g.name(ctx), &g.descriptor(ctx), true)
-                .map_or(Prefix::Runs, Prefix::Reads);
-        }
-        if let Some(i) = Operation::get_op::<JavaInitClassOp>(op, ctx) {
-            return if i.class_name(ctx) == class.name {
-                Prefix::Inert
-            } else {
-                Prefix::Runs
-            };
-        }
-        if Operation::is_op::<JavaEnumLabelOp>(op, ctx) {
-            // A label can run its enum's initializer and `values()`.
-            return Prefix::Runs;
-        }
-        Prefix::Inert
     }
 
     fn derive_fields(&self) -> FxHashSet<FieldKey<'m>> {
@@ -1004,11 +1003,46 @@ fn is_object_init(symbol: &str) -> bool {
 /// touches a static field or initializes a class.
 fn has_effect(ctx: &Context, op: Ptr<Operation>, this_use: &Option<ThisUse<'_>>) -> bool {
     let constructs_this = matches!(this_use, Some(ThisUse::Construct(_)));
-    (with_call(ctx, op, |_, _, _, _| ()).is_some() && !constructs_this)
-        || Operation::is_op::<JavaGetStaticOp>(op, ctx)
-        || Operation::is_op::<JavaPutStaticOp>(op, ctx)
-        || Operation::is_op::<JavaInitClassOp>(op, ctx)
-        || Operation::is_op::<JavaEnumLabelOp>(op, ctx)
+    effect_of(ctx, op).is_some() && !constructs_this
+}
+
+/// How an op runs code, or touches a class or a static field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Invoke,
+    CCall,
+    ReadStatic,
+    WriteStatic,
+    Init,
+    EnumLabel,
+}
+
+/// Makes [`effect_of`], which `prefix_op` and `has_effect` decide by, and the names of the ops
+/// it knows, which the test of the dialect's ops reads.
+macro_rules! effects {
+    ($($op:ident => $effect:ident,)*) => {
+        fn effect_of(ctx: &Context, op: Ptr<Operation>) -> Option<Effect> {
+            $(if Operation::is_op::<$op>(op, ctx) {
+                return Some(Effect::$effect);
+            })*
+            None
+        }
+
+        #[cfg(test)]
+        const EFFECT_OPS: &[&str] = &[$(stringify!($op)),*];
+    };
+}
+
+effects! {
+    JavaInvokeStaticOp => Invoke,
+    JavaInvokeSpecialOp => Invoke,
+    JavaInvokeVirtualOp => Invoke,
+    JavaInvokeInterfaceOp => Invoke,
+    JavaCCallOp => CCall,
+    JavaGetStaticOp => ReadStatic,
+    JavaPutStaticOp => WriteStatic,
+    JavaInitClassOp => Init,
+    JavaEnumLabelOp => EnumLabel,
 }
 
 /// The blocks that end in a normal return.
@@ -1213,4 +1247,83 @@ pub fn mark_proven_params(ctx: &mut Context, func: FuncOp, params: &[usize]) {
         .deref_mut(ctx)
         .attributes
         .set(nonnull_params_key(), VecAttr::new(list));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use crate::opt::load_elim::dialect_ops;
+
+    /// The ops with no [`Effect`](super::Effect).
+    const INERT: &[&str] = &[
+        "JavaArrayGetOp",
+        "JavaArrayLengthOp",
+        "JavaArraySetOp",
+        "JavaBinOp",
+        "JavaBrOp",
+        "JavaCastProofCheckOp",
+        "JavaCatchExceptionOp",
+        "JavaCheckCastOp",
+        "JavaCheckExceptionOp",
+        "JavaCheckReceiverOp",
+        "JavaClassDeclOp",
+        "JavaClearExceptionOp",
+        "JavaCondBrOp",
+        "JavaConstClassOp",
+        "JavaConstDoubleOp",
+        "JavaConstFloatOp",
+        "JavaConstIntOp",
+        "JavaConstLongOp",
+        "JavaConstNullOp",
+        "JavaConstPrimitiveClassOp",
+        "JavaConstStringOp",
+        "JavaDispatchCheckOp",
+        "JavaFieldFactCheckOp",
+        "JavaFieldValueFactCheckOp",
+        "JavaGetFieldOp",
+        "JavaICmpOp",
+        "JavaInitClassCheckOp",
+        "JavaInstanceOfFoldCheckOp",
+        "JavaInstanceOfOp",
+        "JavaLoadCheckOp",
+        "JavaLocalLoadOp",
+        "JavaLocalStoreOp",
+        "JavaMonitorEnterOp",
+        "JavaMonitorExitOp",
+        "JavaMultiNewArrayOp",
+        "JavaNativeLoadOp",
+        "JavaNativeStoreOp",
+        "JavaNewArrayOp",
+        "JavaNewOp",
+        "JavaNonnullFoldCheckOp",
+        "JavaNonnullReturnCheckOp",
+        "JavaNullCheckOp",
+        "JavaParamFactCheckOp",
+        "JavaPollSignalOp",
+        "JavaProgramEntryOp",
+        "JavaPutFieldOp",
+        "JavaRefCmpOp",
+        "JavaReturnOp",
+        "JavaStaticFieldOp",
+        "JavaSwitchOp",
+        "JavaThrowOp",
+        "JavaUnaryOp",
+        "JavaUnwindReturnOp",
+        "JavaUpcastOp",
+        "JavaViewLoadOp",
+        "JavaViewStoreOp",
+    ];
+
+    /// A new op is inert to both until it is listed, so it is looked at here.
+    #[test]
+    fn every_java_op_is_classified_once() {
+        let dialect = dialect_ops();
+        let inert: BTreeSet<&str> = INERT.iter().copied().collect();
+        let effects: BTreeSet<&str> = super::EFFECT_OPS.iter().copied().collect();
+        assert_eq!(inert.len(), INERT.len(), "an op is listed twice");
+        assert!(inert.is_disjoint(&effects), "an op is classified twice");
+        let classified: BTreeSet<&str> = inert.union(&effects).copied().collect();
+        assert_eq!(classified, dialect);
+    }
 }

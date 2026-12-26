@@ -1077,18 +1077,18 @@ public final class Locale implements Cloneable, java.io.Serializable {
 
     @Override
     public final String toString() {
-        // A variant or script alone is not shown, as the toString documentation says.
         if (language.isEmpty() && country.isEmpty()) {
             return "";
         }
+        boolean tagged = !script.isEmpty() || !extensions.isEmpty();
         StringBuilder text = new StringBuilder(language);
-        if (!country.isEmpty() || !variant.isEmpty() || !script.isEmpty() || !extensions.isEmpty()) {
+        if (tagged || !country.isEmpty() || !variant.isEmpty()) {
             text.append('_').append(country);
         }
         if (!variant.isEmpty()) {
             text.append('_').append(variant);
         }
-        if (!script.isEmpty() || !extensions.isEmpty()) {
+        if (tagged) {
             text.append("_#").append(script);
             if (!script.isEmpty() && !extensions.isEmpty()) {
                 text.append('_');

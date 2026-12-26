@@ -317,7 +317,9 @@ public final class Period
         }
         pos++;
         char[] units = {'Y', 'M', 'W', 'D'};
-        int[] values = new int[units.length];
+        // A section's number, sign included, is at [starts, ends); an absent section ends at 0.
+        int[] starts = new int[units.length];
+        int[] ends = new int[units.length];
         boolean any = false;
         for (int unit = 0; unit < units.length; unit++) {
             int digits = pos < text.length() && (text.charAt(pos) == '+' || text.charAt(pos) == '-') ? pos + 1 : pos;
@@ -326,13 +328,23 @@ public final class Period
                 end++;
             }
             if (end > digits && isLetter(text, end, units[unit])) {
-                values[unit] = sectionValue(text, pos, end, negate);
+                starts[unit] = pos;
+                ends[unit] = end;
                 pos = end + 1;
                 any = true;
             }
         }
         if (!any || pos != text.length()) {
             throw new DateTimeParseException("Text cannot be parsed to a Period", text, 0);
+        }
+
+        // No number is read before the whole text has the form of a period, and then they are read
+        // in turn: PeriodNumbers, "wrong elsewhere" and "two faults".
+        int[] values = new int[units.length];
+        for (int unit = 0; unit < units.length; unit++) {
+            if (ends[unit] > 0) {
+                values[unit] = sectionValue(text, starts[unit], ends[unit], negate);
+            }
         }
 
         // The JDK lets an overflow in the week arithmetic escape unwrapped.
@@ -344,12 +356,15 @@ public final class Period
         return index < text.length() && (text.charAt(index) == upper || text.charAt(index) == Character.toLowerCase(upper));
     }
 
+    // One section's number, negated in a period that starts with a minus. PeriodNumbers shows the
+    // two refusals and their causes: a number that is no int fails as Integer.parseInt does over
+    // that range of the caller's text, and the smallest int has no negation.
     private static int sectionValue(CharSequence text, int start, int end, boolean negate) {
         try {
-            int value = Integer.parseInt(text, start, end, 10);
-            return negate ? Math.negateExact(value) : value;
-        } catch (ArithmeticException | NumberFormatException e) {
-            throw new DateTimeParseException("Text cannot be parsed to a Period", text, 0, e);
+            int number = Integer.parseInt(text, start, end, 10);
+            return negate ? Math.negateExact(number) : number;
+        } catch (NumberFormatException | ArithmeticException cause) {
+            throw new DateTimeParseException("Text cannot be parsed to a Period", text, 0, cause);
         }
     }
 

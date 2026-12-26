@@ -1322,7 +1322,8 @@ public final class Duration
      * Returns a copy of this duration with everything smaller than the unit removed, rounding
      * toward zero. The unit's length must divide a standard day without remainder; whether it is
      * estimated does not matter. Both checks throw {@code UnsupportedTemporalTypeException}, and a
-     * unit of zero length divides by zero (tests/probes/DurationJdk9.java).
+     * unit of zero length divides by zero. One case rounds away from zero, as on a JVM: a negative
+     * whole number of days plus a fraction of a second (tests/probes/DurationTruncate.java).
      *
      * @param unit  the unit to truncate to, not null
      * @return a {@code Duration} truncated to the unit, not null
@@ -1330,22 +1331,19 @@ public final class Duration
      *  divide one
      */
     public Duration truncatedTo(TemporalUnit unit) {
-        Objects.requireNonNull(unit, "unit");
-        if (unit == NANOS) {
-            return this;
-        }
-        Duration unitDur = unit.getDuration();
-        if (unitDur.getSeconds() > SECONDS_PER_DAY) {
+        Duration length = Objects.requireNonNull(unit, "unit").getDuration();
+        // By the second: a day and a nanosecond is refused by the next check, with its message.
+        if (length.getSeconds() > SECONDS_PER_DAY) {
             throw new UnsupportedTemporalTypeException("Unit is too large to be used for truncation");
         }
-        long dur = unitDur.toNanos();
-        if (LocalTime.NANOS_PER_DAY % dur != 0) {
+        long step = length.toNanos();
+        if (SECONDS_PER_DAY * (long) NANOS_PER_SECOND % step != 0) {
             throw new UnsupportedTemporalTypeException("Unit must divide into a standard day without remainder");
         }
-
-        // Whole days are a multiple of every accepted unit, so only the part below a day changes.
-        long nanoOfDay = (seconds % SECONDS_PER_DAY) * NANOS_PER_SECOND + nanos;
-        return plusNanos(nanoOfDay / dur * dur - nanoOfDay);
+        // The whole days stay, as every unit that gets here divides a day. What is left beside
+        // them is cut toward zero by its own sign: of -24h plus 1ns that is the 1ns.
+        long beside = minusDays(toDays()).toNanos();
+        return minusNanos(beside % step);
     }
 
     //-----------------------------------------------------------------------

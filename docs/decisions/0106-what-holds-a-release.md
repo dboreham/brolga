@@ -38,6 +38,43 @@ Rule 1 does not yet say how it treats a library method whose result differs from
 
 **Amended 2026-12-20 (from 0.1).** Under rule 2 a defect is named in `docs/known-issues.md`, with what a user should avoid, and the release notes link to that page under the release's tag. The notes themselves stay short enough to read: what the release is, how to try it, and the few limits most people will meet. Given up: a reader who does not follow the link does not see every defect. Rule 1 and the owner's list before the tag are unchanged.
 
+**Amended 2026-12-25 (0.2 only, issues 540, 647, 676, 680, 788, 789, 790, 791 and 808).** The owner saw the open defects with a hold or ship call for each, and ruled that these nine ship as known issues as long as the release documents them. Each is a wrong answer that rule 1 would otherwise hold:
+
+- issue 540: NaN and the exponent symbol of a number format are wrong for some locale tags with extensions
+- issue 647: small differences in several library classes
+- issue 676: `new Random().ints().count()` and the other unlimited streams of `Random` never finish counting
+- issue 680: a narrow argument of a C call isn't extended to 32 bits on Linux AArch64
+- issue 788: nine small library differences that the audit of 0.2 found
+- issue 789: a week letter beside another number in a date pattern reads the wrong number of digits
+- issue 790: the entry set of an unmodifiable map can hand out an entry that writes
+- issue 791: `Stream.toArray` after a filter refuses an array of another length that the JVM accepts
+- issue 808: `SimpleDateFormat.format` keeps the old indexes of a used `FieldPosition` when the text lacks its field
+
+`docs/known-issues.md` names each with what to do instead, and the notes list all nine. The exception expires with 0.2.
+
+**Amended again 2026-12-25 (0.2 only, issues 812, 813, 814, 816, 818, 819, 820, 824, 825, 827 and 828).** An hour of looking for unknown defects before the tag found these and eight others that were fixed first. The owner saw the list and ruled that these eleven ship on the same terms:
+
+- issue 812: memory of dropped objects isn't reused for objects of another size
+- issue 813: `%tF` with a `LocalDate` blames the argument
+- issue 814: the memory limit of a container is ignored
+- issue 816: `LinkedList.addAll` with the list itself throws
+- issue 818: a stray class file below a class path folder stops the build
+- issue 819: a class resource can be read after `close`
+- issue 820: the views of a `TreeMap` are sequenced collections
+- issue 824: a single week letter reads two digits, and the pattern `O:` can't read its own text
+- issue 825: `OffsetDateTime.parse` throws when the zone is an offset
+- issue 827: log records left in a `StreamHandler` are lost at the end of the program
+- issue 828: six smaller library differences
+
+**Issue 833 joins them, also on 2026-12-25.** The Mac suite found that a listed file name on macOS keeps an accent that is stored as a separate character, where the JVM lists the composed form. The owner ruled that it ships with 0.2 on the same terms.
+
+**Issues 838, 839, 840 and 841 as well, on the same day:**
+
+- issue 838: `Properties.load` reads `\b` as a backspace instead of the letter, as 0.1.0 did, and three smaller answers of `Properties` differ
+- issue 839: a checked map accepts one call that OpenJDK refuses, found by one of OpenJDK's tests
+- issue 840: on macOS, a failed move to a full ExFAT volume can leave a partial copy. It is no reason to hold the release if the Mac suite meets it again
+- issue 841: `MessageFormat` prints the name of the styles `compact_short` and `compact_long` before the number, as 0.1.0 did
+
 ## Context
 
 0.0.3 was cut on 2026-12-12 while the review queue was still running. Seven defects in its code were known before the release commit, five of them before its base was fixed. There was no stated bar, so the reviewer held the release for one (a compiler panic on a `javac` program, issue 208) and shipped the rest without naming them in the notes. The owner's verdict: "if we didn't know 0.0.3 was safe to release, we should have held it", and 0.0.4 then looks like a release that only fixes 0.0.3.

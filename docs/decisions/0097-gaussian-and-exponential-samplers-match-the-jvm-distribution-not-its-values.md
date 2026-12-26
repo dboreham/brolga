@@ -32,11 +32,17 @@ Issue 173 first merged a version that matched the JVM bit for bit (596a0fb). To 
 
 The algorithm is from a published paper (C. D. McFarland, "A modified ziggurat algorithm for generating exponentially- and normally-distributed pseudorandom numbers", 2014). The code and tables are derived here from the paper's definitions. No table value and no step comes from the JVM, so the question raised by the fitted version no longer applies to the tree. It is recorded in the licence log as resolved by removal.
 
-## `SplittableRandom` (added 2026-12-22, #353)
+## `SplittableRandom` (added 2026-12-22, #353; values changed 2026-12-24, #697)
 
-`SplittableRandom` follows the same rule. Its documentation fixes no sequence for a seed, so the values differ from the JVM's. The generator is the published SplitMix (Steele, Lea and Flood, OOPSLA 2014) with the finalizer of Vigna's public-domain `splitmix64.c`. The fixture `SplittableRandomSamplers` runs the same statistical checks here and on the JVM, and both pass. What the documentation does fix holds exactly: equal seeds give equal sequences, the exceptions and their order match, and the sized streams have their sizes.
+`SplittableRandom` gives the JVM's values for a seed: ints, longs, what is computed from them, both kinds of split and sequential streams. Games and simulations store seeds. The documentation still does not promise these values, so a later JDK may change them.
 
-**Cost, measured on optimized builds against `main` before the change:**
+The values were settled by trying published functions against the JVM's output: the SplitMix scheme (Steele, Lea and Flood, OOPSLA 2014), mixers "Mix13" and "Mix04" of David Stafford's "Better Bit Mixing" (2011), and the finalizer of Appleby's MurmurHash3, with the probes `WhichMixer`, `WhichStep`, `SplittableSplits`, `SplittableStreams` and `SplittableStreamValues` in `tests/probes/`. This is an exception to the rule above against reconstructing the JVM's steps from its output. The owner accepted it on 2026-12-24, because the algorithms are published and cited. The fixture `SplittableRandomValues` compares the values, and `SplittableRandomSamplers` still checks their statistics.
+
+The rule for the step of a split-off generator came out of `WhichStep`. Of 200,000 seeds, 195,703 steps are the finalizer's value made odd, and those have at least 25 changes between neighbouring bits. In the other 4,297 that value has at most 23 changes, and the JVM's step is the same value with every second bit flipped. The paper by Steele, Lea and Flood explains why steps with few changes are avoided.
+
+Parallel streams are not reproduced: on the JVM their values change with the number of processors. `nextGaussian` and `nextExponential` stay as decided above.
+
+**Cost, measured on 2026-12-22 on optimized builds against `main` before `SplittableRandom` was added:**
 
 | Program | File size |
 | --- | ---: |

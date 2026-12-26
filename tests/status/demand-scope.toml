@@ -330,24 +330,6 @@ classes = [
 
 [[rule]]
 bucket = "deferred"
-reason = "small concurrent classes (#431)"
-record = "decision 0153"
-classes = [
-    "java.util.concurrent.ExecutorCompletionService",
-    "java.util.concurrent.atomic.AtomicMarkableReference",
-    "java.util.concurrent.atomic.AtomicStampedReference",
-    "java.util.concurrent.locks.AbstractOwnableSynchronizer",
-]
-
-[[rule]]
-bucket = "deferred"
-reason = "small concurrent classes (#431)"
-record = "decision 0153"
-classes = ["java.util.concurrent.Executors"]
-members = ["unconfigurableExecutorService"]
-
-[[rule]]
-bucket = "deferred"
 reason = "logging configuration (#180)"
 record = "decision 0153"
 classes = ["java.util.logging.LogManager", "java.util.logging.FileHandler"]
@@ -367,22 +349,16 @@ members = ["exec"]
 
 [[rule]]
 bucket = "deferred"
-reason = "StackWalker (#425)"
-record = "decision 0153"
-classes = ["java.lang.StackWalker"]
-
-[[rule]]
-bucket = "deferred"
 reason = "BreakIterator, Collator and Normalizer (#426)"
 record = "decision 0153"
 classes = ["java.text.BreakIterator", "java.text.Collator", "java.text.Normalizer"]
 
 [[rule]]
 bucket = "deferred"
-reason = "SecureRandom and key stores (#427, #430)"
+reason = "key stores (#427)"
 record = "decision 0153"
 classes = [
-    "java.security.SecureRandom", "java.security.KeyStore", "java.security.KeyStoreException",
+    "java.security.KeyStore", "java.security.KeyStoreException",
     "java.security.Key", "java.security.InvalidParameterException",
 ]
 

@@ -63,17 +63,18 @@ public interface Future<V> {
     }
 
     private static <T> T completedResult(Future<T> future) throws ExecutionException {
-        boolean restoreInterrupt = false;
+        boolean interrupted = false;
         try {
-            for (;;) {
+            // A completed future has no wait to interrupt, so asking again answers.
+            while (true) {
                 try {
                     return future.get();
                 } catch (InterruptedException e) {
-                    restoreInterrupt = true;
+                    interrupted = true;
                 }
             }
         } finally {
-            if (restoreInterrupt) {
+            if (interrupted) {
                 Thread.currentThread().interrupt();
             }
         }

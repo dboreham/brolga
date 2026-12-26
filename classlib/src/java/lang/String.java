@@ -323,24 +323,11 @@ public final class String implements Serializable, Comparable<String>, CharSeque
 
     private int indexOfRange(int ch, int fromIndex, int toIndex) {
         fromIndex = Math.max(0, fromIndex);
-        if (Character.isBmpCodePoint(ch)) {
-            char bmpChar = (char) ch;
-            for (int i = fromIndex; i < toIndex; ++i) {
-                if (charAt(i) == bmpChar) {
-                    return i;
-                }
-            }
-        } else if (Character.isValidCodePoint(ch)) {
-            char hi = Character.highSurrogate(ch);
-            char lo = Character.lowSurrogate(ch);
-            for (int i = fromIndex; i < toIndex - 1; ++i) {
-                if (charAt(i) == hi && charAt(i + 1) == lo) {
-                    return i;
-                }
-            }
-        }
-        return -1;
+        return fromIndex < toIndex ? searchCodePoint(this, ch, fromIndex, toIndex) : -1;
     }
+
+    /** The first index of the code point `ch` that lies whole in the range, or -1. */
+    private static native int searchCodePoint(String text, int ch, int fromIndex, int toIndex);
 
     public native int indexOf(int ch);
 
@@ -382,17 +369,11 @@ public final class String implements Serializable, Comparable<String>, CharSeque
         if (fromIndex > last) {
             return str.isEmpty() ? toIndex : -1;
         }
-        outer:
-        for (int i = fromIndex; i <= last; ++i) {
-            for (int j = 0; j < str.length(); ++j) {
-                if (charAt(i + j) != str.charAt(j)) {
-                    continue outer;
-                }
-            }
-            return i;
-        }
-        return -1;
+        return str.isEmpty() ? fromIndex : searchString(this, str, fromIndex, toIndex);
     }
+
+    /** The first index at which `str` lies whole in the range, or -1. */
+    private static native int searchString(String text, String str, int fromIndex, int toIndex);
 
     public native int indexOf(String str);
 
@@ -542,15 +523,9 @@ public final class String implements Serializable, Comparable<String>, CharSeque
         int length = length();
         int start = 0;
         while (start < length) {
-            int end = start;
-            while (end < length && charAt(end) != '\n' && charAt(end) != '\r') {
-                ++end;
-            }
+            int end = lineEnd(start);
             lines.add(substring(start, end));
-            if (end < length && charAt(end) == '\r' && end + 1 < length && charAt(end + 1) == '\n') {
-                ++end;
-            }
-            start = end + 1;
+            start = nextLine(end);
         }
         return lines;
     }
@@ -722,49 +697,118 @@ public final class String implements Serializable, Comparable<String>, CharSeque
 
     /** Encodes this string, writing '?' for each lone surrogate or unmappable character. */
     private byte[] encode(int charset) {
+        // The chars below this are one byte each, of their own value.
+        int single = charset == ISO_8859_1 ? 0x100 : 0x80;
         int length = length();
-        if (charset == UTF_8) {
-            var out = new byte[length * 3];
-            int n = 0;
-            for (int i = 0; i < length; ++i) {
-                char c = charAt(i);
-                if (c < 0x80) {
-                    out[n++] = (byte) c;
-                } else if (c < 0x800) {
-                    out[n++] = (byte) (0xC0 | c >> 6);
-                    out[n++] = (byte) (0x80 | c & 0x3F);
-                } else if (!Character.isSurrogate(c)) {
-                    out[n++] = (byte) (0xE0 | c >> 12);
-                    out[n++] = (byte) (0x80 | c >> 6 & 0x3F);
-                    out[n++] = (byte) (0x80 | c & 0x3F);
-                } else if (Character.isHighSurrogate(c) && i + 1 < length
-                        && Character.isLowSurrogate(charAt(i + 1))) {
-                    int codePoint = Character.toCodePoint(c, charAt(++i));
-                    out[n++] = (byte) (0xF0 | codePoint >> 18);
-                    out[n++] = (byte) (0x80 | codePoint >> 12 & 0x3F);
-                    out[n++] = (byte) (0x80 | codePoint >> 6 & 0x3F);
-                    out[n++] = (byte) (0x80 | codePoint & 0x3F);
-                } else {
-                    out[n++] = '?';
-                }
-            }
-            return Arrays.copyOf(out, n);
-        }
-        int max = charset == ISO_8859_1 ? 0xFF : 0x7F;
-        var out = new byte[length];
-        int n = 0;
-        for (int i = 0; i < length; ++i) {
+        byte[] out = new byte[length];
+        for (int i = 0; i < length; i++) {
             char c = charAt(i);
-            if (c <= max) {
-                out[n++] = (byte) c;
+            if (c >= single) {
+                return charset == UTF_8 ? encodeUtf8(i, out) : substitute(i, out, single);
+            }
+            out[i] = (byte) c;
+        }
+        return out;
+    }
+
+    /** Ends an encoding from {@code from}, with one '?' for each code point out of range. */
+    private byte[] substitute(int from, byte[] out, int single) {
+        int size = from;
+        for (int i = from; i < length(); size++) {
+            int codePoint = codePointAt(i);
+            out[size] = codePoint < single ? (byte) codePoint : (byte) '?';
+            i += Character.charCount(codePoint);
+        }
+        return size == out.length ? out : Arrays.copyOf(out, size);
+    }
+
+    /**
+     * UTF-8 from {@code from}, after the single bytes that {@code head} holds up to there.
+     * No result is shorter than the string, so {@code head}, which is as long as the string, takes
+     * the first stretches: each is as many chars as fit what is left of it at three bytes a char.
+     * Only the chars after them have to be counted before the result is allocated.
+     */
+    private byte[] encodeUtf8(int from, byte[] head) {
+        int length = length();
+        int done = from;
+        int at = from;
+        // Stretches shorter than this are not worth a call.
+        for (int fit; (fit = (length - at) / 3) >= 16;) {
+            // done is at most at, so the stretch ends inside the string.
+            int to = done + fit;
+            // It stops short of a high surrogate, so that it never splits a pair.
+            if (Character.isHighSurrogate(charAt(to - 1))) {
+                to--;
+            }
+            at = writeUtf8(done, to, head, at);
+            done = to;
+        }
+        byte[] out = new byte[utf8Size(done, at)];
+        System.arraycopy(head, 0, out, 0, at);
+        writeUtf8(done, length, out, at);
+        return out;
+    }
+
+    /**
+     * Writes the chars from {@code from} to {@code to}, which splits no pair, into {@code out} at
+     * {@code at}, and returns where the bytes end. It is apart from its caller so that the loop
+     * holds no call, which keeps its variables in registers.
+     */
+    private int writeUtf8(int from, int to, byte[] out, int at) {
+        for (int i = from; i < to; i++) {
+            char c = charAt(i);
+            if (c < 0x80) {
+                out[at++] = (byte) c;
+            } else if (c < 0x800) {
+                out[at++] = (byte) (0xC0 | c >> 6);
+                out[at++] = (byte) (0x80 | c & 0x3F);
+            } else if (c < Character.MIN_SURROGATE || c > Character.MAX_SURROGATE) {
+                out[at++] = (byte) (0xE0 | c >> 12);
+                out[at++] = (byte) (0x80 | c >> 6 & 0x3F);
+                out[at++] = (byte) (0x80 | c & 0x3F);
+            } else if (pairStartsAt(c, i, to)) {
+                int codePoint = Character.toCodePoint(c, charAt(++i));
+                out[at++] = (byte) (0xF0 | codePoint >> 18);
+                out[at++] = (byte) (0x80 | codePoint >> 12 & 0x3F);
+                out[at++] = (byte) (0x80 | codePoint >> 6 & 0x3F);
+                out[at++] = (byte) (0x80 | codePoint & 0x3F);
             } else {
-                out[n++] = '?';
-                if (Character.isHighSurrogate(c) && i + 1 < length && Character.isLowSurrogate(charAt(i + 1))) {
-                    ++i;
-                }
+                // A surrogate without its partner.
+                out[at++] = '?';
             }
         }
-        return n == length ? out : Arrays.copyOf(out, n);
+        return at;
+    }
+
+    /** The size of the whole encoding, when the chars before {@code from} took {@code before}. */
+    private int utf8Size(int from, int before) {
+        int length = length();
+        // Up to three bytes a char, which is more than an int holds.
+        long size = before;
+        for (int i = from; i < length; i++) {
+            char c = charAt(i);
+            if (c < 0x80) {
+                size++;
+            } else if (c < 0x800) {
+                size += 2;
+            } else if (c < Character.MIN_SURROGATE || c > Character.MAX_SURROGATE) {
+                size += 3;
+            } else if (pairStartsAt(c, i, length)) {
+                size += 4;
+                i++;
+            } else {
+                size++;
+            }
+        }
+        if (size > Integer.MAX_VALUE) {
+            throw new OutOfMemoryError("Required length exceeds implementation limit");
+        }
+        return (int) size;
+    }
+
+    /** Whether {@code c}, the char at {@code i}, and one after it before {@code end} are a pair. */
+    private boolean pairStartsAt(char c, int i, int end) {
+        return Character.isHighSurrogate(c) && i + 1 < end && Character.isLowSurrogate(charAt(i + 1));
     }
 
     public byte[] getBytes(String charsetName) throws UnsupportedEncodingException {
@@ -947,9 +991,36 @@ public final class String implements Serializable, Comparable<String>, CharSeque
             throw new OutOfMemoryError("Required length exceeds implementation limit");
         }
         var chars = new char[length * count];
-        copyChars(this, 0, chars, 0, length);
-        for (int filled = length; filled < chars.length; filled *= 2) {
-            System.arraycopy(chars, 0, chars, filled, Math.min(filled, chars.length - filled));
+        if (length == 1) {
+            Arrays.fill(chars, charAt(0));
+        } else {
+            // The filling is chosen by the times of tests/probes/RepeatFillBench.java. First a
+            // block of whole copies at the start, about blockSize characters and at least one
+            // copy; then that block, as one range, as often as the rest takes it. The block
+            // stays small, so what is copied from stays close however long the result is.
+            // Every index stays at or below chars.length, apart from one in the strided loop,
+            // which stays below blockSize + mostStrided.
+            final int blockSize = 256;
+            final int mostStrided = 4;
+            int block = length * Math.min(count, Math.max(1, blockSize / length));
+            if (length <= mostStrided) {
+                // A call per copy costs more than these few characters do.
+                for (int i = 0; i < length; i++) {
+                    char c = charAt(i);
+                    for (int at = i; at < block; at += length) {
+                        chars[at] = c;
+                    }
+                }
+            } else {
+                for (int at = 0; at < block; at += length) {
+                    copyChars(this, 0, chars, at, length);
+                }
+            }
+            for (int at = block; at < chars.length;) {
+                int n = Math.min(block, chars.length - at);
+                System.arraycopy(chars, 0, chars, at, n);
+                at += n;
+            }
         }
         return fromChars(chars, 0, chars.length);
     }
@@ -1025,44 +1096,67 @@ public final class String implements Serializable, Comparable<String>, CharSeque
         return new String(chars, 0, j);
     }
 
+    /**
+     * Removes the white space that all lines that are not blank, and the last line, start with,
+     * and all white space that lines end with. Lines end with '\n' in the result. A final line
+     * terminator leaves an empty last line, so then nothing is removed at the start.
+     */
     public String stripIndent() {
         int length = length();
-        if (length == 0) {
-            return "";
-        }
-        char last = charAt(length - 1);
-        boolean endsWithTerminator = last == '\n' || last == '\r';
-        List<String> lines = lineList();
-        if (endsWithTerminator) {
-            lines.add("");
-        }
-        // Every non-blank line counts towards the common indentation, and so does the last line.
-        int indentation = Integer.MAX_VALUE;
-        for (int i = 0; i < lines.size(); ++i) {
-            String line = lines.get(i);
-            int leading = leadingWhitespace(line);
-            if (leading < line.length() || i == lines.size() - 1) {
-                indentation = Math.min(indentation, leading);
+        boolean terminated = length > 0
+                && (charAt(length - 1) == '\n' || charAt(length - 1) == '\r');
+        int margin = terminated ? 0 : margin();
+        StringBuilder out = new StringBuilder(length);
+        int start = 0;
+        while (start < length) {
+            int end = lineEnd(start);
+            int kept = end;
+            while (kept > start && Character.isWhitespace(charAt(kept - 1))) {
+                --kept;
             }
-        }
-        var sb = new StringBuilder();
-        for (int i = 0; i < lines.size(); ++i) {
-            if (i > 0) {
-                sb.append('\n');
+            if (kept > start) {
+                out.append(this, start + margin, kept);
             }
-            String line = lines.get(i);
-            if (leadingWhitespace(line) < line.length()) {
-                sb.append(line.substring(indentation).stripTrailing());
+            if (end < length) {
+                out.append('\n');
             }
+            start = nextLine(end);
         }
-        return sb.toString();
+        return out.toString();
     }
 
-    private static int leadingWhitespace(String line) {
-        int count = 0;
-        while (count < line.length() && Character.isWhitespace(line.charAt(count))) {
-            ++count;
+    /** The margin of a string that does not end with a line terminator. */
+    private int margin() {
+        int margin = Integer.MAX_VALUE;
+        int start = 0;
+        while (true) {
+            int end = lineEnd(start);
+            int text = start;
+            while (text < end && Character.isWhitespace(charAt(text))) {
+                ++text;
+            }
+            if (end == length()) {
+                return Math.min(margin, text - start);
+            }
+            if (text < end) {
+                margin = Math.min(margin, text - start);
+            }
+            start = nextLine(end);
         }
-        return count;
+    }
+
+    /** The index of the line terminator at or after {@code from}, or the length. */
+    private int lineEnd(int from) {
+        int end = from;
+        while (end < length() && charAt(end) != '\n' && charAt(end) != '\r') {
+            ++end;
+        }
+        return end;
+    }
+
+    /** The index after the line terminator at {@code end}, which may be the length. */
+    private int nextLine(int end) {
+        boolean pair = end + 1 < length() && charAt(end) == '\r' && charAt(end + 1) == '\n';
+        return end + (pair ? 2 : 1);
     }
 }

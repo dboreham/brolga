@@ -13,11 +13,12 @@ Each difference from OpenJDK on the status page has an entry of its own, `[[diff
 
 A supported row has only allowed differences. `status.py --check-evidence` refuses an entry that lacks what its category needs. `status.py --check-quotes`, which `just online-checks` runs, looks for each quote on its page. When no sentence leaves a behaviour open, the difference is a defect or unsupported.
 
-Three differences had no record and are settled here as allowed:
+These differences had no record and are settled here as allowed:
 
 - **Thread ids.** Ids count from 1 for `main`. The documentation promises a positive number that is unique and does not change.
 - **The source of a log record that a library method made.** The record names this library's class and method. The documentation says the inferred source may be approximate, and the names on the JVM are often those of private classes such as `ImmutableCollections$List12`. This covers `java.util.logging` and `System.Logger` (#436).
 - **The blocker of a thread that waits for a latch or a semaphore.** It is the latch or the semaphore, as decision 0124 has it for locks.
+- **The size of a bit set that was cloned** (added 2026-12-24). `clone` leaves the original's `size()` as it was, where OpenJDK trims it. The documentation says the size is related to the implementation and may change with it.
 
 The class name of the single-thread executor (#435) stays as decision 0141 left it.
 

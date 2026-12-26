@@ -42,13 +42,30 @@ public class FileOutputStream extends OutputStream {
 
     @Override
     public void write(int b) throws IOException {
-        write(new byte[] { (byte) b }, 0, 1);
+        writeRange(new byte[] { (byte) b }, 0, 1);
+    }
+
+    // By probe, neither this nor write(int) calls a subclass's write(byte[], int, int)
+    // (fixture FileOutputCalls).
+    @Override
+    public void write(byte[] b) throws IOException {
+        writeRange(b, 0, b.length);
     }
 
     @Override
     public void write(byte[] b, int off, int len) throws IOException {
+        writeRange(b, off, len);
+    }
+
+    private void writeRange(byte[] b, int off, int len) throws IOException {
+        // By probe, in this order: a missing array, the range, nothing to write, which passes on a
+        // closed stream too, and then the closed stream (the fixture JavaIoFiles).
+        Objects.requireNonNull(b);
         if (off < 0 || len < 0 || len > b.length - off) {
             throw new IndexOutOfBoundsException();
+        }
+        if (len == 0) {
+            return;
         }
         ensureOpen();
         int rc = NativeFiles.write(descriptor.number(), b, off, len);

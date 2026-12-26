@@ -8,7 +8,7 @@ This supersedes decision 0064, whose classes assumed one thread. Its iteration-o
 ## Decision
 
 - `ConcurrentHashMap` records which thread runs each computation. A write to a key that another thread is computing parks until that computation ends, then searches again. A write by the computing thread still throws `IllegalStateException("Recursive update")`. A compute function runs at most once per call.
-- A change counter rises on every insertion, removal, `clear`, and computation start and end. A lookup or a pre-write search that called `equals` starts again if the counter moved during the call, so no answer comes from a map that changed under it.
+- A cooperative search does not start again. It asks each mapping and each computation of the hash at most once, goes on over what was added during the callbacks, and takes no removed mapping as an answer. So it ends unless the callbacks keep adding keys of its hash or computations of it, and no answer comes from a map that changed under it.
 - A conditional `remove` or `replace` holds its key while the value's `equals` runs, and other threads' writes to that key wait.
 - `clear` waits for other threads' computations to end.
 - The atomics already read, apply, compare and write only if unchanged, which is the JVM's compare-and-set contract. No code changed.
@@ -22,9 +22,9 @@ This supersedes decision 0064, whose classes assumed one thread. Its iteration-o
 
 ## What is given up
 
-- A lookup can starve if another thread changes the map during every one of the lookup's own callbacks.
+- A lookup goes on for as long as other threads or its own callbacks add keys of its hash, or start computations of one.
 - Two threads that each compute a key and, inside, write the other's key get the deadlock report. On the JVM the outcome depends on bin placement, and the documentation forbids such functions.
-- 4 bytes per map for the change counter.
+- 4 bytes per map for the number the next mapping gets.
 - 0064's other given-up items still stand, except the last one ("these classes must be rewritten"), which this record does.
 
 ## What would reopen it

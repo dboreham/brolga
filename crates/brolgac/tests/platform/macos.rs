@@ -14,7 +14,7 @@
 //!   its pid.
 
 use std::{
-    ffi::{CString, OsStr},
+    ffi::{CStr, CString, OsStr},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
@@ -869,6 +869,32 @@ pub fn full_stream() -> fs::File {
     writer.try_clone().expect("share the pipe")
 }
 
+/// The access control lists of macOS, from `sys/acl.h`.
+const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+
+// SAFETY: The declarations are those of `sys/acl.h`.
+unsafe extern "C" {
+    fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
+    fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+}
+
+/// The extended attribute `name` of `path` itself, which is empty when it has none.
+fn attribute(path: &CStr, name: &str) -> Vec<u8> {
+    let name = c_string(name.as_bytes());
+    let (path, name) = (path.as_ptr(), name.as_ptr());
+    let options = libc::XATTR_NOFOLLOW;
+    // SAFETY: Both names are C strings, and a null value of no length asks for the size.
+    let size = unsafe { libc::getxattr(path, name, ptr::null_mut(), 0, 0, options) };
+    let mut value = vec![0; usize::try_from(size).unwrap_or(0)];
+    if !value.is_empty() {
+        let room = value.as_mut_ptr().cast();
+        // SAFETY: Both names are C strings, and `value` holds that many writable bytes.
+        let read = unsafe { libc::getxattr(path, name, room, value.len(), 0, options) };
+        assert_eq!(read, size, "{}", io::Error::last_os_error());
+    }
+    value
+}
+
 /// A volume of 5 MiB in a file, mounted until this is dropped.
 pub struct Volume {
     /// Holds the file and the folder it is mounted on.
@@ -884,26 +910,38 @@ impl Volume {
         let image = volume.home.path().join("volume.dmg");
         fs::create_dir(volume.path()).expect("a folder to mount on");
         let mut create = Command::new("/usr/bin/hdiutil");
+        // `-ov` writes over what a failed attempt may have left.
         create
-            .args(["create", "-quiet", "-size", "5m", "-volname", "brolgac"])
+            .args(["create", "-ov", "-size", "5m", "-volname", "brolgac"])
             .args(["-fs", file_system])
             .arg(&image);
         let mut attach = Command::new("/usr/bin/hdiutil");
         attach
-            .args([
-                "attach",
-                "-quiet",
-                "-nobrowse",
-                "-noautoopen",
-                "-mountpoint",
-            ])
+            .args(["attach", "-nobrowse", "-noautoopen", "-mountpoint"])
             .arg(volume.path())
             .arg(&image);
-        for mut step in [create, attach] {
-            let status = step.status().expect("run hdiutil");
-            assert!(status.success(), "{step:?}: {status}");
+        for step in [create, attach] {
+            Self::run_hdiutil(step);
         }
         Some(volume)
+    }
+
+    /// Runs `step`, and once more if it fails: `hdiutil create` failed once on GitHub's macOS 26, for
+    /// a reason that wasn't recorded. The panic after the second failure holds what both said.
+    fn run_hdiutil(mut step: Command) {
+        let mut said = String::new();
+        for wait in [Some(Duration::from_secs(2)), None] {
+            let output = step.output().expect("run hdiutil");
+            if output.status.success() {
+                return;
+            }
+            let error = String::from_utf8_lossy(&output.stderr);
+            said += &format!("\n{}: {}", output.status, error.trim());
+            if let Some(wait) = wait {
+                std::thread::sleep(wait);
+            }
+        }
+        panic!("{step:?} failed twice:{said}");
     }
 
     /// The folder it is mounted on.
@@ -913,26 +951,86 @@ impl Volume {
 
     /// The resource fork of `file`, which is empty when it has none.
     pub fn resource_fork(&self, file: &Path) -> Vec<u8> {
+        attribute(
+            &c_string(file.as_os_str().as_bytes()),
+            "com.apple.ResourceFork",
+        )
+    }
+
+    /// Runs one of the system's tools, such as `chflags`, on `file`.
+    pub fn change(&self, tool: &[&str], file: &Path) {
+        let mut command = Command::new(tool[0]);
+        command.args(&tool[1..]).arg(file);
+        let status = command.status().expect("run a system tool");
+        assert!(status.success(), "{command:?}: {status}");
+    }
+
+    /// What macOS keeps about `file` itself besides its contents: mode, flags, both times, extended
+    /// attributes and the number of entries in its access control list. A time that `is_now` shows
+    /// as such. The system puts `com.apple.provenance` on files as it likes, so that is left out.
+    pub fn details(&self, file: &Path, is_now: impl Fn(i64) -> bool) -> String {
+        use std::os::{
+            macos::fs::MetadataExt as _,
+            unix::fs::{MetadataExt as _, PermissionsExt as _},
+        };
+
+        let meta = fs::symlink_metadata(file).expect("the file");
+        let time = |seconds: i64, nanos: i64| {
+            if is_now(seconds) {
+                "now".to_owned()
+            } else {
+                format!("{seconds}.{nanos:09}")
+            }
+        };
+        let mut line = format!(
+            "{:o} flags {:x} modified {} created {}",
+            meta.permissions().mode(),
+            meta.st_flags(),
+            time(meta.mtime(), meta.mtime_nsec()),
+            time(meta.st_birthtime(), meta.st_birthtime_nsec()),
+        );
         let path = c_string(file.as_os_str().as_bytes());
-        let name = c"com.apple.ResourceFork".as_ptr();
-        // SAFETY: Both names are C strings, and a null value of no length asks for the size.
-        let size = unsafe { libc::getxattr(path.as_ptr(), name, std::ptr::null_mut(), 0, 0, 0) };
-        let mut fork = vec![0; usize::try_from(size).unwrap_or(0)];
-        if !fork.is_empty() {
-            // SAFETY: Both names are C strings, and `fork` holds that many writable bytes.
-            let read = unsafe {
-                libc::getxattr(
-                    path.as_ptr(),
-                    name,
-                    fork.as_mut_ptr().cast(),
-                    fork.len(),
-                    0,
-                    0,
-                )
+        // SAFETY: `path` is a C string, and a null buffer of no length asks for the size.
+        let size =
+            unsafe { libc::listxattr(path.as_ptr(), ptr::null_mut(), 0, libc::XATTR_NOFOLLOW) };
+        let mut listed = vec![0_u8; usize::try_from(size).unwrap_or(0)];
+        // SAFETY: `path` is a C string and `listed` holds that many writable bytes.
+        unsafe {
+            let room = listed.as_mut_ptr().cast();
+            libc::listxattr(path.as_ptr(), room, listed.len(), libc::XATTR_NOFOLLOW)
+        };
+        let listed = String::from_utf8_lossy(&listed);
+        let mut names: Vec<&str> = listed.split_terminator('\0').collect();
+        names.sort_unstable();
+        for name in names {
+            if name == "com.apple.provenance" {
+                continue;
+            }
+            let value = attribute(&path, name);
+            let mut value = if value.len() > 80 {
+                format!("{} bytes", value.len())
+            } else {
+                String::from_utf8_lossy(&value).into_owned()
             };
-            assert_eq!(read, size, "{}", io::Error::last_os_error());
+            if name == "com.apple.quarantine" {
+                // The mark is `flags;time;program;`, and some copies stamp it anew.
+                let mut parts: Vec<&str> = value.split(';').collect();
+                let seconds = parts.get(1).and_then(|t| i64::from_str_radix(t, 16).ok());
+                if seconds.is_some_and(&is_now) {
+                    parts[1] = "now";
+                }
+                value = parts.join(";");
+            }
+            line += &format!(" {name}: {value}");
         }
-        fork
+        // SAFETY: `path` is a C string.
+        let list = unsafe { acl_get_link_np(path.as_ptr(), ACL_TYPE_EXTENDED) };
+        if !list.is_null() {
+            line += " with an access control list";
+            // SAFETY: `list` came from the call above and is freed once.
+            unsafe { acl_free(list) };
+        }
+        line
     }
 }
 

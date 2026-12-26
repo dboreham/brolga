@@ -32,6 +32,12 @@ final class RegexProperties {
     private static final int SYMBOLS = 1 << Character.MATH_SYMBOL | 1 << Character.CURRENCY_SYMBOL |
             1 << Character.MODIFIER_SYMBOL | 1 << Character.OTHER_SYMBOL;
 
+    /**
+     * The two-letter category names, each at twice the value of its Character constant. No constant
+     * is 17; the name repeated there is found at its first place.
+     */
+    private static final String CODES = "CnLuLlLtLmLoMnMeMcNdNlNoZsZlZpCcCfCnCoCsPdPsPePcPoSmScSkSoPiPf";
+
     private static int bits(int... categories) {
         int mask = 0;
         for (int c : categories) {
@@ -43,46 +49,20 @@ final class RegexProperties {
     /** The general category mask for a category name such as "Lu" or "L", or 0 when there is none. */
     static int categoryMask(String name) {
         return switch (name) {
-            case "Cn" -> bits(Character.UNASSIGNED);
-            case "Lu" -> bits(Character.UPPERCASE_LETTER);
-            case "Ll" -> bits(Character.LOWERCASE_LETTER);
-            case "Lt" -> bits(Character.TITLECASE_LETTER);
-            case "Lm" -> bits(Character.MODIFIER_LETTER);
-            case "Lo" -> bits(Character.OTHER_LETTER);
-            case "Mn" -> bits(Character.NON_SPACING_MARK);
-            case "Me" -> bits(Character.ENCLOSING_MARK);
-            case "Mc" -> bits(Character.COMBINING_SPACING_MARK);
-            case "Nd" -> bits(Character.DECIMAL_DIGIT_NUMBER);
-            case "Nl" -> bits(Character.LETTER_NUMBER);
-            case "No" -> bits(Character.OTHER_NUMBER);
-            case "Zs" -> bits(Character.SPACE_SEPARATOR);
-            case "Zl" -> bits(Character.LINE_SEPARATOR);
-            case "Zp" -> bits(Character.PARAGRAPH_SEPARATOR);
-            case "Cc" -> bits(Character.CONTROL);
-            case "Cf" -> bits(Character.FORMAT);
-            case "Co" -> bits(Character.PRIVATE_USE);
-            case "Cs" -> bits(Character.SURROGATE);
-            case "Pd" -> bits(Character.DASH_PUNCTUATION);
-            case "Ps" -> bits(Character.START_PUNCTUATION);
-            case "Pe" -> bits(Character.END_PUNCTUATION);
-            case "Pc" -> bits(Character.CONNECTOR_PUNCTUATION);
-            case "Po" -> bits(Character.OTHER_PUNCTUATION);
-            case "Sm" -> bits(Character.MATH_SYMBOL);
-            case "Sc" -> bits(Character.CURRENCY_SYMBOL);
-            case "Sk" -> bits(Character.MODIFIER_SYMBOL);
-            case "So" -> bits(Character.OTHER_SYMBOL);
-            case "Pi" -> bits(Character.INITIAL_QUOTE_PUNCTUATION);
-            case "Pf" -> bits(Character.FINAL_QUOTE_PUNCTUATION);
             case "L" -> LETTERS;
-            case "LC" -> CASED_LETTERS;
-            case "LD" -> LETTERS | bits(Character.DECIMAL_DIGIT_NUMBER);
             case "M" -> MARKS;
             case "N" -> NUMBERS;
             case "Z" -> SEPARATORS;
             case "C" -> OTHERS;
             case "P" -> PUNCTUATION;
             case "S" -> SYMBOLS;
-            default -> 0;
+            case "LC" -> CASED_LETTERS;
+            case "LD" -> LETTERS | 1 << Character.DECIMAL_DIGIT_NUMBER;
+            default -> {
+                // Two-letter codes stand in the order of the Character constants they name.
+                int at = name.length() == 2 ? CODES.indexOf(name) : -1;
+                yield at >= 0 && at % 2 == 0 ? 1 << at / 2 : 0;
+            }
         };
     }
 
@@ -95,54 +75,46 @@ final class RegexProperties {
         if (bare.equals("ASCII") || bare.equals("L1")) {
             return true;
         }
-        return !unicodeClasses && !name.startsWith("Is") && posix(name, false) != null;
+        return !unicodeClasses && !name.startsWith("Is") && asciiPosix(name) != null;
     }
 
     /** The set a \p{...} name stands for, or null when the name is unknown. */
     static CodePointTest named(String name, boolean unicodeClasses) {
-        int eq = name.indexOf('=');
-        if (eq >= 0) {
-            String key = name.substring(0, eq).toLowerCase(Locale.ROOT);
-            String value = name.substring(eq + 1);
-            switch (key) {
-                case "gc", "general_category" -> {
-                    int mask = categoryMask(value);
-                    return mask == 0 ? null : CodePointTest.categories(mask);
-                }
-                case "sc", "script" -> {
-                    return script(value);
-                }
-                case "blk", "block" -> {
-                    return block(value);
-                }
-                default -> {
-                    return null;
-                }
-            }
+        int equals = name.indexOf('=');
+        if (equals >= 0) {
+            return keyed(name.substring(0, equals).toLowerCase(Locale.ROOT), name.substring(equals + 1));
         }
         if (name.startsWith("In")) {
             return block(name.substring(2));
         }
-        if (name.startsWith("Is")) {
-            String rest = name.substring(2);
-            CodePointTest binary = binaryProperty(rest);
-            if (binary != null) {
-                return binary;
-            }
-            int mask = categoryMask(rest);
-            if (mask != 0) {
-                return CodePointTest.categories(mask);
-            }
-            CodePointTest script = script(rest);
-            if (script != null) {
-                return script;
-            }
-            // After Is, the POSIX names have their Unicode meaning.
-            CodePointTest posix = posix(rest, true);
-            return posix != null ? posix : otherNamed(rest);
+        // "Is" asks for the Unicode meaning, whatever the flags, and also reaches the scripts.
+        boolean is = name.startsWith("Is");
+        String bare = is ? name.substring(2) : name;
+        CodePointTest set = is ? binaryProperty(bare) : null;
+        if (set == null && (is || unicodeClasses)) {
+            set = unicodePosix(bare);
         }
-        CodePointTest posix = posix(name, unicodeClasses);
-        return posix != null ? posix : otherNamed(name);
+        if (set == null) {
+            set = asciiPosix(bare);
+        }
+        if (set == null) {
+            set = otherNamed(bare);
+        }
+        return set == null && is ? script(bare) : set;
+    }
+
+    /** The set a \p{key=value} name stands for, or null when either part is unknown. */
+    private static CodePointTest keyed(String key, String value) {
+        return switch (key) {
+            case "sc", "script" -> script(value);
+            case "blk", "block" -> block(value);
+            case "gc", "general_category" -> {
+                // The POSIX names keep their ASCII meaning here, whatever the flags.
+                CodePointTest posix = asciiPosix(value);
+                yield posix != null ? posix : otherNamed(value);
+            }
+            default -> null;
+        };
     }
 
     /** The java names, all, L1 and the general categories. */
@@ -225,9 +197,9 @@ final class RegexProperties {
     /** The block an uppercased block name names, or -1. */
     private static native int blockNamed(String upperName);
 
+    /** A binary property by its name, without regard to case. */
     private static CodePointTest binaryProperty(String name) {
-        String key = name.toUpperCase(Locale.ROOT).replace("_", "").replace(" ", "");
-        return switch (key) {
+        return switch (name.toUpperCase(Locale.ROOT)) {
             case "ALPHABETIC" -> Character::isAlphabetic;
             case "IDEOGRAPHIC" -> Character::isIdeographic;
             case "LETTER" -> Character::isLetter;
@@ -236,19 +208,19 @@ final class RegexProperties {
             case "TITLECASE" -> Character::isTitleCase;
             case "PUNCTUATION" -> CodePointTest.categories(PUNCTUATION);
             case "CONTROL" -> CodePointTest.categories(bits(Character.CONTROL));
-            case "WHITESPACE" -> RegexProperties::isWhiteSpace;
+            case "WHITE_SPACE", "WHITESPACE" -> RegexProperties::isWhiteSpace;
             case "DIGIT" -> Character::isDigit;
-            case "HEXDIGIT" -> cp -> Character.digit(cp, 16) >= 0;
-            case "JOINCONTROL" -> RegexProperties::isJoinControl;
+            case "HEX_DIGIT", "HEXDIGIT" -> cp -> Character.digit(cp, 16) >= 0;
+            case "JOIN_CONTROL", "JOINCONTROL" -> RegexProperties::isJoinControl;
             case "WORD" -> RegexProperties::isUnicodeWord;
-            case "NONCHARACTERCODEPOINT" -> cp -> cp >= 0xFDD0 && cp <= 0xFDEF || (cp & 0xFFFE) == 0xFFFE;
+            case "NONCHARACTER_CODE_POINT", "NONCHARACTERCODEPOINT" -> cp -> cp >= 0xFDD0 && cp <= 0xFDEF || (cp & 0xFFFE) == 0xFFFE;
             case "ASSIGNED" -> cp -> Character.getType(cp) != Character.UNASSIGNED;
             case "EMOJI" -> Character::isEmoji;
-            case "EMOJIPRESENTATION" -> Character::isEmojiPresentation;
-            case "EMOJIMODIFIER" -> Character::isEmojiModifier;
-            case "EMOJIMODIFIERBASE" -> Character::isEmojiModifierBase;
-            case "EMOJICOMPONENT" -> Character::isEmojiComponent;
-            case "EXTENDEDPICTOGRAPHIC" -> Character::isExtendedPictographic;
+            case "EMOJI_PRESENTATION" -> Character::isEmojiPresentation;
+            case "EMOJI_MODIFIER" -> Character::isEmojiModifier;
+            case "EMOJI_MODIFIER_BASE" -> Character::isEmojiModifierBase;
+            case "EMOJI_COMPONENT" -> Character::isEmojiComponent;
+            case "EXTENDED_PICTOGRAPHIC" -> Character::isExtendedPictographic;
             default -> null;
         };
     }
@@ -277,26 +249,31 @@ final class RegexProperties {
         };
     }
 
-    private static CodePointTest posix(String name, boolean unicodeClasses) {
-        if (unicodeClasses) {
-            return switch (name) {
-                case "Lower" -> Character::isLowerCase;
-                case "Upper" -> Character::isUpperCase;
-                case "ASCII" -> CodePointTest.between(0, 0x7F);
-                case "Alpha" -> Character::isAlphabetic;
-                case "Digit" -> Character::isDigit;
-                case "Alnum" -> cp -> Character.isAlphabetic(cp) || Character.isDigit(cp);
-                case "Punct" -> CodePointTest.categories(PUNCTUATION);
-                case "Graph" -> RegexProperties::isUnicodeGraph;
-                case "Print" -> cp -> (isUnicodeGraph(cp) || isUnicodeBlank(cp))
-                        && Character.getType(cp) != Character.CONTROL;
-                case "Blank" -> RegexProperties::isUnicodeBlank;
-                case "Cntrl" -> CodePointTest.categories(bits(Character.CONTROL));
-                case "XDigit" -> cp -> Character.getType(cp) == Character.DECIMAL_DIGIT_NUMBER || isHexDigit(cp);
-                case "Space" -> RegexProperties::isWhiteSpace;
-                default -> null;
-            };
-        }
+    /**
+     * A POSIX class under its Unicode meaning, by its name without regard to case. ASCII has no
+     * other meaning, so it is not among these.
+     */
+    private static CodePointTest unicodePosix(String name) {
+        return switch (name.toUpperCase(Locale.ROOT)) {
+            case "LOWER" -> Character::isLowerCase;
+            case "UPPER" -> Character::isUpperCase;
+            case "ALPHA" -> Character::isAlphabetic;
+            case "DIGIT" -> Character::isDigit;
+            case "ALNUM" -> cp -> Character.isAlphabetic(cp) || Character.isDigit(cp);
+            case "PUNCT" -> CodePointTest.categories(PUNCTUATION);
+            case "GRAPH" -> RegexProperties::isUnicodeGraph;
+            case "PRINT" -> cp -> (isUnicodeGraph(cp) || isUnicodeBlank(cp))
+                    && Character.getType(cp) != Character.CONTROL;
+            case "BLANK" -> RegexProperties::isUnicodeBlank;
+            case "CNTRL" -> CodePointTest.categories(bits(Character.CONTROL));
+            case "XDIGIT" -> cp -> Character.getType(cp) == Character.DECIMAL_DIGIT_NUMBER || isHexDigit(cp);
+            case "SPACE" -> RegexProperties::isWhiteSpace;
+            default -> null;
+        };
+    }
+
+    /** A POSIX class as it is without UNICODE_CHARACTER_CLASS, by its exact name. */
+    private static CodePointTest asciiPosix(String name) {
         return switch (name) {
             case "Lower" -> CodePointTest.between('a', 'z');
             case "Upper" -> CodePointTest.between('A', 'Z');

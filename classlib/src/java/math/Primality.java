@@ -19,6 +19,7 @@
  */
 package java.math;
 
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Random;
 
@@ -45,15 +46,14 @@ class Primality {
     /** All {@code BigInteger} prime numbers with bit length lesser than 8 bits. */
     private static final BigInteger[] BIprimes = new BigInteger[primes.length];
 
-    /**
-     * It encodes how many iterations of Miller-Rabin test are need to get an
-     * error bound not greater than {@code 2<sup>(-100)</sup>}. For example: for
-     * a {@code 1000}-bit number we need {@code 4} iterations, since
-     * {@code BITS[3] < 1000 <= BITS[4]}.
-     */
-    private static final int[] BITS = { 0, 0, 1854, 1233, 927, 747, 627, 543, 480, 431, 393, 361, 335, 314, 295, 279,
-            265, 253, 242, 232, 223, 216, 181, 169, 158, 150, 145, 140, 136, 132, 127, 123, 119, 114, 110, 105, 101,
-            96, 92, 87, 83, 78, 73, 69, 64, 59, 54, 49, 44, 38, 32, 26, 1 };
+    // Sorenson and Webster, "Strong pseudoprimes to twelve prime bases", Math. Comp. 86 (2017): below
+    // 3317044064679887385961981, which is above 2^81, the first 13 primes as bases are exact.
+    private static final int PROVEN_BITS = 81;
+    private static final int PROVEN_BASES = 13;
+
+    // A chance of error below 2^-512 is far below that of a hardware fault. The cap departs from the
+    // documented bound above it, so that every certainty finishes.
+    private static final int MAX_CERTAINTY = 512;
 
     /**
      * It encodes how many i-bit primes there are in the table for
@@ -84,7 +84,6 @@ class Primality {
         // PRE: n >= 0
         int i;
         int j;
-        int certainty;
         int gapSize = 1024; // for searching of the next probable prime number
         int[] modules = new int[primes.length];
         boolean[] isDivisible = new boolean[gapSize];
@@ -109,11 +108,8 @@ class Primality {
         } else {
             startPoint.digits[0] |= 1;
         }
-        // To set the improved certainly of Miller-Rabin
-        j = startPoint.bitLength();
-        for (certainty = 2; j < BITS[certainty]; certainty++) {
-            // do nothing
-        }
+        // The start is the caller's, so no bound for random candidates applies to these numbers.
+        int rounds = worstCaseRounds(100);
         // To calculate modules: N mod p1, N mod p2, ... for first primes.
         for (i = 0; i < primes.length; i++) {
             modules[i] = Division.remainder(startPoint, primes[i]) - gapSize;
@@ -134,10 +130,10 @@ class Primality {
             // primes
             for (j = 0; j < gapSize; j++) {
                 if (!isDivisible[j]) {
-                    probPrime = startPoint.copy();
-                    Elementary.inplaceAdd(probPrime, j);
+                    // brolgac: a sum, which has room for a carry past the start's top limb (BigNumberEdges).
+                    probPrime = startPoint.add(BigInteger.valueOf(j));
 
-                    if (millerRabin(probPrime, certainty)) {
+                    if (millerRabin(probPrime, rounds)) {
                         return probPrime;
                     }
                 }
@@ -160,22 +156,12 @@ class Primality {
             int[] rp = offsetPrimes[bitLength];
             return BIprimes[rp[0] + rnd.nextInt(rp[1])];
         }
-        int shiftCount = (-bitLength) & 31;
-        int last = (bitLength + 31) >> 5;
-        BigInteger n = new BigInteger(1, last, new int[last]);
-
-        last--;
+        BigInteger n;
         do {
-            // To fill the array with random integers
-            for (int i = 0; i < n.numberLength; i++) {
-                n.digits[i] = rnd.nextInt();
-            }
-            // To fix to the correct bitLength
-            n.digits[last] |= 0x80000000;
-            n.digits[last] >>>= shiftCount;
-            // To create an odd number
-            n.digits[0] |= 1;
-        } while (!isProbablePrime(n, certainty));
+            // Uniform over the odd numbers of bitLength bits, drawn through rnd.nextBytes.
+            n = new BigInteger(bitLength, rnd).setBit(bitLength - 1).setBit(0);
+            // Uniformly random candidates, so randomCandidateRounds' bound applies (DLP 1993).
+        } while (!test(n, certainty, true));
         return n;
     }
 
@@ -186,6 +172,10 @@ class Primality {
      *                  Cryptography, Chapter 4".
      */
     static boolean isProbablePrime(BigInteger n, int certainty) {
+        return test(n, certainty, false);
+    }
+
+    private static boolean test(BigInteger n, int certainty, boolean randomCandidate) {
         // PRE: n >= 0;
         if ((certainty <= 0) || ((n.numberLength == 1) && (n.digits[0] == 2))) {
             return true;
@@ -204,16 +194,41 @@ class Primality {
                 return false;
             }
         }
-        // To set the number of iterations necessary for Miller-Rabin test
-        int i;
-        int bitLength = n.bitLength();
-
-        for (i = 2; bitLength < BITS[i]; i++) {
-            // do nothing
+        int capped = Math.min(certainty, MAX_CERTAINTY);
+        int rounds = worstCaseRounds(capped);
+        if (randomCandidate) {
+            rounds = randomCandidateRounds(n.bitLength(), capped, rounds);
         }
-        certainty = Math.min(i, 1 + ((certainty - 1) >> 1));
+        return millerRabin(n, rounds);
+    }
 
-        return millerRabin(n, certainty);
+    // Rabin, J. Number Theory 12 (1980): a composite passes a random base with probability at most
+    // 1/4, so this many rounds leave at most 2^-certainty. certainty is positive.
+    private static int worstCaseRounds(int certainty) {
+        return (certainty >>> 1) + (certainty & 1);
+    }
+
+    // Damgard, Landrock and Pomerance, Math. Comp. 61 (1993), also Handbook of Applied Cryptography
+    // fact 4.48 (i) and (ii): bounds on the base-2 logarithm of the chance that a random odd k-bit
+    // number that passed t rounds is composite.
+    private static int randomCandidateRounds(int k, int certainty, int worst) {
+        double log2k = log2(k);
+        if (2 * log2k + 4 - 2 * Math.sqrt(k) <= -certainty) {
+            return 1;
+        }
+        for (int t = 2; t < worst && t <= k / 9; t++) {
+            if (t == 2 && k < 88) {
+                continue;
+            }
+            if (1.5 * log2k + t - 0.5 * log2(t) + 4 - 2 * Math.sqrt((double) t * k) <= -certainty) {
+                return t;
+            }
+        }
+        return worst;
+    }
+
+    private static double log2(int x) {
+        return StrictMath.log(x) / StrictMath.log(2);
     }
 
     /**
@@ -222,7 +237,8 @@ class Primality {
      * @param n
      *            the input number to be tested.
      * @param t
-     *            the number of trials.
+     *            the number of rounds with random bases; a number of at most PROVEN_BITS bits gets
+     *            the proven fixed bases instead.
      * @return {@code false} if the number is definitely compose, otherwise
      *         {@code true} with probability {@code 1 - 4<sup>(-t)</sup>}.
      * @ar.org.fitc.ref "D. Knuth, The Art of Computer Programming Vo.2, Section
@@ -237,22 +253,15 @@ class Primality {
         // (q,k) such that: n-1 = q * 2^k and q is odd
         int k = nMinus1.getLowestSetBit();
         BigInteger q = nMinus1.shiftRight(k);
-        // brolgac: seeding reads the kernel, so it waits until a random witness is needed.
-        Random rnd = null;
+        boolean proven = n.bitLength() <= PROVEN_BITS;
+        // Bases nobody can predict, from the kernel's random source.
+        Random rnd = proven ? null : new SecureRandom();
+        int rounds = proven ? PROVEN_BASES : t;
 
-        for (int i = 0; i < t; i++) {
-            // To generate a witness 'x', first it use the primes of table
-            if (i < primes.length) {
+        for (int i = 0; i < rounds; i++) {
+            if (proven) {
                 x = BIprimes[i];
             } else {
-                /*
-                 * It generates random witness only if it's necessary. Note
-                 * that all methods would call Miller-Rabin with t <= 50 so
-                 * this part is only to do more robust the algorithm
-                 */
-                if (rnd == null) {
-                    rnd = new Random();
-                }
                 do {
                     x = new BigInteger(bitLength, rnd);
                 } while ((x.compareTo(n) >= BigInteger.EQUALS) || (x.sign == 0) || x.isOne());

@@ -95,7 +95,7 @@ public class MessageFormat extends Format {
                 int close = elementEnd(template, position.getIndex());
                 String[] parts = splitElement(template.substring(position.getIndex(), close));
                 position.setIndex(close + 1);
-                int arg = argumentNumber(parts[0]);
+                int arg = ArgumentIndex.parse(parts[0]).value;
                 localFormats.add(elementFormat(parts, subformats));
                 if (argCount >= args.length) {
                     int[] newArgs = new int[args.length * 2];
@@ -165,7 +165,7 @@ public class MessageFormat extends Format {
     @Override
     public AttributedCharacterIterator formatToCharacterIterator(Object object) {
         if (object == null) {
-            throw new NullPointerException();
+            throw new NullPointerException("arguments must not be null");
         }
 
         StringBuffer buffer = new StringBuffer();
@@ -192,20 +192,19 @@ public class MessageFormat extends Format {
 
     private StringBuffer formatImpl(Object[] objects, StringBuffer buffer, FieldPosition position,
             List<FieldContainer> fields) {
-        FieldPosition passedField = new FieldPosition(0);
         for (int i = 0; i <= maxOffset; i++) {
             buffer.append(strings[i]);
             int begin = buffer.length();
-            Object arg;
-            if (objects != null && argumentNumbers[i] < objects.length) {
-                arg = objects[argumentNumbers[i]];
-            } else {
+            // By probe (fixture TextFormats), a FieldPosition takes only the pattern's first
+            // element, and only when its argument is there; a missing one has no field.
+            FieldPosition asked = i == 0 ? position : null;
+            if (objects == null || argumentNumbers[i] >= objects.length) {
                 buffer.append('{');
                 buffer.append(argumentNumbers[i]);
                 buffer.append('}');
-                handleArgumentField(begin, buffer.length(), argumentNumbers[i], position, fields);
                 continue;
             }
+            Object arg = objects[argumentNumbers[i]];
             Format format = formats[i];
             if (format == null || arg == null) {
                 if (arg instanceof Number) {
@@ -213,22 +212,57 @@ public class MessageFormat extends Format {
                 } else if (arg instanceof Date date) {
                     // brolgac: asked of the date, so a program with no Date links no date formatting.
                     format = date.__jrtMessageFormat(locale);
+                    arg = subformats.dateArgument(date);
                 } else {
-                    buffer.append(arg);
-                    handleArgumentField(begin, buffer.length(), argumentNumbers[i], position, fields);
+                    try {
+                        buffer.append(arg);
+                    } catch (UnsupportedOperationException e) {
+                        throw subformats.argumentFailure(e);
+                    }
+                    handleArgumentField(begin, buffer.length(), argumentNumbers[i], asked, fields);
                     continue;
                 }
             }
-            String result;
-            if (format instanceof ChoiceFormat && (result = format.format(arg)).indexOf('{') >= 0) {
-                MessageFormat mf = new MessageFormat(result, locale, subformats);
-                mf.format(objects, buffer, passedField);
-                handleArgumentField(begin, buffer.length(), argumentNumbers[i], position, fields);
-                handleformat(format, arg, begin, fields);
+            if (format instanceof ChoiceFormat) {
+                String result;
+                try {
+                    result = format.format(arg);
+                } catch (UnsupportedOperationException e) {
+                    throw subformats.argumentFailure(e);
+                }
+                if (result.indexOf('{') >= 0) {
+                    // The nested message's fields are the element's too, and by probe the choice
+                    // format is not asked for an iterator (fixture TextFormats).
+                    MessageFormat nested = new MessageFormat(result, locale, subformats);
+                    nested.formatImpl(objects, buffer, null, fields);
+                    handleArgumentField(begin, buffer.length(), argumentNumbers[i], asked, fields);
+                    continue;
+                }
+            }
+            if (fields == null) {
+                // By probe, the format gets a buffer of its own, and what it returns shows; a choice
+                // format is asked a second time here, braces and all (fixture TextFormats).
+                try {
+                    buffer.append(format.format(arg));
+                } catch (UnsupportedOperationException e) {
+                    // Formatting a number runs the argument's own methods and nothing here that
+                    // refuses; a date can be refused by the library, for data it lacks.
+                    throw arg instanceof Number ? subformats.argumentFailure(e) : e;
+                }
+                handleArgumentField(begin, buffer.length(), argumentNumbers[i], asked, fields);
             } else {
-                format.format(arg, buffer, passedField);
-                handleArgumentField(begin, buffer.length(), argumentNumbers[i], position, fields);
-                handleformat(format, arg, begin, fields);
+                // For an iterator, by probe, the element takes the text and the attributes of the
+                // format's own iterator, and format() is not asked (fixture TextFormats).
+                AttributedCharacterIterator shown = format.formatToCharacterIterator(arg);
+                // By probe, an iterator that is empty or starts with U+FFFF adds nothing, and a later
+                // U+FFFF is text like any other.
+                if (shown.first() != CharacterIterator.DONE) {
+                    for (int at = shown.getBeginIndex(); at < shown.getEndIndex(); at++) {
+                        buffer.append(shown.setIndex(at));
+                    }
+                    addAttributes(shown, begin, fields);
+                    handleArgumentField(begin, buffer.length(), argumentNumbers[i], asked, fields);
+                }
             }
         }
         if (maxOffset + 1 < strings.length) {
@@ -240,11 +274,12 @@ public class MessageFormat extends Format {
     private void handleArgumentField(int begin, int end, int argnumber, FieldPosition position,
             List<FieldContainer> fields) {
         if (fields != null) {
-            fields.add(new FieldContainer(begin, end, Field.ARGUMENT, argnumber));
+            // An argument that shows nothing has no field, and an attribute cannot span nothing.
+            if (begin < end) {
+                fields.add(new FieldContainer(begin, end, Field.ARGUMENT, argnumber));
+            }
         } else {
-            if (position != null
-                    && position.getFieldAttribute() == Field.ARGUMENT
-                    && position.getEndIndex() == 0) {
+            if (position != null && position.getFieldAttribute() == Field.ARGUMENT) {
                 position.setBeginIndex(begin);
                 position.setEndIndex(end);
             }
@@ -269,21 +304,22 @@ public class MessageFormat extends Format {
         }
     }
 
-    private void handleformat(Format format, Object arg, int begin, List<FieldContainer> fields) {
-        if (fields != null) {
-            AttributedCharacterIterator iterator = format.formatToCharacterIterator(arg);
-            while (iterator.getIndex() != iterator.getEndIndex()) {
-                int start = iterator.getRunStart();
-                int end = iterator.getRunLimit();
+    /** Adds the runs of {@code iterator}, whose text is in the message from {@code begin} on. */
+    private void addAttributes(AttributedCharacterIterator iterator, int begin, List<FieldContainer> fields) {
+        // The iterator may be a slice, and may be handed over at any position.
+        int shift = begin - iterator.getBeginIndex();
+        iterator.setIndex(iterator.getBeginIndex());
+        while (iterator.getIndex() != iterator.getEndIndex()) {
+            int start = iterator.getRunStart();
+            int end = iterator.getRunLimit();
 
-                Iterator<AttributedCharacterIterator.Attribute> iter = iterator.getAttributes().keySet().iterator();
-                while (iter.hasNext()) {
-                    AttributedCharacterIterator.Attribute attribute = iter.next();
-                    Object value = iterator.getAttribute(attribute);
-                    fields.add(new FieldContainer(begin + start, begin + end, attribute, value));
-                }
-                iterator.setIndex(end);
+            Iterator<AttributedCharacterIterator.Attribute> iter = iterator.getAttributes().keySet().iterator();
+            while (iter.hasNext()) {
+                AttributedCharacterIterator.Attribute attribute = iter.next();
+                Object value = iterator.getAttribute(attribute);
+                fields.add(new FieldContainer(shift + start, shift + end, attribute, value));
             }
+            iterator.setIndex(end);
         }
     }
 
@@ -358,24 +394,6 @@ public class MessageFormat extends Format {
 
     public Locale getLocale() {
         return locale;
-    }
-
-    @Override
-    public int hashCode() {
-        int hashCode = 0;
-        for (int i = 0; i <= maxOffset; i++) {
-            hashCode += argumentNumbers[i] + strings[i].hashCode();
-            if (formats[i] != null) {
-                hashCode += formats[i].hashCode();
-            }
-        }
-        if (maxOffset + 1 < strings.length) {
-            hashCode += strings[maxOffset + 1].hashCode();
-        }
-        if (locale != null) {
-            return hashCode + locale.hashCode();
-        }
-        return hashCode;
     }
 
     public Object[] parse(String string) throws ParseException {
@@ -484,17 +502,32 @@ public class MessageFormat extends Format {
         return parts.toArray(new String[0]);
     }
 
-    private static int argumentNumber(String text) {
-        int number;
-        try {
-            number = Integer.parseInt(text);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("can't parse argument number: " + text);
+    /** The number that opens a format element: which argument the element shows. */
+    private static final class ArgumentIndex {
+        /** One more than the largest index a pattern may name, found by probe. */
+        private static final int LIMIT = 10_000;
+
+        final int value;
+
+        /** Refuses a number that no argument can have, or that is past the limit. */
+        private ArgumentIndex(int value) {
+            if (value < 0) {
+                throw new IllegalArgumentException("negative argument number: " + value);
+            }
+            if (value >= LIMIT) {
+                throw new IllegalArgumentException(value + " exceeds the ArgumentIndex implementation limit");
+            }
+            this.value = value;
         }
-        if (number < 0) {
-            throw new IllegalArgumentException("negative argument number: " + number);
+
+        /** The index {@code text} spells; a text that is no {@code int} is refused with its cause. */
+        static ArgumentIndex parse(String text) {
+            try {
+                return new ArgumentIndex(Integer.parseInt(text));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("can't parse argument number: " + text, e);
+            }
         }
-        return number;
     }
 
     private Format elementFormat(String[] parts, Subformats subformats) {
@@ -518,11 +551,12 @@ public class MessageFormat extends Format {
                     case "integer":
                         return NumberFormat.getIntegerInstance(locale);
                     default:
-                        return new DecimalFormat(style, DecimalFormatSymbols.getInstance(locale));
+                        // A pattern keeps its blanks (fixture MessagePatterns).
+                        return new DecimalFormat(untrimmed, DecimalFormatSymbols.getInstance(locale));
                 }
             case "choice":
                 try {
-                    return new ChoiceFormat(style);
+                    return new ChoiceFormat(untrimmed);
                 } catch (IllegalArgumentException e) {
                     throw new IllegalArgumentException("Choice pattern incorrect: " + style, e);
                 }
@@ -586,7 +620,7 @@ public class MessageFormat extends Format {
     public String toPattern() {
         StringBuffer buffer = new StringBuffer();
         for (int i = 0; i <= maxOffset; i++) {
-            appendQuoted(buffer, strings[i]);
+            appendText(buffer, strings[i]);
             buffer.append('{');
             buffer.append(argumentNumbers[i]);
             Format format = formats[i];
@@ -600,51 +634,48 @@ public class MessageFormat extends Format {
                 pattern = format.messageElement(buffer, locale);
             }
             if (pattern != null) {
-                boolean quote = false;
-                int index = 0;
-                int length = pattern.length();
-                int count = 0;
-                while (index < length) {
-                    char ch = pattern.charAt(index++);
-                    if (ch == '\'') {
-                        quote = !quote;
-                    }
-                    if (!quote) {
-                        if (ch == '{') {
-                            count++;
-                        }
-                        if (ch == '}') {
-                            if (count > 0) {
-                                count--;
-                            } else {
-                                buffer.append("'}");
-                                ch = '\'';
-                            }
-                        }
-                    }
-                    buffer.append(ch);
-                }
+                appendStyle(buffer, pattern);
             }
             buffer.append('}');
         }
         if (maxOffset + 1 < strings.length) {
-            appendQuoted(buffer, strings[maxOffset + 1]);
+            appendText(buffer, strings[maxOffset + 1]);
         }
         return buffer.toString();
     }
 
-    private void appendQuoted(StringBuffer buffer, String string) {
-        int length = string.length();
-        for (int i = 0; i < length; i++) {
-            char ch = string.charAt(i);
-            if (ch == '{' || ch == '}') {
-                buffer.append('\'');
-                buffer.append(ch);
-                buffer.append('\'');
-            } else {
-                buffer.append(ch);
+    /** Appends literal text so that it reads back as the same text. */
+    private static void appendText(StringBuffer buffer, String text) {
+        QuotedPattern pattern = new QuotedPattern();
+        pattern.addText(text);
+        pattern.writeTo(buffer);
+    }
+
+    /** Appends a subformat's pattern so that it reads back as the same pattern. */
+    private static void appendStyle(StringBuffer buffer, String style) {
+        QuotedPattern pattern = new QuotedPattern();
+        pattern.addSubformatPattern(style);
+        pattern.writeTo(buffer);
+    }
+
+    // brolgac: what the API documentation says the hash is made from.
+    @Override
+    public int hashCode() {
+        return toPattern().hashCode();
+    }
+
+    /** The text of the JVM's (fixture MessagePatterns); a locale with no display name here shows its id. */
+    @Override
+    public String toString() {
+        String name = null;
+        if (locale != null) {
+            try {
+                name = '"' + locale.getDisplayName() + '"';
+            } catch (UnsupportedOperationException e) {
+                name = '"' + locale.toString() + '"';
             }
         }
+        return "MessageFormat [locale: " + name + ", pattern: \"" + toPattern() + "\"]\n";
     }
 
     /**
@@ -661,6 +692,16 @@ public class MessageFormat extends Format {
                     + " elements in a message whose constant pattern has none; build the message"
                     + " from a pattern that is not a constant");
         }
+
+        /** What a date format is given for {@code date}. */
+        Object dateArgument(Date date) {
+            return date;
+        }
+
+        /** What a format call throws when an argument's own code throws {@code e}. */
+        RuntimeException argumentFailure(UnsupportedOperationException e) {
+            return e;
+        }
     }
 
     /** brolgac: builds no date subformats for a log message's pattern, and says so. */
@@ -669,6 +710,29 @@ public class MessageFormat extends Format {
         Format date(boolean date, String style, Locale locale) {
             throw new UnsupportedOperationException(
                     (date ? "date" : "time") + " elements in log messages; format the date before logging it");
+        }
+
+        /**
+         * Reads the date's time here, where an {@code UnsupportedOperationException} is known to be the
+         * program's own and not the library's (fixture MessageLoggingDate).
+         */
+        @Override
+        Object dateArgument(Date date) {
+            try {
+                return date.__jrtCopy();
+            } catch (UnsupportedOperationException e) {
+                throw argumentFailure(e);
+            }
+        }
+
+        /**
+         * A log's formatter lets the library's own refusals through and answers any other failure
+         * with the message as it is, so the argument's exception must not look like a refusal.
+         */
+        @Override
+        RuntimeException argumentFailure(UnsupportedOperationException e) {
+            // With a message of its own: taking one from the cause would run the program's toString().
+            return new IllegalArgumentException("a log message's argument failed", e);
         }
     }
 

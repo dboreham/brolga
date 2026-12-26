@@ -1,6 +1,14 @@
 //! Non-moving mark-sweep garbage collector with Cranelift stack-map root scanning,
 //! Euler-tour subtype intervals, compressed interface tables, and GC-rooted pending exceptions.
 
+mod references;
+
+pub use references::{
+    JRT_REFERENCE_PATHS, REFERENCE_QUEUE_OFFSET, REFERENCE_REFERENT_OFFSET, ReferencePaths,
+    jrt_reachability_fence, jrt_reference_clear, jrt_reference_get, jrt_reference_init,
+    jrt_reference_refers_to, jrt_reference_take_pending,
+};
+
 use crate::class_init::ClassInitRecord;
 use std::{
     alloc::{Layout, alloc, alloc_zeroed, dealloc},
@@ -37,6 +45,9 @@ pub const CLASS_FLAG_UNCOUNTED: u32 = 32;
 pub const CLASS_FLAG_DECLARED_NAMES: u32 = 64;
 /// The record of `boolean[]`, whose stores keep only the low bit of the `int` they store.
 pub const CLASS_FLAG_BOOLEAN_ARRAY: u32 = 128;
+/// Where `flags` holds the length of a nested class's simple name, plus one, in a program that
+/// carries no declared names (`class_names::tail_flags`): the eight bits from here, 0 for none.
+pub const CLASS_SIMPLE_TAIL_SHIFT: u32 = 8;
 /// A class's `Class.getModifiers()` value is `flags >> CLASS_MODIFIERS_SHIFT`. Array and
 /// primitive records leave these bits clear; their modifiers follow from the other flags.
 pub const CLASS_MODIFIERS_SHIFT: u32 = 16;
@@ -110,7 +121,8 @@ pub struct JrtArrayHeader {
 pub struct JrtStringHeader {
     pub class_meta: *const ClassMeta,
     pub length: i32,
-    pub _pad: u32,
+    /// `hashCode()` of the units, or 0 while it has not been computed (or is 0).
+    pub hash: i32,
 }
 
 /// Runtime `java.lang.Class` heap layout.
@@ -132,6 +144,8 @@ pub struct JrtClassHeader {
 pub const ARRAY_PAYLOAD_OFFSET: usize = std::mem::size_of::<JrtArrayHeader>();
 /// Byte offset from a `java.lang.String` pointer to its inline UTF-16 code units.
 pub const STRING_PAYLOAD_OFFSET: usize = std::mem::size_of::<JrtStringHeader>();
+/// Byte offset of a `java.lang.String`'s stored hash, which generated code loads.
+pub const STRING_HASH_OFFSET: usize = std::mem::offset_of!(JrtStringHeader, hash);
 /// Byte offset of `Throwable.detailMessage` from the object header.
 pub const THROWABLE_DETAIL_MSG_OFFSET: usize = std::mem::size_of::<JrtObjectHeader>();
 /// Byte offset of `Throwable.cause` from the object header.
@@ -761,13 +775,13 @@ struct Interned {
     pinned: bool,
 }
 
-struct GcState {
+pub(crate) struct GcState {
     large_head: *mut LargePrefix,
     slabs: Vec<Slab>,
     top_frame: *mut GcRootFrame,
-    stack_top_fp: usize,
+    pub(crate) stack_top_fp: usize,
     /// Where stack traces end instead of at `stack_top_fp`, or 0. The collector walks past it.
-    trace_top_fp: usize,
+    pub(crate) trace_top_fp: usize,
     safepoints: Vec<ResolvedSafepoint>,
     safepoint_offsets: Vec<u32>,
     global_roots: Vec<*mut *mut JrtObjectHeader>,
@@ -801,6 +815,7 @@ struct GcState {
     /// word per live object, and after each collection its capacity is cut to twice the most
     /// that collection held (`MARK_STACK_KEPT` at least).
     mark_stack: Vec<*mut JrtObjectHeader>,
+    references: references::References,
     #[cfg(test)]
     counts: &'static HeapCounts,
 }
@@ -831,6 +846,7 @@ impl GcState {
             stack_floor: 0,
             cushion: Cushion::new(),
             mark_stack: Vec::new(),
+            references: references::References::new(),
             #[cfg(test)]
             counts: &UNWATCHED_HEAPS,
         }
@@ -980,7 +996,7 @@ thread_local! {
     static GC_BORROWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn with_gc<R>(f: impl FnOnce(&mut GcState) -> R) -> R {
+pub(crate) fn with_gc<R>(f: impl FnOnce(&mut GcState) -> R) -> R {
     #[cfg(debug_assertions)]
     let _borrow = {
         struct Release;
@@ -1496,6 +1512,7 @@ pub(crate) enum TaskRoot {
 /// state, which allocation and collection hold throughout.
 pub(crate) fn swap_stack_state(next: StackState) -> StackState {
     assert!(!gc_borrowed(), "no task switch inside a GC borrow");
+    assert!(!in_callback(), "no task switch inside a callback from C");
     assert!(
         JRT_PENDING_EXCEPTION.load(Ordering::Relaxed).is_null(),
         "no task switch with an exception pending"
@@ -1762,25 +1779,79 @@ macro_rules! frame_here {
 /// each runtime frame by its unwind entry (`libc::frames`). Only generated frames are visited.
 ///
 /// The walk of the running stack starts from this function's own frame, whatever frame
-/// `entry_fp` names: the frames in between are the runtime's and hold no roots. For a suspended
-/// stack `entry_fp` is its context's `sp` (`tasks::suspended_frame`). The walk ends as on other
+/// `entry_fp` names: the frames in between are the runtime's and hold no roots. The one other
+/// start on the running stack is the generated frame that called C, when a callback from that C
+/// runs ([`walk_segments`]): then the walk starts at that frame's caller. For a suspended stack
+/// `entry_fp` is its context's `sp` (`tasks::suspended_frame`). The walk ends as on other
 /// systems, at the frame whose frame pointer is `stack_top_fp`.
 #[cfg(windows)]
 #[inline(never)]
 pub(crate) fn walk_frames(
     stack_top_fp: usize,
     entry_fp: usize,
-    mut visit: impl FnMut(usize, usize) -> bool,
+    visit: impl FnMut(usize, usize) -> bool,
 ) -> usize {
     if stack_top_fp == 0 || entry_fp == 0 {
         return 0;
     }
-    // An entry that is not on the running stack names a suspended context.
-    let mut frame = if libc::frames::on_running_stack(entry_fp) {
+    let frame = if called_c(entry_fp) {
+        caller_of_generated(entry_fp)
+    } else if libc::frames::on_running_stack(entry_fp) {
         frame_here!()
     } else {
+        // An entry that is not on the running stack names a suspended context.
         crate::tasks::suspended_frame(entry_fp)
     };
+    walk_from(stack_top_fp, frame, visit)
+}
+
+/// [`walk_frames`] from the caller of the generated frame whose frame pointer is `fp`.
+#[cfg(not(windows))]
+pub(crate) fn walk_frames_above(
+    stack_top_fp: usize,
+    fp: usize,
+    visit: impl FnMut(usize, usize) -> bool,
+) -> usize {
+    walk_frames(stack_top_fp, fp, visit)
+}
+
+/// [`walk_frames`] from the caller of the generated frame whose frame pointer is `fp`. On
+/// Windows a walk told only a frame pointer on the running stack starts from where it is, so
+/// this start has a function of its own.
+#[cfg(windows)]
+pub(crate) fn walk_frames_above(
+    stack_top_fp: usize,
+    fp: usize,
+    visit: impl FnMut(usize, usize) -> bool,
+) -> usize {
+    if stack_top_fp == 0 || fp == 0 {
+        return 0;
+    }
+    walk_from(stack_top_fp, caller_of_generated(fp), visit)
+}
+
+/// The frame that called the generated frame whose frame pointer is `fp`.
+#[cfg(windows)]
+fn caller_of_generated(fp: usize) -> libc::frames::Frame {
+    // SAFETY: A generated frame keeps its caller's frame pointer at `[rbp]` and its return
+    // address at `[rbp + 8]`.
+    unsafe {
+        libc::frames::Frame {
+            pc: *((fp + 8) as *const usize),
+            sp: fp + 16,
+            fp: *(fp as *const usize),
+        }
+    }
+}
+
+/// Walks from `frame` up to the frame whose frame pointer is `stack_top_fp`, as
+/// [`walk_frames`] does.
+#[cfg(windows)]
+fn walk_from(
+    stack_top_fp: usize,
+    mut frame: libc::frames::Frame,
+    mut visit: impl FnMut(usize, usize) -> bool,
+) -> usize {
     let mut last_fp = frame.fp;
     while frame.sp <= stack_top_fp && frame.pc != 0 {
         last_fp = frame.fp;
@@ -1797,23 +1868,122 @@ pub(crate) fn walk_frames(
                 if !visit(frame.fp, frame.pc) {
                     break;
                 }
-                // SAFETY: A generated frame keeps its caller's frame pointer at `[rbp]` and
-                // its return address at `[rbp + 8]`.
-                let (caller_fp, ret_pc) = unsafe {
-                    (
-                        *(frame.fp as *const usize),
-                        *((frame.fp + 8) as *const usize),
-                    )
-                };
-                frame = libc::frames::Frame {
-                    pc: ret_pc,
-                    sp: frame.fp + 16,
-                    fp: caller_fp,
-                };
+                frame = caller_of_generated(frame.fp);
             }
         }
     }
     last_fp
+}
+
+/// One stretch of C on the running stack, from the call to C that began it to the callback that
+/// C made: the record a callback keeps in its own frame.
+///
+/// No walk follows a frame pointer out of a C frame. A walk goes from the callback's frames up to
+/// `stub_fp`, the frame C entered by, and takes up again at `java_fp`, the Java frame that called
+/// C.
+pub(crate) struct CSegment {
+    previous: AtomicPtr<CSegment>,
+    stub_fp: usize,
+    java_fp: usize,
+    /// Where the call to C returns to in the frame `java_fp`.
+    return_address: usize,
+    /// Whether that call has a stack map, which the collector then must find.
+    has_map: bool,
+}
+
+impl CSegment {
+    pub(crate) fn new(
+        stub_fp: usize,
+        java_fp: usize,
+        return_address: usize,
+        has_map: bool,
+    ) -> Self {
+        Self {
+            previous: AtomicPtr::new(ptr::null_mut()),
+            stub_fp,
+            java_fp,
+            return_address,
+            has_map,
+        }
+    }
+}
+
+/// The innermost segment of the running stack, or null outside every callback.
+static C_SEGMENTS: AtomicPtr<CSegment> = AtomicPtr::new(ptr::null_mut());
+
+/// Calls what it is given with each object that an open stub holds.
+type StubRoots = fn(&mut dyn FnMut(*mut JrtObjectHeader));
+
+/// The [`StubRoots`] of a program that makes stubs, or null.
+static STUB_ROOTS: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+
+pub(crate) fn set_stub_roots(roots: StubRoots) {
+    STUB_ROOTS.store(roots as *mut (), Ordering::Relaxed);
+}
+
+/// Makes `segment` the innermost one and returns the one before it, which
+/// [`unlink_c_segment`] takes.
+///
+/// # Safety
+/// `segment` must stay where it is until it is unlinked.
+pub(crate) unsafe fn link_c_segment(segment: &CSegment) -> *mut CSegment {
+    let previous = C_SEGMENTS.load(Ordering::Relaxed);
+    segment.previous.store(previous, Ordering::Relaxed);
+    // Linked after its fields are written, so a signal handler never reads half of one.
+    C_SEGMENTS.store(ptr::from_ref(segment).cast_mut(), Ordering::Release);
+    previous
+}
+
+pub(crate) fn unlink_c_segment(previous: *mut CSegment) {
+    C_SEGMENTS.store(previous, Ordering::Release);
+}
+
+/// Whether `fp` is the frame of generated code that called the C of a callback that still runs.
+#[cfg(windows)]
+fn called_c(fp: usize) -> bool {
+    let mut next = C_SEGMENTS.load(Ordering::Acquire);
+    // SAFETY: A linked segment lives in the frame of a callback that has not returned.
+    while let Some(segment) = unsafe { next.as_ref() } {
+        if segment.java_fp == fp {
+            return true;
+        }
+        next = segment.previous.load(Ordering::Relaxed);
+    }
+    false
+}
+
+/// Whether the running code is inside a callback from C, where no task switches.
+pub(crate) fn in_callback() -> bool {
+    !C_SEGMENTS.load(Ordering::Relaxed).is_null()
+}
+
+/// The limit of the running stack.
+pub(crate) fn stack_limit() -> usize {
+    JRT_STACK_LIMIT.load(Ordering::Relaxed)
+}
+
+/// Walks the running stack from `entry_fp` to `top`, going over each stretch of C: `run` walks
+/// one run of frames, from its first frame to the frame it must end at, and `over` visits the
+/// Java frame that called C. Either returns false to stop.
+fn walk_segments(
+    top: usize,
+    entry_fp: usize,
+    mut run: impl FnMut(usize, usize) -> bool,
+    mut over: impl FnMut(&CSegment) -> bool,
+) {
+    let mut entry = entry_fp;
+    let mut next = C_SEGMENTS.load(Ordering::Acquire);
+    // SAFETY: A linked segment lives in the frame of a callback that has not returned.
+    while let Some(segment) = unsafe { next.as_ref() }
+        && segment.stub_fp < top
+    {
+        if !run(segment.stub_fp, entry) || !over(segment) {
+            return;
+        }
+        entry = segment.java_fp;
+        next = segment.previous.load(Ordering::Relaxed);
+    }
+    run(top, entry);
 }
 
 /// Visits the return address of every frame a stack trace shows, innermost first: from the
@@ -1823,8 +1993,21 @@ pub(crate) fn walk_frames(
 pub(crate) fn for_each_return_address(visit: impl FnMut(usize) -> bool) {
     let entry_fp = current_frame_pointer();
     let top = with_gc(|state| trace_end(state.stack_top_fp, state.trace_top_fp));
-    let mut visit = visit;
-    walk_frames(top, entry_fp, |_, ret_pc| visit(ret_pc));
+    let visit = std::cell::RefCell::new((visit, true));
+    let each = |ret_pc| {
+        let (visit, go_on) = &mut *visit.borrow_mut();
+        *go_on = visit(ret_pc);
+        *go_on
+    };
+    walk_segments(
+        top,
+        entry_fp,
+        |top, entry| {
+            walk_frames(top, entry, |_, ret_pc| each(ret_pc));
+            visit.borrow().1
+        },
+        |segment| each(segment.return_address),
+    );
 }
 
 /// [`for_each_return_address`] for a suspended stack in the state `stack`, from the frame
@@ -1839,7 +2022,7 @@ pub(crate) fn for_each_suspended_return_address(
 }
 
 /// The frame a stack trace ends at: the one [`set_trace_top`] named, or the stack's top.
-fn trace_end(stack_top_fp: usize, trace_top_fp: usize) -> usize {
+pub(crate) fn trace_end(stack_top_fp: usize, trace_top_fp: usize) -> usize {
     match trace_top_fp {
         0 => stack_top_fp,
         top => top,
@@ -1854,19 +2037,7 @@ fn mark_frames(state: &GcState, stack_top_fp: usize, entry_fp: usize, worklist: 
         return;
     }
     let end = walk_frames(stack_top_fp, entry_fp, |caller_fp, ret_pc| {
-        if let Ok(idx) = state.safepoints.binary_search_by_key(&ret_pc, |s| s.pc) {
-            let entry = state.safepoints[idx];
-            let caller_sp = caller_fp - (entry.frame_span as usize);
-            let start = entry.offsets_start as usize;
-            let end = start + (entry.offsets_len as usize);
-            for &byte_off in &state.safepoint_offsets[start..end] {
-                let slot_addr = (caller_sp + byte_off as usize) as *const *mut JrtObjectHeader;
-                // SAFETY: Cranelift's stack map guarantees `caller_sp + byte_off` holds a
-                // live GC reference slot in the caller's active stack frame.
-                let obj = unsafe { *slot_addr };
-                mark_object(obj, worklist);
-            }
-        }
+        mark_frame(state, caller_fp, ret_pc, worklist);
         true
     });
     if state.stress_interval.unwrap_or(0) > 0 {
@@ -1876,6 +2047,62 @@ fn mark_frames(state: &GcState, stack_top_fp: usize, entry_fp: usize, worklist: 
             "the frame chain from the entry frame ends at the stack's top"
         );
     }
+}
+
+/// Marks the references of the frame `fp` at the call that returns to `ret_pc`, and returns
+/// whether that call has a stack map.
+fn mark_frame(state: &GcState, fp: usize, ret_pc: usize, worklist: &mut Worklist) -> bool {
+    let Ok(idx) = state.safepoints.binary_search_by_key(&ret_pc, |s| s.pc) else {
+        return false;
+    };
+    let entry = state.safepoints[idx];
+    let sp = fp - (entry.frame_span as usize);
+    let start = entry.offsets_start as usize;
+    let end = start + (entry.offsets_len as usize);
+    for &byte_off in &state.safepoint_offsets[start..end] {
+        let slot_addr = (sp + byte_off as usize) as *const *mut JrtObjectHeader;
+        // SAFETY: Cranelift's stack map guarantees `sp + byte_off` holds a live GC reference
+        // slot in the caller's active stack frame.
+        let obj = unsafe { *slot_addr };
+        mark_object(obj, worklist);
+    }
+    true
+}
+
+/// Marks the frames of the running stack from `entry_fp`, over each stretch of C. Where there is
+/// one, every run of frames must end where it is meant to, and every call to C that has a stack
+/// map must be found: a root lost here would be lost in silence.
+fn mark_running_frames(state: &GcState, entry_fp: usize, worklist: &mut Worklist) {
+    if !in_callback() {
+        mark_frames(state, state.stack_top_fp, entry_fp, worklist);
+        return;
+    }
+    let worklist = std::cell::RefCell::new(worklist);
+    walk_segments(
+        state.stack_top_fp,
+        entry_fp,
+        |top, entry| {
+            let end = walk_frames(top, entry, |caller_fp, ret_pc| {
+                mark_frame(state, caller_fp, ret_pc, &mut worklist.borrow_mut());
+                true
+            });
+            assert!(
+                end == top,
+                "a run of frames ends where C was entered or called"
+            );
+            true
+        },
+        |segment| {
+            let found = mark_frame(
+                state,
+                segment.java_fp,
+                segment.return_address,
+                &mut worklist.borrow_mut(),
+            );
+            assert!(found || !segment.has_map, "the call to C has its stack map");
+            true
+        },
+    );
 }
 
 /// Marks the slots of one stack's shadow-root list, from `frame` down.
@@ -1904,6 +2131,9 @@ fn assert_no_lock(word: u32) {
 }
 
 fn collect_locked(state: &mut GcState, entry_fp: usize) {
+    if state.stress_interval.unwrap_or(0) > 0 {
+        audit_string_hashes(state);
+    }
     if state.collections == 0 {
         crate::stack_trace::decode_frame_table();
     }
@@ -1918,8 +2148,14 @@ fn collect_locked(state: &mut GcState, entry_fp: usize) {
 
     // Mark the running stack's frames and shadow roots, then those of every suspended task, and
     // the objects the scheduler holds.
-    mark_frames(state, state.stack_top_fp, entry_fp, &mut worklist);
+    mark_running_frames(state, entry_fp, &mut worklist);
     mark_shadow_roots(state.top_frame, &mut worklist);
+    let stubs = STUB_ROOTS.load(Ordering::Relaxed);
+    if !stubs.is_null() {
+        // SAFETY: Only `set_stub_roots` stores here, a `StubRoots`.
+        let stubs: StubRoots = unsafe { std::mem::transmute(stubs) };
+        stubs(&mut |obj| mark_object(obj, &mut worklist));
+    }
     if let Some(tasks) = crate::tasks::cooperative() {
         (tasks.roots)(&mut |root| match root {
             TaskRoot::Stack {
@@ -1981,17 +2217,10 @@ fn collect_locked(state: &mut GcState, entry_fp: usize) {
             }
         });
     }
-    // A push the allocator refused left a marked object unqueued, so its children may be
-    // unmarked; a pass over the marked objects traces them. A pass that overflows again has
-    // marked at least one object the one before had not, so there are at most as many passes
-    // as live objects, and in practice one.
-    while worklist.overflowed {
-        worklist.overflowed = false;
-        for_each_marked_object(state, |obj| {
-            // SAFETY: Marked objects are live GC objects with valid records.
-            unsafe { worklist.trace_children(obj) };
-            worklist.drain(&mut peak);
-        });
+    trace_overflowed(state, &mut worklist, &mut peak);
+
+    if let Some(paths) = state.references.paths {
+        (paths.process)(state, &mut worklist, &mut peak);
     }
 
     // An entry for a string nothing reaches goes before the sweep frees the string.
@@ -2118,6 +2347,21 @@ fn collect_locked(state: &mut GcState, entry_fp: usize) {
         .min(state.heap_max);
     state.sync_fast_threshold();
     state.collections += 1;
+}
+
+/// Traces what the pushes the allocator refused left out. Such a push leaves its object marked
+/// but unqueued, so its children may be unmarked; a pass over the marked objects traces them. A
+/// pass that overflows again has marked at least one object the one before had not, so there are
+/// at most as many passes as live objects, and in practice one.
+fn trace_overflowed(state: &GcState, worklist: &mut Worklist, peak: &mut usize) {
+    while worklist.overflowed {
+        worklist.overflowed = false;
+        for_each_marked_object(state, |obj| {
+            // SAFETY: Marked objects are live GC objects with valid records.
+            unsafe { worklist.trace_children(obj) };
+            worklist.drain(peak);
+        });
+    }
 }
 
 /// The mark phase's worklist. It never asks the allocator for memory it cannot do without: a
@@ -2406,6 +2650,11 @@ pub unsafe extern "C" fn jrt_alloc_object(meta: *const ClassMeta) -> *mut JrtObj
     );
     // SAFETY: Caller guarantees `meta` is a valid `ClassMeta` pointer.
     unsafe { crate::proof_checks::check_counted(meta) };
+    debug_assert!(
+        // SAFETY: As above.
+        unsafe { (*meta).flags } & CLASS_FLAG_STRING == 0,
+        "a string is allocated by `write_string_header`'s callers, which clear its hash"
+    );
     // SAFETY: Caller guarantees `meta` is a valid `ClassMeta` pointer.
     let size =
         unsafe { (*meta).instance_size as usize }.max(std::mem::size_of::<JrtObjectHeader>());
@@ -2587,7 +2836,69 @@ unsafe fn write_string_header(obj: *mut JrtObjectHeader, meta: *const ClassMeta,
         let hdr = obj as *mut JrtStringHeader;
         (*hdr).class_meta = meta;
         (*hdr).length = i32::try_from(len).expect("string length fits in i32");
+        // Every string gets its header here, so none starts with a stale hash.
+        (*hdr).hash = 0;
     }
+}
+
+/// `String.hashCode()` of `units`. Long texts go several units a step, so that the multiplications
+/// within a step don't wait for each other.
+pub(crate) fn string_hash(units: &[u16]) -> i32 {
+    let (mut h, mut rest) = (0, units);
+    if rest.len() >= 32 {
+        (h, rest) = hash_steps::<16>(h, rest);
+    }
+    if rest.len() >= 4 {
+        (h, rest) = hash_steps::<4>(h, rest);
+    }
+    rest.iter()
+        .fold(h, |h, &u| h.wrapping_mul(31).wrapping_add(i32::from(u)))
+}
+
+/// Hashes the whole blocks of `N` units onto `h`, and returns the units left over.
+#[inline(always)]
+fn hash_steps<const N: usize>(mut h: i32, units: &[u16]) -> (i32, &[u16]) {
+    // 31 to the powers N-1 down to 0.
+    let powers: [i32; N] = const {
+        let mut powers = [1_i32; N];
+        let mut i = N - 1;
+        while i > 0 {
+            powers[i - 1] = powers[i].wrapping_mul(31);
+            i -= 1;
+        }
+        powers
+    };
+    let (blocks, rest) = units.as_chunks::<N>();
+    for block in blocks {
+        let sum = block.iter().zip(&powers).fold(0_i32, |sum, (&u, &power)| {
+            sum.wrapping_add(i32::from(u).wrapping_mul(power))
+        });
+        h = h.wrapping_mul(powers[0].wrapping_mul(31)).wrapping_add(sum);
+    }
+    (h, rest)
+}
+
+/// Computes every stored string hash again, and panics on one that is wrong.
+fn audit_string_hashes(state: &GcState) {
+    for_each_object(state, |slot| {
+        // SAFETY: The walk gives only headers of carved slots and live large objects, and an
+        // allocated one holds an object whose header is written before the next collection.
+        unsafe {
+            if !matches!((*slot).state, SLOT_UNMARKED | SLOT_MARKED) {
+                return;
+            }
+            let obj = header_to_payload(slot);
+            let meta = (*obj).class_meta;
+            if meta.is_null() || (*meta).flags & CLASS_FLAG_STRING == 0 {
+                return;
+            }
+            let stored = (*(obj as *const JrtStringHeader)).hash;
+            if stored != 0 {
+                let computed = string_hash(string_utf16_slice(obj));
+                assert_eq!(stored, computed, "a string holds a wrong hash");
+            }
+        }
+    });
 }
 
 /// Allocates a `java.lang.String` holding code units `begin..end` of a string or `char[]`.
@@ -2853,6 +3164,8 @@ pub fn reset_runtime() {
     with_gc(|state| {
         JRT_PENDING_EXCEPTION.store(ptr::null_mut(), Ordering::Relaxed);
         JRT_STACK_LIMIT.store(0, Ordering::Relaxed);
+        C_SEGMENTS.store(ptr::null_mut(), Ordering::Relaxed);
+        STUB_ROOTS.store(ptr::null_mut(), Ordering::Relaxed);
         JRT_GC_ALLOC.reset();
         LAST_IDENTITY_HASH.store(0, Ordering::Relaxed);
         // Replacing `*state` invokes `GcState::drop`, freeing all slabs and large objects.
@@ -2866,6 +3179,33 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_string_hash_in_steps_equals_the_hash_one_unit_at_a_time() {
+        let units: Vec<u16> = (0..5000_u32)
+            .map(|i| (i.wrapping_mul(40_503) >> 3) as u16)
+            .collect();
+        for length in (0..200).chain([4095, 4096, 4999, 5000]) {
+            let text = &units[..length];
+            let one_at_a_time = text
+                .iter()
+                .fold(0_i32, |h, &u| h.wrapping_mul(31).wrapping_add(i32::from(u)));
+            assert_eq!(string_hash(text), one_at_a_time, "length {length}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a string holds a wrong hash")]
+    fn a_collection_under_stress_finds_a_wrong_stored_hash() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_runtime();
+        with_gc(|state| state.exception_metas.string = &raw const TEST_STRING_META);
+        let string = alloc_string_from_utf16(&[u16::from(b'a')]);
+        // SAFETY: `string` is a live string of one unit.
+        unsafe { (*string.cast::<JrtStringHeader>()).hash = 1 };
+        set_stress_interval(1);
+        with_gc(|state| audit_string_hashes(state));
+    }
 
     #[test]
     fn mark_sweep_reclaims_unreachable_and_keeps_rooted_objects() {
@@ -3834,7 +4174,7 @@ mod tests {
         let garbage: Vec<_> = (0..8).map(|_| alloc_or_null(&PLAIN_META)).collect();
         assert_eq!(with_gc(|s| s.mark_stack.capacity()), 0);
 
-        crate::rust_heap::refusing(|| jrt_gc_collect());
+        crate::rust_heap::refusing(jrt_gc_collect);
 
         assert_eq!(with_gc(|s| s.mark_stack.capacity()), 0);
         // SAFETY: Every pointer is a payload the heap handed out.

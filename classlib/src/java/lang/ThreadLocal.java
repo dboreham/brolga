@@ -312,16 +312,13 @@ public class ThreadLocal<T> extends Object {
 
     /**
      * The values a new thread starts with: the inheritable ones of {@code parent}, each through
-     * its {@code childValue}; null when there are none.
+     * its {@code childValue}.
      */
     static Object[] inherited(Object[] parent) {
-        Object[] child = null;
-        for (int i = 0; i < parent.length; i++) {
-            if (parent[i] instanceof InheritableThreadLocal.Inherited<?> entry) {
-                if (child == null) {
-                    child = new Object[parent.length];
-                }
-                child[i] = entry.child();
+        Object[] child = parent.clone();
+        for (int i = 0; i < child.length; i++) {
+            if (child[i] != null) {
+                child[i] = ((InheritableThreadLocal.Inherited<?>) child[i]).child();
             }
         }
         return child;

@@ -56,16 +56,16 @@ public class CheckedInputStream extends FilterInputStream {
 
     @Override
     public long skip(long nbytes) throws IOException {
-        // Skipped bytes go through read, so they are checksummed and an override of read sees them.
-        byte[] b = new byte[512];
-        long skipped = 0;
-        while (skipped < nbytes) {
-            int count = read(b, 0, (int) Math.min(nbytes - skipped, b.length));
-            if (count == -1) {
+        // Skipped bytes go through read, which adds them to the checksum.
+        byte[] scratch = new byte[512];
+        long left = nbytes;
+        while (left > 0) {
+            int got = read(scratch, 0, (int) Math.min(left, scratch.length));
+            if (got < 0) {
                 break;
             }
-            skipped += count;
+            left -= got;
         }
-        return skipped;
+        return nbytes - left;
     }
 }

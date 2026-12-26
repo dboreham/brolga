@@ -1,5 +1,6 @@
 package java.util.logging;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
@@ -30,26 +31,31 @@ public class StreamHandler extends Handler {
         wroteHead = false;
     }
 
+    /** Formats without this handler's lock, and writes and remembers the head under it. */
     @Override
-    public synchronized void publish(LogRecord record) {
+    public void publish(LogRecord record) {
         if (!isLoggable(record)) {
             return;
         }
-        String message;
+        Formatter formatter = getFormatter();
+        int failure = ErrorManager.FORMAT_FAILURE;
         try {
-            message = getFormatter().format(record);
-        } catch (Exception e) {
-            reportError(null, e, ErrorManager.FORMAT_FAILURE);
-            return;
-        }
-        try {
-            if (!wroteHead) {
-                writer.write(getFormatter().getHead(this));
-                wroteHead = true;
+            String text = formatter.format(record);
+            failure = ErrorManager.WRITE_FAILURE;
+            synchronized (this) {
+                writeHead(formatter);
+                writer.write(text);
             }
-            writer.write(message);
         } catch (Exception e) {
-            reportError(null, e, ErrorManager.WRITE_FAILURE);
+            reportError(null, e, failure);
+        }
+    }
+
+    /** Writes the formatter's head, unless the current stream has it already. */
+    private void writeHead(Formatter formatter) throws IOException {
+        if (!wroteHead) {
+            writer.write(formatter.getHead(this));
+            wroteHead = true;
         }
     }
 
@@ -79,11 +85,10 @@ public class StreamHandler extends Handler {
         if (writer == null) {
             return;
         }
+        Formatter formatter = getFormatter();
         try {
-            if (!wroteHead) {
-                writer.write(getFormatter().getHead(this));
-            }
-            writer.write(getFormatter().getTail(this));
+            writeHead(formatter);
+            writer.write(formatter.getTail(this));
             writer.flush();
             writer.close();
         } catch (Exception e) {

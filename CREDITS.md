@@ -11,3 +11,7 @@ The history before 0.1 is in a private archive, so this file credits the people,
 ## TeaVM
 
 The class library in `classlib/` comes from [TeaVM](https://www.teavm.org/). Its terms are in [`classlib/LICENSE`](classlib/LICENSE) and [`classlib/NOTICE`](classlib/NOTICE), and the README's [License](README.md#license) section covers the other third-party code.
+
+## zlib
+
+The decompressor in `jstdlib/brolga/internal/` is [zlib](https://zlib.net/) 1.3.1's `inflate` and `inftrees` translated to Java. zlib is by Jean-loup Gailly and Mark Adler. Its notice is at the top of each translated file and in [`jstdlib/NOTICE`](jstdlib/NOTICE).

@@ -66,6 +66,10 @@ public abstract class AbstractQueue<E> extends AbstractCollection<E> implements 
 
     @Override
     public boolean addAll(Collection<? extends E> c) {
+        // brolgac: documented; a queue added to itself would never come to its end.
+        if (c == this) {
+            throw new IllegalArgumentException();
+        }
         boolean oneAdded = false;
         for (Iterator<? extends E> iter = c.iterator(); iter.hasNext();) {
             oneAdded |= add(iter.next());

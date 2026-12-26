@@ -30,6 +30,7 @@ import java.util.function.IntToDoubleFunction;
 import java.util.function.IntToLongFunction;
 import java.util.function.IntUnaryOperator;
 import java.util.function.LongBinaryOperator;
+import java.util.function.Predicate;
 import java.util.stream.DoubleStream;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
@@ -87,99 +88,123 @@ public final class Arrays {
         return result;
     }
 
+    @SuppressWarnings("unchecked")
     public static <T> T[] copyOf(T[] original, int newLength) {
-        @SuppressWarnings("unchecked")
-        T[] result = (T[]) newArray(original.getClass(), newLength);
-        System.arraycopy(original, 0, result, 0, Math.min(newLength, original.length));
-        return result;
+        return copyOf(original, newLength, (Class<? extends T[]>) original.getClass());
     }
 
     @SuppressWarnings("unchecked")
     public static <T, U> T[] copyOf(U[] original, int newLength, Class<? extends T[]> cls) {
-        Object[] result = newArray(cls, newLength);
-        System.arraycopy(original, 0, result, 0, Math.min(newLength, original.length));
-        return (T[]) result;
+        T[] copy = (T[]) newArray(cls, newLength);
+        System.arraycopy(original, 0, copy, 0, Math.min(newLength, original.length));
+        return copy;
     }
 
     public static boolean[] copyOfRange(boolean[] array, int from, int to) {
-        boolean[] result = new boolean[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, result, 0, Math.min(to, array.length) - from);
-        return result;
+        boolean[] copy = new boolean[checkCopyOfRange(from, to)];
+        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        return copy;
     }
 
     public static byte[] copyOfRange(byte[] array, int from, int to) {
-        byte[] result = new byte[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, result, 0, Math.min(to, array.length) - from);
-        return result;
+        byte[] copy = new byte[checkCopyOfRange(from, to)];
+        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        return copy;
     }
 
     public static char[] copyOfRange(char[] array, int from, int to) {
-        char[] result = new char[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, result, 0, Math.min(to, array.length) - from);
-        return result;
+        char[] copy = new char[checkCopyOfRange(from, to)];
+        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        return copy;
     }
 
     public static short[] copyOfRange(short[] array, int from, int to) {
-        short[] result = new short[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, result, 0, Math.min(to, array.length) - from);
-        return result;
+        short[] copy = new short[checkCopyOfRange(from, to)];
+        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        return copy;
     }
 
     public static int[] copyOfRange(int[] array, int from, int to) {
-        int[] result = new int[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, result, 0, Math.min(to, array.length) - from);
-        return result;
+        int[] copy = new int[checkCopyOfRange(from, to)];
+        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        return copy;
     }
 
     public static long[] copyOfRange(long[] array, int from, int to) {
-        long[] result = new long[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, result, 0, Math.min(to, array.length) - from);
-        return result;
+        long[] copy = new long[checkCopyOfRange(from, to)];
+        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        return copy;
     }
 
     public static float[] copyOfRange(float[] array, int from, int to) {
-        float[] result = new float[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, result, 0, Math.min(to, array.length) - from);
-        return result;
+        float[] copy = new float[checkCopyOfRange(from, to)];
+        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        return copy;
     }
 
     public static double[] copyOfRange(double[] array, int from, int to) {
-        double[] result = new double[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, result, 0, Math.min(to, array.length) - from);
-        return result;
+        double[] copy = new double[checkCopyOfRange(from, to)];
+        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        return copy;
     }
 
+    @SuppressWarnings("unchecked")
     public static <T> T[] copyOfRange(T[] original, int from, int to) {
-        @SuppressWarnings("unchecked")
-        T[] result = (T[]) newArray(original.getClass(), checkCopyOfRange(from, to));
-        System.arraycopy(original, from, result, 0, Math.min(to, original.length) - from);
-        return result;
+        return copyOfRange(original, from, to, (Class<? extends T[]>) original.getClass());
     }
 
     @SuppressWarnings("unchecked")
     public static <T, U> T[] copyOfRange(U[] original, int from, int to, Class<? extends T[]> newType) {
-        Object[] result = newArray(newType, checkCopyOfRange(from, to));
-        System.arraycopy(original, from, result, 0, Math.min(to, original.length) - from);
-        return (T[]) result;
+        int length = checkCopyOfRange(from, to);
+        T[] copy = (T[]) newArray(newType, length);
+        System.arraycopy(original, from, copy, 0, Math.min(length, original.length - from));
+        return copy;
     }
 
-    /** The length of the copy {@code copyOfRange} makes, or the JDK's exception when it is negative. */
+    /**
+     * The length of the copy {@code copyOfRange} makes. The JVM refuses a range as reversed when this number is
+     * negative, also when it has only wrapped around, and leaves every other bad range to the copy.
+     */
     private static int checkCopyOfRange(int from, int to) {
-        if (from > to) {
+        int length = to - from;
+        if (length < 0) {
             throw new IllegalArgumentException(from + " > " + to);
         }
-        return to - from;
+        return length;
     }
 
     /** Checks the requested half-open range before an array operation. */
     private static void checkArrayRange(int length, int fromIndex, int toIndex) {
-        if (fromIndex <= toIndex && fromIndex >= 0 && toIndex <= length) {
-            return;
+        if (fromIndex < 0 || fromIndex > toIndex || toIndex > length) {
+            throw arrayRangeError(fromIndex, toIndex);
         }
+    }
+
+    // What to throw for a range that checkArrayRange refuses. A reversed range is reported first.
+    private static RuntimeException arrayRangeError(int fromIndex, int toIndex) {
         if (fromIndex > toIndex) {
-            throw new IllegalArgumentException("fromIndex(" + fromIndex + ") > toIndex(" + toIndex + ")");
+            return new IllegalArgumentException("fromIndex(" + fromIndex + ") > toIndex(" + toIndex + ")");
         }
-        throw new ArrayIndexOutOfBoundsException(fromIndex < 0 ? fromIndex : toIndex);
+        return new ArrayIndexOutOfBoundsException(fromIndex < 0 ? fromIndex : toIndex);
+    }
+
+    // The range forms of compare name the null array, and brolgac composes no message of its own.
+    // A bad range of a is reported before a null b, as on the JVM.
+    private static NullPointerException nullArrayError(int aLength, int aFromIndex, int aToIndex) {
+        String name = "a";
+        if (aLength >= 0) {
+            checkArrayRange(aLength, aFromIndex, aToIndex);
+            name = "b";
+        }
+        return new NullPointerException("Cannot read the array length because \"" + name + "\" is null");
+    }
+
+    // A stream words a reversed range as its spliterator's origin and fence.
+    private static void checkStreamRange(int length, int origin, int fence) {
+        if (origin > fence) {
+            throw new ArrayIndexOutOfBoundsException("origin(" + origin + ") > fence(" + fence + ")");
+        }
+        checkArrayRange(length, origin, fence);
     }
 
     public static String toString(Object[] a) {
@@ -326,8 +351,17 @@ public final class Arrays {
         return sb.toString();
     }
 
+    // A longer primitive fill is one runtime call, which stores several elements at a time.
+    private static final int LOOP_FILL = 8;
+
+    private static native void fillElements(Object array, int fromIndex, int toIndex, long bits);
+
     public static void fill(long[] a, int fromIndex, int toIndex, long val) {
         checkArrayRange(a.length, fromIndex, toIndex);
+        if (toIndex - fromIndex > LOOP_FILL) {
+            fillElements(a, fromIndex, toIndex, val);
+            return;
+        }
         while (fromIndex < toIndex) {
             a[fromIndex++] = val;
         }
@@ -339,6 +373,10 @@ public final class Arrays {
 
     public static void fill(int[] a, int fromIndex, int toIndex, int val) {
         checkArrayRange(a.length, fromIndex, toIndex);
+        if (toIndex - fromIndex > LOOP_FILL) {
+            fillElements(a, fromIndex, toIndex, val);
+            return;
+        }
         while (fromIndex < toIndex) {
             a[fromIndex++] = val;
         }
@@ -350,6 +388,10 @@ public final class Arrays {
 
     public static void fill(short[] a, int fromIndex, int toIndex, short val) {
         checkArrayRange(a.length, fromIndex, toIndex);
+        if (toIndex - fromIndex > LOOP_FILL) {
+            fillElements(a, fromIndex, toIndex, val);
+            return;
+        }
         while (fromIndex < toIndex) {
             a[fromIndex++] = val;
         }
@@ -361,6 +403,10 @@ public final class Arrays {
 
     public static void fill(char[] a, int fromIndex, int toIndex, char val) {
         checkArrayRange(a.length, fromIndex, toIndex);
+        if (toIndex - fromIndex > LOOP_FILL) {
+            fillElements(a, fromIndex, toIndex, val);
+            return;
+        }
         while (fromIndex < toIndex) {
             a[fromIndex++] = val;
         }
@@ -372,6 +418,10 @@ public final class Arrays {
 
     public static void fill(byte[] a, int fromIndex, int toIndex, byte val) {
         checkArrayRange(a.length, fromIndex, toIndex);
+        if (toIndex - fromIndex > LOOP_FILL) {
+            fillElements(a, fromIndex, toIndex, val);
+            return;
+        }
         while (fromIndex < toIndex) {
             a[fromIndex++] = val;
         }
@@ -383,6 +433,10 @@ public final class Arrays {
 
     public static void fill(boolean[] a, int fromIndex, int toIndex, boolean val) {
         checkArrayRange(a.length, fromIndex, toIndex);
+        if (toIndex - fromIndex > LOOP_FILL) {
+            fillElements(a, fromIndex, toIndex, val ? 1 : 0);
+            return;
+        }
         while (fromIndex < toIndex) {
             a[fromIndex++] = val;
         }
@@ -394,6 +448,10 @@ public final class Arrays {
 
     public static void fill(float[] a, int fromIndex, int toIndex, float val) {
         checkArrayRange(a.length, fromIndex, toIndex);
+        if (toIndex - fromIndex > LOOP_FILL) {
+            fillElements(a, fromIndex, toIndex, Float.floatToRawIntBits(val));
+            return;
+        }
         while (fromIndex < toIndex) {
             a[fromIndex++] = val;
         }
@@ -405,6 +463,10 @@ public final class Arrays {
 
     public static void fill(double[] a, int fromIndex, int toIndex, double val) {
         checkArrayRange(a.length, fromIndex, toIndex);
+        if (toIndex - fromIndex > LOOP_FILL) {
+            fillElements(a, fromIndex, toIndex, Double.doubleToRawLongBits(val));
+            return;
+        }
         while (fromIndex < toIndex) {
             a[fromIndex++] = val;
         }
@@ -427,450 +489,65 @@ public final class Arrays {
 
     public static void sort(int[] a, int fromIndex, int toIndex) {
         checkArrayRange(a.length, fromIndex, toIndex);
-        int[] subarray = new int[toIndex - fromIndex];
-        for (int i = fromIndex; i < toIndex; ++i) {
-            subarray[i - fromIndex] = a[i];
-        }
-        sort(subarray);
-        for (int i = fromIndex; i < toIndex; ++i) {
-            a[i] = subarray[i - fromIndex];
-        }
+        PrimitiveSort.sort(a, fromIndex, toIndex);
     }
 
     public static void sort(int[] a) {
-        if (a.length == 0) {
-            return;
-        }
-        int[] first = a;
-        int[] second = new int[a.length];
-        int chunkSize = 1;
-        while (chunkSize < a.length) {
-            for (int from = 0, to; from < first.length; from = to) {
-                int split = from + Math.min(chunkSize, first.length - from);
-                to = split + Math.min(chunkSize, first.length - split);
-                merge(first, second, from, split, to);
-            }
-            int[] tmp = first;
-            first = second;
-            second = tmp;
-            chunkSize = chunkSize < first.length - chunkSize ? chunkSize * 2 : first.length;
-        }
-        if (first != a) {
-            for (int i = 0; i < first.length; ++i) {
-                second[i] = first[i];
-            }
-        }
-    }
-
-    private static void merge(int[] a, int[] b, int from, int split, int to) {
-        int index = from;
-        int from2 = split;
-        while (true) {
-            if (from == split) {
-                while (from2 < to) {
-                    b[index++] = a[from2++];
-                }
-                break;
-            } else if (from2 == to) {
-                while (from < split) {
-                    b[index++] = a[from++];
-                }
-                break;
-            }
-            int p = a[from];
-            int q = a[from2];
-            if (p <= q) {
-                b[index++] = p;
-                ++from;
-            } else {
-                b[index++] = q;
-                ++from2;
-            }
-        }
+        PrimitiveSort.sort(a, 0, a.length);
     }
 
     public static void sort(long[] a, int fromIndex, int toIndex) {
         checkArrayRange(a.length, fromIndex, toIndex);
-        long[] subarray = new long[toIndex - fromIndex];
-        for (int i = fromIndex; i < toIndex; ++i) {
-            subarray[i - fromIndex] = a[i];
-        }
-        sort(subarray);
-        for (int i = fromIndex; i < toIndex; ++i) {
-            a[i] = subarray[i - fromIndex];
-        }
+        PrimitiveSort.sort(a, fromIndex, toIndex);
     }
 
     public static void sort(long[] a) {
-        if (a.length == 0) {
-            return;
-        }
-        long[] first = a;
-        long[] second = new long[a.length];
-        int chunkSize = 1;
-        while (chunkSize < a.length) {
-            for (int from = 0, to; from < first.length; from = to) {
-                int split = from + Math.min(chunkSize, first.length - from);
-                to = split + Math.min(chunkSize, first.length - split);
-                merge(first, second, from, split, to);
-            }
-            long[] tmp = first;
-            first = second;
-            second = tmp;
-            chunkSize = chunkSize < first.length - chunkSize ? chunkSize * 2 : first.length;
-        }
-        if (first != a) {
-            for (int i = 0; i < first.length; ++i) {
-                second[i] = first[i];
-            }
-        }
-    }
-
-    private static void merge(long[] a, long[] b, int from, int split, int to) {
-        int index = from;
-        int from2 = split;
-        while (true) {
-            if (from == split) {
-                while (from2 < to) {
-                    b[index++] = a[from2++];
-                }
-                break;
-            } else if (from2 == to) {
-                while (from < split) {
-                    b[index++] = a[from++];
-                }
-                break;
-            }
-            long p = a[from];
-            long q = a[from2];
-            if (p <= q) {
-                b[index++] = p;
-                ++from;
-            } else {
-                b[index++] = q;
-                ++from2;
-            }
-        }
+        PrimitiveSort.sort(a, 0, a.length);
     }
 
     public static void sort(short[] a, int fromIndex, int toIndex) {
         checkArrayRange(a.length, fromIndex, toIndex);
-        short[] subarray = new short[toIndex - fromIndex];
-        for (int i = fromIndex; i < toIndex; ++i) {
-            subarray[i - fromIndex] = a[i];
-        }
-        sort(subarray);
-        for (int i = fromIndex; i < toIndex; ++i) {
-            a[i] = subarray[i - fromIndex];
-        }
+        PrimitiveSort.sort(a, fromIndex, toIndex);
     }
 
     public static void sort(short[] a) {
-        if (a.length == 0) {
-            return;
-        }
-        short[] first = a;
-        short[] second = new short[a.length];
-        int chunkSize = 1;
-        while (chunkSize < a.length) {
-            for (int from = 0, to; from < first.length; from = to) {
-                int split = from + Math.min(chunkSize, first.length - from);
-                to = split + Math.min(chunkSize, first.length - split);
-                merge(first, second, from, split, to);
-            }
-            short[] tmp = first;
-            first = second;
-            second = tmp;
-            chunkSize = chunkSize < first.length - chunkSize ? chunkSize * 2 : first.length;
-        }
-        if (first != a) {
-            for (int i = 0; i < first.length; ++i) {
-                second[i] = first[i];
-            }
-        }
-    }
-
-    private static void merge(short[] a, short[] b, int from, int split, int to) {
-        int index = from;
-        int from2 = split;
-        while (true) {
-            if (from == split) {
-                while (from2 < to) {
-                    b[index++] = a[from2++];
-                }
-                break;
-            } else if (from2 == to) {
-                while (from < split) {
-                    b[index++] = a[from++];
-                }
-                break;
-            }
-            short p = a[from];
-            short q = a[from2];
-            if (p <= q) {
-                b[index++] = p;
-                ++from;
-            } else {
-                b[index++] = q;
-                ++from2;
-            }
-        }
+        PrimitiveSort.sort(a, 0, a.length);
     }
 
     public static void sort(char[] a, int fromIndex, int toIndex) {
         checkArrayRange(a.length, fromIndex, toIndex);
-        char[] subarray = new char[toIndex - fromIndex];
-        for (int i = fromIndex; i < toIndex; ++i) {
-            subarray[i - fromIndex] = a[i];
-        }
-        sort(subarray);
-        for (int i = fromIndex; i < toIndex; ++i) {
-            a[i] = subarray[i - fromIndex];
-        }
+        PrimitiveSort.sort(a, fromIndex, toIndex);
     }
 
     public static void sort(char[] a) {
-        if (a.length == 0) {
-            return;
-        }
-        char[] first = a;
-        char[] second = new char[a.length];
-        int chunkSize = 1;
-        while (chunkSize < a.length) {
-            for (int from = 0, to; from < first.length; from = to) {
-                int split = from + Math.min(chunkSize, first.length - from);
-                to = split + Math.min(chunkSize, first.length - split);
-                merge(first, second, from, split, to);
-            }
-            char[] tmp = first;
-            first = second;
-            second = tmp;
-            chunkSize = chunkSize < first.length - chunkSize ? chunkSize * 2 : first.length;
-        }
-        if (first != a) {
-            for (int i = 0; i < first.length; ++i) {
-                second[i] = first[i];
-            }
-        }
-    }
-
-    private static void merge(char[] a, char[] b, int from, int split, int to) {
-        int index = from;
-        int from2 = split;
-        while (true) {
-            if (from == split) {
-                while (from2 < to) {
-                    b[index++] = a[from2++];
-                }
-                break;
-            } else if (from2 == to) {
-                while (from < split) {
-                    b[index++] = a[from++];
-                }
-                break;
-            }
-            char p = a[from];
-            char q = a[from2];
-            if (p <= q) {
-                b[index++] = p;
-                ++from;
-            } else {
-                b[index++] = q;
-                ++from2;
-            }
-        }
+        PrimitiveSort.sort(a, 0, a.length);
     }
 
     public static void sort(byte[] a, int fromIndex, int toIndex) {
         checkArrayRange(a.length, fromIndex, toIndex);
-        byte[] subarray = new byte[toIndex - fromIndex];
-        for (int i = fromIndex; i < toIndex; ++i) {
-            subarray[i - fromIndex] = a[i];
-        }
-        sort(subarray);
-        for (int i = fromIndex; i < toIndex; ++i) {
-            a[i] = subarray[i - fromIndex];
-        }
+        PrimitiveSort.sort(a, fromIndex, toIndex);
     }
 
     public static void sort(byte[] a) {
-        if (a.length == 0) {
-            return;
-        }
-        byte[] first = a;
-        byte[] second = new byte[a.length];
-        int chunkSize = 1;
-        while (chunkSize < a.length) {
-            for (int from = 0, to; from < first.length; from = to) {
-                int split = from + Math.min(chunkSize, first.length - from);
-                to = split + Math.min(chunkSize, first.length - split);
-                merge(first, second, from, split, to);
-            }
-            byte[] tmp = first;
-            first = second;
-            second = tmp;
-            chunkSize = chunkSize < first.length - chunkSize ? chunkSize * 2 : first.length;
-        }
-        if (first != a) {
-            for (int i = 0; i < first.length; ++i) {
-                second[i] = first[i];
-            }
-        }
-    }
-
-    private static void merge(byte[] a, byte[] b, int from, int split, int to) {
-        int index = from;
-        int from2 = split;
-        while (true) {
-            if (from == split) {
-                while (from2 < to) {
-                    b[index++] = a[from2++];
-                }
-                break;
-            } else if (from2 == to) {
-                while (from < split) {
-                    b[index++] = a[from++];
-                }
-                break;
-            }
-            byte p = a[from];
-            byte q = a[from2];
-            if (p <= q) {
-                b[index++] = p;
-                ++from;
-            } else {
-                b[index++] = q;
-                ++from2;
-            }
-        }
+        PrimitiveSort.sort(a, 0, a.length);
     }
 
     public static void sort(float[] a, int fromIndex, int toIndex) {
         checkArrayRange(a.length, fromIndex, toIndex);
-        float[] subarray = new float[toIndex - fromIndex];
-        for (int i = fromIndex; i < toIndex; ++i) {
-            subarray[i - fromIndex] = a[i];
-        }
-        sort(subarray);
-        for (int i = fromIndex; i < toIndex; ++i) {
-            a[i] = subarray[i - fromIndex];
-        }
+        PrimitiveSort.sort(a, fromIndex, toIndex);
     }
 
     public static void sort(float[] a) {
-        if (a.length == 0) {
-            return;
-        }
-        float[] first = a;
-        float[] second = new float[a.length];
-        int chunkSize = 1;
-        while (chunkSize < a.length) {
-            for (int from = 0, to; from < first.length; from = to) {
-                int split = from + Math.min(chunkSize, first.length - from);
-                to = split + Math.min(chunkSize, first.length - split);
-                merge(first, second, from, split, to);
-            }
-            float[] tmp = first;
-            first = second;
-            second = tmp;
-            chunkSize = chunkSize < first.length - chunkSize ? chunkSize * 2 : first.length;
-        }
-        if (first != a) {
-            for (int i = 0; i < first.length; ++i) {
-                second[i] = first[i];
-            }
-        }
-    }
-
-    private static void merge(float[] a, float[] b, int from, int split, int to) {
-        int index = from;
-        int from2 = split;
-        while (true) {
-            if (from == split) {
-                while (from2 < to) {
-                    b[index++] = a[from2++];
-                }
-                break;
-            } else if (from2 == to) {
-                while (from < split) {
-                    b[index++] = a[from++];
-                }
-                break;
-            }
-            float p = a[from];
-            float q = a[from2];
-            if (Float.compare(p, q) <= 0) {
-                b[index++] = p;
-                ++from;
-            } else {
-                b[index++] = q;
-                ++from2;
-            }
-        }
+        PrimitiveSort.sort(a, 0, a.length);
     }
 
     public static void sort(double[] a, int fromIndex, int toIndex) {
         checkArrayRange(a.length, fromIndex, toIndex);
-        double[] subarray = new double[toIndex - fromIndex];
-        for (int i = fromIndex; i < toIndex; ++i) {
-            subarray[i - fromIndex] = a[i];
-        }
-        sort(subarray);
-        for (int i = fromIndex; i < toIndex; ++i) {
-            a[i] = subarray[i - fromIndex];
-        }
+        PrimitiveSort.sort(a, fromIndex, toIndex);
     }
 
     public static void sort(double[] a) {
-        if (a.length == 0) {
-            return;
-        }
-        double[] first = a;
-        double[] second = new double[a.length];
-        int chunkSize = 1;
-        while (chunkSize < a.length) {
-            for (int from = 0, to; from < first.length; from = to) {
-                int split = from + Math.min(chunkSize, first.length - from);
-                to = split + Math.min(chunkSize, first.length - split);
-                merge(first, second, from, split, to);
-            }
-            double[] tmp = first;
-            first = second;
-            second = tmp;
-            chunkSize = chunkSize < first.length - chunkSize ? chunkSize * 2 : first.length;
-        }
-        if (first != a) {
-            for (int i = 0; i < first.length; ++i) {
-                second[i] = first[i];
-            }
-        }
-    }
-
-    private static void merge(double[] a, double[] b, int from, int split, int to) {
-        int index = from;
-        int from2 = split;
-        while (true) {
-            if (from == split) {
-                while (from2 < to) {
-                    b[index++] = a[from2++];
-                }
-                break;
-            } else if (from2 == to) {
-                while (from < split) {
-                    b[index++] = a[from++];
-                }
-                break;
-            }
-            double p = a[from];
-            double q = a[from2];
-            if (Double.compare(p, q) <= 0) {
-                b[index++] = p;
-                ++from;
-            } else {
-                b[index++] = q;
-                ++from2;
-            }
-        }
+        PrimitiveSort.sort(a, 0, a.length);
     }
 
     public static void sort(Object[] a) {
@@ -1173,8 +850,8 @@ public final class Arrays {
     }
 
     public static int mismatch(long[] a, int aFromIndex, int aToIndex, long[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1184,8 +861,8 @@ public final class Arrays {
     }
 
     public static boolean equals(long[] a, int aFromIndex, int aToIndex, long[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1222,8 +899,8 @@ public final class Arrays {
     }
 
     public static int mismatch(int[] a, int aFromIndex, int aToIndex, int[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1233,8 +910,8 @@ public final class Arrays {
     }
 
     public static boolean equals(int[] a, int aFromIndex, int aToIndex, int[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1271,8 +948,8 @@ public final class Arrays {
     }
 
     public static int mismatch(short[] a, int aFromIndex, int aToIndex, short[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1282,8 +959,8 @@ public final class Arrays {
     }
 
     public static boolean equals(short[] a, int aFromIndex, int aToIndex, short[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1320,8 +997,8 @@ public final class Arrays {
     }
 
     public static int mismatch(char[] a, int aFromIndex, int aToIndex, char[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1331,8 +1008,8 @@ public final class Arrays {
     }
 
     public static boolean equals(char[] a, int aFromIndex, int aToIndex, char[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1369,8 +1046,8 @@ public final class Arrays {
     }
 
     public static int mismatch(byte[] a, int aFromIndex, int aToIndex, byte[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1380,8 +1057,8 @@ public final class Arrays {
     }
 
     public static boolean equals(byte[] a, int aFromIndex, int aToIndex, byte[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1418,8 +1095,8 @@ public final class Arrays {
     }
 
     public static int mismatch(float[] a, int aFromIndex, int aToIndex, float[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1429,8 +1106,8 @@ public final class Arrays {
     }
 
     public static boolean equals(float[] a, int aFromIndex, int aToIndex, float[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1467,8 +1144,8 @@ public final class Arrays {
     }
 
     public static int mismatch(double[] a, int aFromIndex, int aToIndex, double[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1478,8 +1155,8 @@ public final class Arrays {
     }
 
     public static boolean equals(double[] a, int aFromIndex, int aToIndex, double[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1525,8 +1202,8 @@ public final class Arrays {
     }
 
     public static int mismatch(boolean[] a, int aFromIndex, int aToIndex, boolean[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1536,8 +1213,8 @@ public final class Arrays {
     }
 
     public static boolean equals(boolean[] a, int aFromIndex, int aToIndex, boolean[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1574,8 +1251,8 @@ public final class Arrays {
     }
 
     public static int mismatch(Object[] a, int aFromIndex, int aToIndex, Object[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
@@ -1585,12 +1262,74 @@ public final class Arrays {
     }
 
     public static boolean equals(Object[] a, int aFromIndex, int aToIndex, Object[] b, int bFromIndex, int bToIndex) {
-        checkInBounds(a.length, aFromIndex, aToIndex);
-        checkInBounds(b.length, bFromIndex, bToIndex);
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
 
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
         return aLength == bLength && mismatchImpl(a, aFromIndex, b, bFromIndex, aLength) < 0;
+    }
+
+    // The comparator forms. By probe (fixture ArraysCompare), equals asks about every pair, the same
+    // reference twice included, and mismatch asks only about two different references.
+    public static <T> boolean equals(T[] a, T[] a2, Comparator<? super T> cmp) {
+        Objects.requireNonNull(cmp);
+        if (a == a2) {
+            return true;
+        }
+        return a != null && a2 != null && a.length == a2.length && allEqual(a, 0, a2, 0, a.length, cmp);
+    }
+
+    public static <T> boolean equals(T[] a, int aFromIndex, int aToIndex,
+            T[] b, int bFromIndex, int bToIndex, Comparator<? super T> cmp) {
+        Objects.requireNonNull(cmp);
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
+        }
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int length = aToIndex - aFromIndex;
+        return length == bToIndex - bFromIndex && allEqual(a, aFromIndex, b, bFromIndex, length, cmp);
+    }
+
+    private static <T> boolean allEqual(T[] a, int i, T[] b, int j, int length, Comparator<? super T> cmp) {
+        for (int k = 0; k < length; k++) {
+            if (cmp.compare(a[i + k], b[j + k]) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static <T> int mismatch(T[] a, T[] b, Comparator<? super T> cmp) {
+        Objects.requireNonNull(cmp);
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : 0, 0, 0);
+        }
+        return firstToldApart(a, 0, a.length, b, 0, b.length, cmp);
+    }
+
+    public static <T> int mismatch(T[] a, int aFromIndex, int aToIndex,
+            T[] b, int bFromIndex, int bToIndex, Comparator<? super T> cmp) {
+        Objects.requireNonNull(cmp);
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
+        }
+        checkArrayRange(a.length, aFromIndex, aToIndex);
+        checkArrayRange(b.length, bFromIndex, bToIndex);
+        return firstToldApart(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex, cmp);
+    }
+
+    // The offset of the first pair cmp tells apart, else the shorter length, or -1 for equal lengths.
+    private static <T> int firstToldApart(T[] a, int i, int aEnd, T[] b, int j, int bEnd, Comparator<? super T> cmp) {
+        int shared = Math.min(aEnd - i, bEnd - j);
+        for (int k = nextDifference(a, i, b, j, 0, shared); k < shared;
+                k = nextDifference(a, i, b, j, k + 1, shared)) {
+            if (cmp.compare(a[i + k], b[j + k]) != 0) {
+                return k;
+            }
+        }
+        return aEnd - i == bEnd - j ? -1 : shared;
     }
 
     public static int compare(boolean[] a, boolean[] b) {
@@ -1615,22 +1354,14 @@ public final class Arrays {
 
     public static int compare(boolean[] a, int aFromIndex, int aToIndex,
             boolean[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Boolean.compare(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Boolean.compare(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1657,22 +1388,14 @@ public final class Arrays {
 
     public static int compare(byte[] a, int aFromIndex, int aToIndex,
             byte[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Byte.compare(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Byte.compare(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1699,22 +1422,14 @@ public final class Arrays {
 
     public static int compareUnsigned(byte[] a, int aFromIndex, int aToIndex,
             byte[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Byte.compareUnsigned(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Byte.compareUnsigned(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1741,22 +1456,14 @@ public final class Arrays {
 
     public static int compare(short[] a, int aFromIndex, int aToIndex,
             short[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Short.compare(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Short.compare(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1783,22 +1490,14 @@ public final class Arrays {
 
     public static int compareUnsigned(short[] a, int aFromIndex, int aToIndex,
             short[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Short.compareUnsigned(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Short.compareUnsigned(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1825,22 +1524,14 @@ public final class Arrays {
 
     public static int compare(char[] a, int aFromIndex, int aToIndex,
             char[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Character.compare(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Character.compare(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1867,22 +1558,14 @@ public final class Arrays {
 
     public static int compare(int[] a, int aFromIndex, int aToIndex,
             int[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Integer.compare(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Integer.compare(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1909,22 +1592,14 @@ public final class Arrays {
 
     public static int compareUnsigned(int[] a, int aFromIndex, int aToIndex,
             int[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Integer.compareUnsigned(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Integer.compareUnsigned(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1951,22 +1626,14 @@ public final class Arrays {
 
     public static int compare(long[] a, int aFromIndex, int aToIndex,
             long[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Long.compare(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Long.compare(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -1993,22 +1660,14 @@ public final class Arrays {
 
     public static int compareUnsigned(long[] a, int aFromIndex, int aToIndex,
             long[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Long.compareUnsigned(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Long.compareUnsigned(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -2035,22 +1694,14 @@ public final class Arrays {
 
     public static int compare(float[] a, int aFromIndex, int aToIndex,
             float[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Float.compare(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Float.compare(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -2077,22 +1728,14 @@ public final class Arrays {
 
     public static int compare(double[] a, int aFromIndex, int aToIndex,
             double[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
-        checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
-        checkArrayRange(b.length, bFromIndex, bToIndex);
+        int first = mismatch(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex);
         int aLength = aToIndex - aFromIndex;
         int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            int result = Double.compare(a[aFromIndex + i], b[bFromIndex + i]);
-            if (result != 0) {
-                return result;
-            }
+        if (first >= 0 && first < aLength && first < bLength) {
+            return Double.compare(a[aFromIndex + first], b[bFromIndex + first]);
         }
         return aLength - bLength;
     }
@@ -2112,35 +1755,14 @@ public final class Arrays {
 
     public static <T extends Comparable<? super T>> int compare(T[] a, int aFromIndex,
             int aToIndex, T[] b, int bFromIndex, int bToIndex) {
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
         checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
         checkArrayRange(b.length, bFromIndex, bToIndex);
-        int aLength = aToIndex - aFromIndex;
-        int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            T left = a[aFromIndex + i];
-            T right = b[bFromIndex + i];
-            if (left == right) {
-                continue;
-            }
-            if (left == null) {
-                return -1;
-            }
-            if (right == null) {
-                return 1;
-            }
-            int result = left.compareTo(right);
-            if (result != 0) {
-                return result;
-            }
-        }
-        return aLength - bLength;
+        // The scan never passes one reference as both arguments, so at most one of them is null.
+        return scanRanges(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex,
+                (x, y) -> x == null ? -1 : y == null ? 1 : x.compareTo(y));
     }
 
     public static <T> int compare(T[] a, T[] b, Comparator<? super T> cmp) {
@@ -2161,32 +1783,34 @@ public final class Arrays {
 
     public static <T> int compare(T[] a, int aFromIndex, int aToIndex,
             T[] b, int bFromIndex, int bToIndex, Comparator<? super T> cmp) {
-        if (cmp == null) {
-            throw new NullPointerException();
-        }
-        if (a == null) {
-            throw new NullPointerException("Cannot read the array length because \"a\" is null");
+        Objects.requireNonNull(cmp);
+        if (a == null || b == null) {
+            throw nullArrayError(a == null ? -1 : a.length, aFromIndex, aToIndex);
         }
         checkArrayRange(a.length, aFromIndex, aToIndex);
-        if (b == null) {
-            throw new NullPointerException("Cannot read the array length because \"b\" is null");
-        }
         checkArrayRange(b.length, bFromIndex, bToIndex);
-        int aLength = aToIndex - aFromIndex;
-        int bLength = bToIndex - bFromIndex;
-        int limit = Math.min(aLength, bLength);
-        for (int i = 0; i < limit; ++i) {
-            T left = a[aFromIndex + i];
-            T right = b[bFromIndex + i];
-            if (left == right) {
-                continue;
-            }
-            int result = cmp.compare(left, right);
-            if (result != 0) {
-                return result;
+        return scanRanges(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex, cmp);
+    }
+
+    // The first two different references that cmp tells apart decide, and otherwise the lengths.
+    private static <T> int scanRanges(T[] a, int i, int aEnd, T[] b, int j, int bEnd, Comparator<? super T> cmp) {
+        int shared = Math.min(aEnd - i, bEnd - j);
+        for (int k = nextDifference(a, i, b, j, 0, shared); k < shared;
+                k = nextDifference(a, i, b, j, k + 1, shared)) {
+            int order = cmp.compare(a[i + k], b[j + k]);
+            if (order != 0) {
+                return order;
             }
         }
-        return aLength - bLength;
+        return (aEnd - i) - (bEnd - j);
+    }
+
+    // The first offset from k on at which the two ranges hold different references, or end.
+    private static int nextDifference(Object[] a, int i, Object[] b, int j, int k, int end) {
+        while (k < end && a[i + k] == b[j + k]) {
+            k++;
+        }
+        return k;
     }
 
     public static int hashCode(boolean[] a) {
@@ -2425,6 +2049,40 @@ public final class Arrays {
     /** A new array of the reference array class {@code arrayType}, filled with nulls. */
     static native Object[] newArray(Class<?> arrayType, int length);
 
+    // The indexes below count of the elements filter accepts, followed by count, or null if it
+    // accepts none.
+    @SuppressWarnings("unchecked")
+    static <E> int[] matchingIndexes(Object[] elements, int count, Predicate<? super E> filter) {
+        int[] found = null;
+        int matches = 0;
+        for (int i = 0; i < count; i++) {
+            if (filter.test((E) elements[i])) {
+                if (found == null) {
+                    found = new int[count - i + 1];
+                }
+                found[matches++] = i;
+            }
+        }
+        if (found != null) {
+            found[matches] = count;
+        }
+        return found;
+    }
+
+    // Removes the elements at the indexes matchingIndexes() gave, by moving down each run of
+    // elements between two of them. Returns how many of the count elements remain.
+    static int closeGaps(Object[] elements, int count, int[] gaps) {
+        int kept = gaps[0];
+        for (int i = 0; gaps[i] < count; i++) {
+            int from = gaps[i] + 1;
+            for (int end = gaps[i + 1]; from < end; from++) {
+                elements[kept++] = elements[from];
+            }
+        }
+        Arrays.fill(elements, kept, count, null);
+        return kept;
+    }
+
     public static <T> Spliterator<T> spliterator(T[] array) {
         return Spliterators.spliterator(array, Spliterator.ORDERED | Spliterator.IMMUTABLE);
     }
@@ -2466,7 +2124,7 @@ public final class Arrays {
     }
 
     public static <T> Stream<T> stream(T[] array, int startInclusive, int endExclusive) {
-        checkInBounds(array.length, startInclusive, endExclusive);
+        checkStreamRange(array.length, startInclusive, endExclusive);
         return Stream.__jrtFromRange(array, startInclusive, endExclusive);
     }
 
@@ -2475,7 +2133,7 @@ public final class Arrays {
     }
 
     public static IntStream stream(int[] array, int startInclusive, int endExclusive) {
-        checkInBounds(array.length, startInclusive, endExclusive);
+        checkStreamRange(array.length, startInclusive, endExclusive);
         return IntStream.__jrtFromArray(array, startInclusive, endExclusive);
     }
 
@@ -2484,7 +2142,7 @@ public final class Arrays {
     }
 
     public static LongStream stream(long[] array, int startInclusive, int endExclusive) {
-        checkInBounds(array.length, startInclusive, endExclusive);
+        checkStreamRange(array.length, startInclusive, endExclusive);
         return LongStream.__jrtFromArray(array, startInclusive, endExclusive);
     }
 
@@ -2493,7 +2151,7 @@ public final class Arrays {
     }
 
     public static DoubleStream stream(double[] array, int startInclusive, int endExclusive) {
-        checkInBounds(array.length, startInclusive, endExclusive);
+        checkStreamRange(array.length, startInclusive, endExclusive);
         return DoubleStream.__jrtFromArray(array, startInclusive, endExclusive);
     }
 
@@ -2583,18 +2241,6 @@ public final class Arrays {
         checkArrayRange(array.length, fromIndex, toIndex);
         for (int i = fromIndex + 1; i < toIndex; ++i) {
             array[i] = op.applyAsInt(array[i - 1], array[i]);
-        }
-    }
-
-    private static void checkInBounds(int length, int startInclusive, int endExclusive) {
-        if (startInclusive > endExclusive) {
-            throw new ArrayIndexOutOfBoundsException("origin(" + startInclusive + ") > fence(" + endExclusive + ")");
-        }
-        if (startInclusive < 0) {
-            throw new ArrayIndexOutOfBoundsException(startInclusive);
-        }
-        if (endExclusive > length) {
-            throw new ArrayIndexOutOfBoundsException(endExclusive);
         }
     }
 }

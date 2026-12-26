@@ -30,6 +30,7 @@ public class Executors {
     }
 
     public static ExecutorService newCachedThreadPool(ThreadFactory threadFactory) {
+        // A task is handed straight to an idle thread, or a new thread is made for it.
         return new ThreadPoolExecutor(0, Integer.MAX_VALUE, 60, TimeUnit.SECONDS, new SynchronousQueue<>(),
                 threadFactory);
     }
@@ -40,6 +41,10 @@ public class Executors {
 
     public static ExecutorService newVirtualThreadPerTaskExecutor() {
         return newThreadPerTaskExecutor(Thread.ofVirtual().factory());
+    }
+
+    public static ExecutorService unconfigurableExecutorService(ExecutorService executor) {
+        return new Delegated(Objects.requireNonNull(executor));
     }
 
     public static ThreadFactory defaultThreadFactory() {
@@ -65,13 +70,14 @@ public class Executors {
     }
 
     /**
-     * The single-thread executor: a pool of one thread behind the methods of
-     * {@code ExecutorService} alone, so that a program cannot cast it and give it more threads.
+     * An executor service behind the methods of {@code ExecutorService} alone, so that a program
+     * cannot cast it and change the executor. {@code close} is the interface's default, which
+     * acts through the other methods.
      */
-    private static final class SingleThread implements ExecutorService {
-        private final ExecutorService pool;
+    private static class Delegated implements ExecutorService {
+        final ExecutorService pool;
 
-        SingleThread(ExecutorService pool) {
+        Delegated(ExecutorService pool) {
             this.pool = pool;
         }
 
@@ -142,6 +148,13 @@ public class Executors {
         public <T> T invokeAny(Collection<? extends Callable<T>> tasks, long timeout, TimeUnit unit)
                 throws InterruptedException, ExecutionException, TimeoutException {
             return pool.invokeAny(tasks, timeout, unit);
+        }
+    }
+
+    /** The single-thread executor: a pool of one thread, whose {@code close} is the pool's. */
+    private static final class SingleThread extends Delegated {
+        SingleThread(ExecutorService pool) {
+            super(pool);
         }
 
         @Override

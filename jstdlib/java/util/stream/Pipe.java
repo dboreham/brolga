@@ -10,8 +10,9 @@ import java.util.Spliterator;
  *
  * <p>As on the JVM, a second operation on a stage, or any after close, throws
  * IllegalStateException. Closing the source stage makes a terminal operation on any stage derived
- * from it throw. Arguments are checked before the stage counts as used, except by forEach and
- * forEachOrdered.
+ * from it throw. Arguments are checked before the stage counts as used and before the source's
+ * state, except by forEach, forEachOrdered, toArray, sorted(Comparator) and onClose (fixture
+ * StreamState).
  *
  * <p>The characteristics, estimates and comparators come from JVM probes (fixtures
  * StreamSpliterators and CollectionSpliterators). A stream() of a collection reports what its
@@ -34,9 +35,16 @@ abstract class Pipe {
     /** A range of ints or longs. */
     static final int RANGE = VALUES | Spliterator.DISTINCT | Spliterator.SORTED | Spliterator.NONNULL;
 
+    /** A receiver that passes a nested pipeline's elements on. */
+    abstract static class Forwarding {
+        /** The receiver behind this one takes no more. */
+        boolean stopped;
+    }
+
     final PipeState state;
     private final boolean isSource;
-    private final Pipe upstream;
+    /** The stage this one reads, null for a source. */
+    final Pipe upstream;
     private boolean used;
     private boolean unordered;
 
@@ -52,6 +60,13 @@ abstract class Pipe {
         this.state = upstream.state;
         this.isSource = false;
         this.upstream = upstream;
+    }
+
+    /** Tells the gathering stages of a pipeline that concat reads as a half what reads it. */
+    void readByConcat(Forwarding reader) {
+        if (upstream != null) {
+            upstream.readByConcat(reader);
+        }
     }
 
     /**
@@ -78,6 +93,24 @@ abstract class Pipe {
             c &= ~Spliterator.SORTED;
         }
         return c;
+    }
+
+    /**
+     * Whether a natural sorted() on this stage passes the elements on as they come. This is not the
+     * SORTED a spliterator reports: unordered() keeps it (fixture StreamStageOrder).
+     */
+    boolean inNaturalOrder() {
+        return false;
+    }
+
+    /** Whether this stage is a limit(0). */
+    boolean isLimitZero() {
+        return false;
+    }
+
+    /** Whether this stage holds every element back until its source has ended. */
+    boolean isBarrier() {
+        return false;
     }
 
     /** The comparator SORTED refers to, null for natural order. */
@@ -205,11 +238,19 @@ abstract class Pipe {
         }
     }
 
+    /**
+     * forEach(null) on this stage, which the JVM refuses at once. A source made from a spliterator
+     * hands the null on instead, so the spliterator decides (fixture StreamState).
+     */
+    void forEachNull() {
+        throw new NullPointerException();
+    }
+
     final void addCloseHandler(Runnable handler) {
-        Objects.requireNonNull(handler);
         if (used) {
             throw new IllegalStateException(USED);
         }
+        Objects.requireNonNull(handler);
         state.addHandler(handler);
     }
 

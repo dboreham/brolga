@@ -2,6 +2,7 @@ package java.nio.file;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 
@@ -9,6 +10,10 @@ import java.util.NoSuchElementException;
 public interface Path extends Comparable<Path>, Iterable<Path> {
     static Path of(String first, String... more) {
         return UnixPath.of(first, more);
+    }
+
+    static Path of(URI uri) {
+        return UnixPath.ofUri(uri);
     }
 
     boolean isAbsolute();
@@ -61,6 +66,8 @@ public interface Path extends Comparable<Path>, Iterable<Path> {
     Path toAbsolutePath();
 
     Path toRealPath(LinkOption... options) throws IOException;
+
+    URI toUri();
 
     default File toFile() {
         return new File(toString());

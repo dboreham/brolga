@@ -2,7 +2,8 @@
 //!
 //! Each function copies a block of NUL-separated byte strings into a Java `byte[]` and returns
 //! the block's full length. A caller whose array was too short calls again with a larger one.
-//! Java decodes the bytes in the locale's charset, so the runtime allocates nothing.
+//! Java decodes the bytes, as UTF-8 on macOS and in the locale's charset elsewhere, so the runtime
+//! allocates nothing.
 
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
@@ -120,8 +121,8 @@ pub unsafe extern "C" fn jrt_system_host_properties(buf: *mut JrtObjectHeader) -
     }
 
     let codeset = stdio::locale_codeset();
-    put("native.encoding", &codeset);
-    let streams = stdio::stream_encoding_name(&codeset);
+    put("native.encoding", codeset);
+    let streams = stdio::stream_encoding_name(codeset);
     for key in ["stdout.encoding", "stderr.encoding", "stdin.encoding"] {
         put(key, streams);
     }
@@ -177,8 +178,8 @@ fn user_entry() -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 /// Fills `buf` from the kernel's random source with `getrandom(2)`, which blocks only until the
-/// source is first seeded. `UUID.randomUUID`, temporary file names and the seed of `Math.random`
-/// use it.
+/// source is first seeded. `SecureRandom`, `UUID.randomUUID`, temporary file names and the seed of
+/// `Math.random` use it.
 ///
 /// # Safety
 /// `buf` must be a live `byte[]`; the Java caller passes a non-null one.
@@ -206,6 +207,13 @@ pub unsafe extern "C" fn jrt_random_bytes(buf: *mut JrtObjectHeader) {
         }
         done += n as usize;
     }
+}
+
+/// Whether the program is built for macOS, for library code that answers differently there. The
+/// `os.name` property can't tell, because a program can set it.
+#[unsafe(no_mangle)]
+pub extern "C" fn jrt_on_macos() -> i32 {
+    i32::from(cfg!(target_os = "macos"))
 }
 
 /// The offset from UTC, in seconds, of the local time zone at `epoch_second`, from the zone the

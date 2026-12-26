@@ -1,3 +1,7 @@
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
 /**
  * A shutdown hook is registered and the program starts no thread. A signal arrives once the
  * program prints {@code ready}, and the program's {@code main} keeps running beside the hook, as
@@ -5,6 +9,21 @@
  * {@code main} is when the signal comes.
  */
 public class SignalSwitch {
+    static volatile Arena closing;
+
+    /**
+     * Reads a segment until the hook closes its arena, so the loop ends with the exception of the
+     * first read after that. The loop's first iteration is peeled, and only a switch at the
+     * loop's poll keeps what that iteration loaded from standing for the later ones.
+     */
+    static void readUntilClosed(MemorySegment segment) {
+        ready();
+        shared.inLoop = true;
+        for (int i = 0; ; i++) {
+            counter += segment.get(ValueLayout.JAVA_INT, (i & 7) * 4L);
+        }
+    }
+
     static final class Shared {
         int value;
         volatile boolean inLoop;
@@ -83,6 +102,17 @@ public class SignalSwitch {
             // `main` spins in a loop of its own when the signal comes. The hook writes a field
             // that `main` read before, and `main` must read the new value after the loop.
             case "hookWrite" -> shared.spin();
+            // `main` reads a segment in a loop when the signal comes, and the hook closes the
+            // arena.
+            case "hookClose" -> {
+                closing = Arena.ofShared();
+                try {
+                    readUntilClosed(closing.allocate(ValueLayout.JAVA_INT, 8));
+                } catch (IllegalStateException e) {
+                    System.out.println("main saw closed");
+                }
+                shared.ack = true;
+            }
             // As `hookWrite`, with an array whose only root is `main`'s frame at the poll.
             case "rootAcrossPoll" -> shared.keep();
             // `main` spins inside a stream that never ends. The only program code in the cycle
@@ -153,6 +183,24 @@ public class SignalSwitch {
                 while (!s.ack) {
                     if (System.nanoTime() > giveUp) {
                         System.out.println("main never saw done");
+                        Runtime.getRuntime().halt(3);
+                    }
+                    Thread.onSpinWait();
+                }
+                System.out.println("hook end");
+            }
+            case "hookClose" -> {
+                Shared s = shared;
+                while (!s.inLoop) {
+                    Thread.onSpinWait();
+                }
+                // Printed before the close lets `main` leave its loop, so the order is the JVM's.
+                System.out.println("hook closes");
+                closing.close();
+                long giveUp = System.nanoTime() + 10_000_000_000L;
+                while (!s.ack) {
+                    if (System.nanoTime() > giveUp) {
+                        System.out.println("main never saw closed");
                         Runtime.getRuntime().halt(3);
                     }
                     Thread.onSpinWait();

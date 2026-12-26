@@ -24,6 +24,8 @@ import java.util.Objects;
 import java.math.BigInteger;
 import java.util.Currency;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import brolga.internal.LocaleData;
 import brolga.internal.LocaleSupport;
 
@@ -85,17 +87,30 @@ public abstract class NumberFormat extends Format {
 
     public abstract StringBuffer format(long value, StringBuffer buffer, FieldPosition field);
 
-    // brolgac: the JDK's choice between the long and double forms, and its message.
     @Override
     public StringBuffer format(Object object, StringBuffer buffer, FieldPosition field) {
-        if (object instanceof Long || object instanceof Integer || object instanceof Short
-                || object instanceof Byte
-                || (object instanceof BigInteger big && big.bitLength() < 64)) {
-            return format(((Number) object).longValue(), buffer, field);
-        } else if (object instanceof Number number) {
-            return format(number.doubleValue(), buffer, field);
-        }
-        throw new IllegalArgumentException("Cannot format given Object as a Number");
+        // The message is the JVM's for null too (tests/probes/rewrite/NumberFormatProbe.java).
+        return switch (object) {
+            case Number number when holdsLong(number) -> format(number.longValue(), buffer, field);
+            case BigInteger big when big.bitLength() < 64 -> format(big.longValue(), buffer, field);
+            case Number number -> format(number.doubleValue(), buffer, field);
+            case null, default -> throw new IllegalArgumentException("Cannot format given Object as a Number");
+        };
+    }
+
+    /**
+     * Whether {@code number} is of a whole-number type whose value is the long it holds. The
+     * documentation says "integral type values" without naming the classes. These six, subclasses
+     * of the atomics too, keep every digit past 2^53 or are formatted by their longValue();
+     * LongAdder and LongAccumulator round as a double does
+     * (tests/probes/DecimalFormatLongClasses.java). BigInteger is not one: DecimalFormat's iterator
+     * shows the whole value of a subclass whose longValue() says otherwise.
+     */
+    static boolean holdsLong(Object number) {
+        return switch (number) {
+            case Byte _, Short _, Integer _, Long _, AtomicInteger _, AtomicLong _ -> true;
+            case null, default -> false;
+        };
     }
 
     public static Locale[] getAvailableLocales() {

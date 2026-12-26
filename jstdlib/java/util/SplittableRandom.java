@@ -8,25 +8,24 @@ import java.util.stream.Stream;
 
 /**
  * A generator whose instances can be split into independent ones. The API does not fix the values
- * of a seeded sequence, so none of the JDK's are reproduced; the sampler tests check the
- * distribution.
+ * of a seeded sequence, but programs store seeds, so ints, longs and splits here are the JVM's
+ * for the same seed, and with them everything computed from those (fixture
+ * {@code SplittableRandomValues}). A parallel stream is left out: its values on a JVM change with
+ * the number of processors.
  *
- * <p>The sequence is SplitMix, from Steele, Lea and Flood, "Fast splittable pseudorandom number
- * generators" (OOPSLA 2014): a counter that grows by an odd step, mixed on output by the
- * finalizer of Vigna's public-domain {@code splitmix64.c}. The root instance uses the step of that
- * file. A split instance takes its counter and its step from two draws of its source; the step is
- * the same finalizer applied to the draw moved on by the root step, made odd, and taken again
- * while its binary digits change fewer than 24 times between neighbours, since a step with long
- * runs makes sibling sequences overlap.
+ * <p>The scheme is SplitMix, from Steele, Lea and Flood, "Fast splittable pseudorandom number
+ * generators" (OOPSLA 2014): a state that grows by an odd step, mixed on output. Which published
+ * mixer serves which draw was found by trying them against the JVM's output (probes
+ * {@code WhichMixer} and {@code WhichStep} in {@code tests/probes}).
  *
  * <p>Threads take turns and switch only in blocking calls and callbacks, and the methods call
- * program code only through a {@code source} argument, so the counter is one plain field.
+ * program code only through a {@code source} argument, so the state is one plain field.
  */
 public final class SplittableRandom implements RandomGenerator, RandomGenerator.SplittableGenerator {
     /** The step of Vigna's splitmix64: 2^64 divided by the golden ratio, rounded to an odd number. */
     private static final long ROOT_STEP = 0x9e3779b97f4a7c15L;
 
-    private long counter;
+    private long state;
     private final long step;
 
     public SplittableRandom(long seed) {
@@ -37,30 +36,39 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
         this(Double.doubleToRawLongBits(Math.random()) ^ System.nanoTime(), ROOT_STEP);
     }
 
-    private SplittableRandom(long counter, long step) {
-        this.counter = counter;
+    private SplittableRandom(long state, long step) {
+        this.state = state;
         this.step = step;
     }
 
+    private long advance() {
+        state += step;
+        return state;
+    }
+
     /**
-     * The output mix of Vigna's splitmix64.c. Its shifts and multipliers are not primes but the
-     * "Mix13" variant of David Stafford's "Better Bit Mixing" (2011), found by a search for the
-     * constants whose output bits each flip for about half of all one-bit changes of the input.
+     * "Mix13" of David Stafford's "Better Bit Mixing" (2011), also the finalizer of Vigna's
+     * public-domain {@code splitmix64.c}. Of the 14 mixers of that table it alone gives the JVM's
+     * longs (probe {@code WhichMixer}).
      */
-    private static long finish(long z) {
+    private static long mix13(long z) {
         z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
         z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
         return z ^ (z >>> 31);
     }
 
+    /**
+     * The step of a split-off generator: the 64-bit finalizer of Appleby's public-domain
+     * MurmurHash3, made odd, with every second bit flipped when neighbouring bits differ in fewer
+     * than 24 places (probe {@code WhichStep}: 200,000 seeds). The count includes the highest bit
+     * against a zero above it, which for an odd number cannot change the outcome.
+     */
     private static long stepFrom(long draw) {
-        long z = draw;
-        while (true) {
-            z = finish(z + ROOT_STEP) | 1L;
-            if (Long.bitCount(z ^ (z >>> 1)) >= 24) {
-                return z;
-            }
-        }
+        long z = (draw ^ (draw >>> 33)) * 0xff51afd7ed558ccdL;
+        z = (z ^ (z >>> 33)) * 0xc4ceb9fe1a85ec53L;
+        long odd = (z ^ (z >>> 33)) | 1;
+        int changes = Long.bitCount(odd ^ (odd >>> 1));
+        return changes < 24 ? odd ^ 0xaaaaaaaaaaaaaaaaL : odd;
     }
 
     private static void checkSize(long streamSize) {
@@ -76,31 +84,46 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
     }
 
     private static void checkRange(double origin, double bound) {
-        if (!(Double.NEGATIVE_INFINITY < origin && origin < bound && bound < Double.POSITIVE_INFINITY)) {
+        if (!Double.isFinite(origin) || !Double.isFinite(bound) || origin >= bound) {
             throw new IllegalArgumentException("bound must be greater than origin");
         }
     }
 
     @Override
     public SplittableRandom split() {
-        return split(this);
+        // Two steps of this generator: the first is the child's state after mixing, the second
+        // goes into the child's step unmixed (probe WhichStep).
+        long childState = nextLong();
+        return new SplittableRandom(childState, stepFrom(advance()));
     }
 
     @Override
     public SplittableRandom split(SplittableGenerator source) {
-        long newCounter = source.nextLong();
-        return new SplittableRandom(newCounter, stepFrom(source.nextLong()));
+        // The JVM's message for a null source is the VM's own for a nextLong() call on it (probe
+        // SplittableSplits), which a call here would not produce.
+        if (source == null) {
+            throw new NullPointerException("Cannot invoke \"java.util.random."
+                    + "RandomGenerator$SplittableGenerator.nextLong()\" because \"source\" is null");
+        }
+        // Two longs of the source and nothing else of it or of this generator (same probe).
+        long childState = source.nextLong();
+        long stepDraw = source.nextLong();
+        return new SplittableRandom(childState, stepFrom(stepDraw));
     }
 
     @Override
     public int nextInt() {
-        return (int) (nextLong() >>> 32);
+        // The high half of Stafford's "Mix04" (probe WhichMixer). That mixer ends in
+        // z ^= z >>> 32, which cannot change the high half, so the step is not here.
+        long z = advance();
+        z = (z ^ (z >>> 33)) * 0x62a9d9ed799705f5L;
+        z = (z ^ (z >>> 28)) * 0xcb24d0a5c88c35b3L;
+        return (int) (z >>> 32);
     }
 
     @Override
     public long nextLong() {
-        counter += step;
-        return finish(counter);
+        return mix13(advance());
     }
 
     @Override
@@ -120,8 +143,7 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
 
     @Override
     public Stream<SplittableGenerator> splits(SplittableGenerator source) {
-        Objects.requireNonNull(source, "source should be non-null");
-        return Stream.generate(() -> split(source));
+        return splits(Long.MAX_VALUE, source);
     }
 
     @Override
@@ -139,7 +161,7 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
 
     @Override
     public IntStream ints() {
-        return IntStream.generate(this::nextInt);
+        return ints(Long.MAX_VALUE);
     }
 
     @Override
@@ -152,8 +174,7 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
 
     @Override
     public IntStream ints(int randomNumberOrigin, int randomNumberBound) {
-        checkRange(randomNumberOrigin, randomNumberBound);
-        return IntStream.generate(() -> nextInt(randomNumberOrigin, randomNumberBound));
+        return ints(Long.MAX_VALUE, randomNumberOrigin, randomNumberBound);
     }
 
     @Override
@@ -164,7 +185,7 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
 
     @Override
     public LongStream longs() {
-        return LongStream.generate(this::nextLong);
+        return longs(Long.MAX_VALUE);
     }
 
     @Override
@@ -177,8 +198,7 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
 
     @Override
     public LongStream longs(long randomNumberOrigin, long randomNumberBound) {
-        checkRange(randomNumberOrigin, randomNumberBound);
-        return LongStream.generate(() -> nextLong(randomNumberOrigin, randomNumberBound));
+        return longs(Long.MAX_VALUE, randomNumberOrigin, randomNumberBound);
     }
 
     @Override
@@ -189,7 +209,7 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
 
     @Override
     public DoubleStream doubles() {
-        return DoubleStream.generate(this::nextDouble);
+        return doubles(Long.MAX_VALUE);
     }
 
     @Override
@@ -203,7 +223,6 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
 
     @Override
     public DoubleStream doubles(double randomNumberOrigin, double randomNumberBound) {
-        checkRange(randomNumberOrigin, randomNumberBound);
-        return DoubleStream.generate(() -> nextDouble(randomNumberOrigin, randomNumberBound));
+        return doubles(Long.MAX_VALUE, randomNumberOrigin, randomNumberBound);
     }
 }

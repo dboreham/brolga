@@ -23,6 +23,17 @@ import java.util.TreeSet;
 
 /** Attributes, attribute views, time stamps and the string form of both. */
 public class FilesAttributes {
+    /**
+     * A file of root's on Linux and macOS. macOS refuses to change or link it, as Linux does. For a
+     * file such as {@code /etc/passwd} it asks the person at the screen first, and the call waits.
+     */
+    static final Path OF_ROOT = Path.of("/usr/bin/env");
+
+    /** Whether root runs this, for whom a change to {@link #OF_ROOT} could succeed. */
+    static boolean isRoot() throws IOException {
+        return Files.getOwner(Path.of("f")).equals(Files.getOwner(Path.of("/")));
+    }
+
     interface Call {
         Object run() throws Exception;
     }
@@ -283,6 +294,16 @@ public class FilesAttributes {
             "basic:*", "size,isDirectory", "", ":", "basic:", ":size", "SIZE", "a:b:c", "acl:owner" }) {
             check("get " + name, () -> normalize(Files.getAttribute(Path.of("f"), name)));
         }
+        for (String name : new String[] { "size,", ",", "owner:*", "acl:*", "acl:", "acl:size", "basic:size:x",
+            "unix:*,mode", " size", "owner:size" }) {
+            for (String file : new String[] { "f", "nowhere" }) {
+                check("get " + file + " [" + name + "]", () -> Files.getAttribute(Path.of(file), name));
+            }
+        }
+        for (String name : new String[] { "size", "*", "size,size", "acl:*", "acl:size", "bogus", "", "basic:", ":size" }) {
+            check("get with a null option [" + name + "]",
+                    () -> Files.getAttribute(Path.of("f"), name, (LinkOption) null));
+        }
         check("get on a link", () -> Files.getAttribute(Path.of("lf"), "isSymbolicLink", LinkOption.NOFOLLOW_LINKS));
         check("get on a link, following", () -> Files.getAttribute(Path.of("lf"), "isSymbolicLink"));
         check("get missing", () -> Files.getAttribute(Path.of("nowhere"), "size"));
@@ -362,8 +383,9 @@ public class FilesAttributes {
             Files.setLastModifiedTime(Path.of("readonly"), FileTime.fromMillis(1_002_000_000_000L));
             return Files.getLastModifiedTime(Path.of("readonly"));
         });
-        check("set on a file of another owner", () -> Files.setLastModifiedTime(Path.of("/etc/passwd"),
-                FileTime.fromMillis(1)));
+        if (!isRoot()) {
+            check("set on a file of another owner", () -> Files.setLastModifiedTime(OF_ROOT, FileTime.fromMillis(1)));
+        }
         check("set returns the path", () -> Files.setLastModifiedTime(p, FileTime.fromMillis(5)));
         check("set null path", () -> Files.setLastModifiedTime(null, FileTime.fromMillis(1)));
         check("set null time", () -> Files.setLastModifiedTime(p, null));

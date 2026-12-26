@@ -8,8 +8,10 @@
 //! elimination merges loads of an unmodified slot into one value, so counted loops still match.
 //!
 //! Slots carry one fact of their own. A slot is non-negative when each of its stores writes a
-//! non-negative constant or `v + 1`, where `v` is a load of that slot and a dominating test
-//! proves `v < a.length`, so the addition cannot overflow. A load reads the last store on its
+//! non-negative constant, `c + 1` for such a constant below the largest `int` (what a peeled
+//! first iteration leaves once load elimination knows the counter's first value), or `v + 1`,
+//! where `v` is a load of that slot and a dominating test proves `v < a.length`, so the addition
+//! cannot overflow. A load reads the last store on its
 //! path, or zero where no store came first (Cranelift defines an unwritten variable as zero), so
 //! by induction every load of the slot is non-negative.
 //!
@@ -19,6 +21,10 @@
 //! non-negative whatever `x` holds, because its sign bit is the sign bit of `c`. A non-negative
 //! constant index needs no proof.
 //!
+//! An access that completes has passed `0 <= index < array.length`, so a later access with the
+//! same two values needs no test. The fact holds in the blocks the access dominates, except that
+//! an access covered by a `java.check_exception` gives it to the normal successor only.
+//!
 //! An access proven in bounds is also marked non-null. Its array is either the result of a
 //! `new` with a constant length, which is never null, or the value whose `length` the dominating
 //! test read, which would have thrown before the edge if the array were null.
@@ -26,8 +32,9 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use brolga_frontend::java_dialect::{
-    JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp, JavaBinOpKind, JavaCmpPred,
-    JavaCondBrOp, JavaConstIntOp, JavaICmpOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaNewArrayOp,
+    JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp, JavaBinOpKind,
+    JavaCheckExceptionOp, JavaCmpPred, JavaCondBrOp, JavaConstIntOp, JavaICmpOp, JavaLocalLoadOp,
+    JavaLocalStoreOp, JavaNewArrayOp,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -116,13 +123,14 @@ fn run_in_func(ctx: &mut Context, func: FuncOp, log: &mut DecisionLog) -> usize 
                     )
                 });
             }
-            false
+            is_constant_inc_by_one(ctx, rhs)
         });
         if all_safe {
             nonneg_slots.insert(slot);
         }
     }
 
+    let checked_before = accesses_already_checked(ctx, &dom);
     let mut eliminated = 0;
 
     for &bb in &dom.rpo {
@@ -136,7 +144,12 @@ fn run_in_func(ctx: &mut Context, func: FuncOp, log: &mut DecisionLog) -> usize 
                 }
                 let arr = op_ptr.deref(ctx).get_operand(0);
                 let idx = op_ptr.deref(ctx).get_operand(1);
-                match inbounds_proof(ctx, arr, idx, &active_guards, &nonneg_slots) {
+                let proof = if checked_before.contains(&op_ptr) {
+                    Ok(())
+                } else {
+                    inbounds_proof(ctx, arr, idx, &active_guards, &nonneg_slots)
+                };
+                match proof {
                     Ok(()) => {
                         get.set_inbounds(ctx, true);
                         get.set_nonnull(ctx, true);
@@ -153,7 +166,12 @@ fn run_in_func(ctx: &mut Context, func: FuncOp, log: &mut DecisionLog) -> usize 
                 }
                 let arr = op_ptr.deref(ctx).get_operand(0);
                 let idx = op_ptr.deref(ctx).get_operand(1);
-                match inbounds_proof(ctx, arr, idx, &active_guards, &nonneg_slots) {
+                let proof = if checked_before.contains(&op_ptr) {
+                    Ok(())
+                } else {
+                    inbounds_proof(ctx, arr, idx, &active_guards, &nonneg_slots)
+                };
+                match proof {
                     Ok(()) => {
                         set.set_inbounds(ctx, true);
                         set.set_nonnull(ctx, true);
@@ -169,6 +187,92 @@ fn run_in_func(ctx: &mut Context, func: FuncOp, log: &mut DecisionLog) -> usize 
     }
 
     eliminated
+}
+
+/// The array and the index of `op`, when it is an array access.
+pub(crate) fn array_access(ctx: &Context, op: Ptr<Operation>) -> Option<(Value, Value)> {
+    if !Operation::is_op::<JavaArrayGetOp>(op, ctx) && !Operation::is_op::<JavaArraySetOp>(op, ctx)
+    {
+        return None;
+    }
+    let data = op.deref(ctx);
+    Some((unwrap_upcast(ctx, data.get_operand(0)), data.get_operand(1)))
+}
+
+/// The accesses whose array and index an access on every path to them already used.
+///
+/// One walk of the dominator tree, with the pairs seen on the way down, so the work is linear in
+/// the function.
+fn accesses_already_checked(ctx: &Context, dom: &DomTree) -> FxHashSet<Ptr<Operation>> {
+    enum Step {
+        /// Visit a block, holding also the pair its dominator's covered access passed.
+        Enter(Ptr<BasicBlock>, Option<(Value, Value)>),
+        /// Forget the pairs added since `seen` held this many.
+        Leave(usize),
+    }
+    let mut checked = FxHashSet::default();
+    let mut passed: FxHashSet<(Value, Value)> = FxHashSet::default();
+    let mut seen: Vec<(Value, Value)> = Vec::new();
+    let mut stack = vec![Step::Enter(dom.entry, None)];
+    while let Some(step) = stack.pop() {
+        let (bb, incoming) = match step {
+            Step::Enter(bb, incoming) => (bb, incoming),
+            Step::Leave(len) => {
+                for pair in seen.drain(len..) {
+                    passed.remove(&pair);
+                }
+                continue;
+            }
+        };
+        stack.push(Step::Leave(seen.len()));
+        let mut add = |pair, passed: &mut FxHashSet<(Value, Value)>| {
+            if passed.insert(pair) {
+                seen.push(pair);
+            }
+        };
+        if let Some(pair) = incoming {
+            add(pair, &mut passed);
+        }
+        // The pair of an access whose failure goes to a handler this function has.
+        let mut covered = None;
+        let mut ops = bb.deref(ctx).iter(ctx).peekable();
+        while let Some(op) = ops.next() {
+            let Some((arr, idx)) = array_access(ctx, op) else {
+                continue;
+            };
+            let pair = (arr, idx);
+            if passed.contains(&pair) {
+                checked.insert(op);
+            } else if ops
+                .peek()
+                .is_some_and(|&n| Operation::is_op::<JavaCheckExceptionOp>(n, ctx))
+            {
+                covered = Some(pair);
+            } else {
+                add(pair, &mut passed);
+            }
+        }
+        let normal = covered.map(|_| {
+            let term = bb
+                .deref(ctx)
+                .get_terminator(ctx)
+                .expect("a block ends in a terminator");
+            (
+                term.deref(ctx).get_successor(0),
+                term.deref(ctx).get_successor(1),
+            )
+        });
+        for &child in dom.children(bb) {
+            // The normal successor holds the pair only when no other edge enters it.
+            let pair = covered.filter(|_| {
+                normal.is_some_and(|(next, handler)| {
+                    child == next && next != handler && dom.preds(child).len() == 1
+                })
+            });
+            stack.push(Step::Enter(child, pair));
+        }
+    }
+    checked
 }
 
 /// Records the facts of the conditional branches that dominate `bb`, and returns each
@@ -364,6 +468,25 @@ fn slot_inc_by_one(ctx: &Context, slot: u16, val: Value) -> Option<Value> {
     } else {
         None
     }
+}
+
+/// Whether `val` is `c + 1` for a constant `c >= 0` that the addition does not overflow.
+fn is_constant_inc_by_one(ctx: &Context, val: Value) -> bool {
+    let Some(op_ptr) = val.defining_op() else {
+        return false;
+    };
+    let Some(bin) = Operation::get_op::<JavaBinOp>(op_ptr, ctx) else {
+        return false;
+    };
+    if bin.kind(ctx) != JavaBinOpKind::Add {
+        return false;
+    }
+    let lhs = const_i32(ctx, op_ptr.deref(ctx).get_operand(0));
+    let rhs = const_i32(ctx, op_ptr.deref(ctx).get_operand(1));
+    matches!(
+        (lhs, rhs),
+        (Some(c), Some(1)) | (Some(1), Some(c)) if (0..i32::MAX).contains(&c)
+    )
 }
 
 fn is_nonneg_bitwise(ctx: &Context, val: Value) -> bool {

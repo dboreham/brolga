@@ -16,7 +16,7 @@ test-macos-waits = []
 libm = "0.2.16"
 
 [target.'cfg(not(windows))'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 # On Windows the runtime's `libc` is this crate, which gives it the POSIX calls it makes
 # (`lib.rs` names it so).

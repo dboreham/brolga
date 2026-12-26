@@ -87,8 +87,11 @@ public class RegexSemantics {
     }
 
     public static void main(String[] args) {
+        escapedPairs();
         classes();
+        classMembers();
         quantifiers();
+        quotations();
         groups();
         lookaround();
         anchors();
@@ -136,6 +139,11 @@ public class RegexSemantics {
         find("\\p{gc=Lu}", "aB");
         find("\\p{general_category=Ll}+", "aBc");
         find("\\p{IsWhite_Space}", "a b");
+        find("\\p{IsWhiteSpace}", "a b");
+        find("\\p{IsWhite Space}", "a b");
+        find("\\p{Is_Alphabetic}", "a b");
+        find("\\p{IsAlpha_betic}", "a b");
+        find("\\p{IsNoncharacterCode_Point}", "a b");
         find("\\p{IsDigit}", "a1");
         find("\\p{IsEmoji}", "a😀");
         find("[\\p{L}&&[^a-z]]+", "abCDé");
@@ -175,6 +183,91 @@ public class RegexSemantics {
         find("(a)|b", "b");
         find("((a)|b)+", "ab");
         find("(a){0,2}", "aaa");
+    }
+
+    /** Quotations, \\Q to \\E, wherever the parser looks at the next character. */
+    static void quotations() {
+        for (String regex : new String[] {"\\Qab\\E+", "\\Qab\\E*", "\\Qab\\E{2}", "\\Qab\\E?", "\\Qab\\E+?",
+                "\\Qab\\E++", "a\\Q\\E+", "ab\\Q\\E{2}", "a\\Q\\E\\Q\\E+", "a\\Qb\\E\\Q\\E+", "a\\Q\\E?",
+                "(ab)\\Q\\E+", "[ab]\\Q\\E+", "\\d\\Q\\E{2}", "^\\Q\\E*a", "\\b\\Q\\E+a", "\\Q\\E{2}", "a*\\Q\\E+",
+                "a*\\Q\\E?", "a+\\Q\\E?", "a+\\Q?\\E", "a{2}\\Q\\E?", "a{2}\\Q+\\E", "a+\\Q\\E\\Q\\E", "a\\Q+\\E",
+                "\\Qa+\\E", "\\Qa\\E\\Qb\\E+"}) {
+            find(regex, "abab abbb a+ ab+ aaaa 12 1122 a?");
+        }
+        for (String regex : new String[] {"[\\Qa]\\E]", "[\\Q^\\Ea]", "[^\\Qa\\E]", "[a\\Q-\\Ez]", "[a-\\Qz\\E]",
+                "[\\Qa\\E-z]", "[a\\Q\\E-z]", "[a-\\Q\\Ez]", "[a-\\Qz\\E\\Q\\E]", "[\\Qa&&b\\E]", "[a\\Q&&\\Eb]",
+                "[a-z&&\\Qabc\\E]", "[a-z&\\Q&\\Eb]", "[a-z\\Q&\\E&b]", "[a-z&&\\Q\\E]", "[\\Q\\E]a]", "[\\Q\\E^a]",
+                "[^\\Q\\Ea]", "[\\Q\\Ea]", "[a\\Q\\E]", "[\\Q]\\E]", "[\\Q[\\E]", "[[\\Qa\\E]b]", "[\\Q\\\\E]",
+                "[\\Qab\\E&&[a]]", "[&&\\Qa\\E]", "[a-z&&\\Q\\E[b]]", "[\\Q\\E&&a]", "[a&&\\Q\\E]", "[a-z&\\Q\\E&b]",
+                "[a-z&&\\Q\\E&&b]", "[a&\\Q\\E]", "[a-z&\\Q\\Ec]", "[\\Qd\\E-\\Qf\\E]", "[a-\\Qfz\\E]",
+                "[\\Qaf\\E-z]", "[a-\\Q\\E]", "[a-\\Q\\E]z]", "[\\Qa\\E-]", "[a-\\Q\\E[b]]", "[\\Qv\\E-z]",
+                "[\\v\\Q-\\Ez]", "[\\v-\\Qz\\E]", "[\\v\\Q\\E-z]", "[a-z&&[^\\Qa\\E]]", "[\\Qa\\E&&\\Qa\\E]"}) {
+            find(regex, "a b c d e f g h y z - & ^ ] [ \\ Q E 0 . \u000b");
+        }
+        for (String regex : new String[] {"\\Qab", "\\Q", "a\\Q", "a\\Q+", "a+\\Q", "\\Qa\\", "\\\\Qa", "\\Q\\\\E",
+                "\\Q\\Q\\E", "\\Qa\\Qb\\Ec", "\\Q\\\\Q\\E", "\\Q\\\\\\E", "\\\\\\Qa+\\E", "\\Q$^.|()\\E"}) {
+            find(regex, "ab ) a\\ a\\Qa Q \\ \\Q aQbc \\\\ $^.|()");
+        }
+        for (String regex : new String[] {"(a)\\1\\Q2\\E", "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\1\\Q0\\E",
+                "(a)\\1\\Q\\E0", "\\x41\\Q\\E", "\\x{41\\Q\\E}", "\\u0041\\Q\\E", "a{1\\Q\\E}", "a{\\Q\\E1}",
+                "a{1,2\\Q\\E}", "a{1\\Q\\E,2}", "a\\Q{\\E1}", "a\\Q\\E{1}", "\\01\\Q2\\E", "\\07\\Q\\E7"}) {
+            find(regex, "a2 aa abcdefghijaa0 a0 aaa A x41 a{1} aaaaaaaaaaaa \u00011 \u00012 \u00077 \u00041");
+        }
+        for (String regex : new String[] {"(\\Q?\\E:a)", "(\\Q\\E?:a)", "(?\\Q\\E:a)", "(a\\Q)\\E)", "(a\\Q\\E)",
+                "(?<\\Qn\\E>a)", "(?<n\\Q\\E>a)", "(?<n>a)\\k<\\Qn\\E>", "(?<n>a)\\k\\Q\\E<n>", "(?i\\Q\\E)a",
+                "(?\\Qi\\E)a", "(?\\Qi\\E:a)b", "(?\\Q\\E<=a)b", "(?<\\Q\\E=a)b", "a\\Q|\\Eb", "a\\Q\\E|b",
+                "a|\\Q\\E", "\\c\\Qa\\E", "\\p{\\QL\\E}", "\\p{L\\Q\\E}", "\\p\\Q\\EL", "\\p\\QL\\E", "\\pL\\Q\\E+",
+                "\\b\\Q{g}\\E", "a$\\Q\\E", "\\Q\\E^a", "(?<=\\Q+\\E)a", "(?<=a\\Q\\E+)b", "(?<=\\Qab\\E{2})c"}) {
+            find(regex, "a b aa +a ab:a ?:a a) |b abababc { ! x");
+        }
+        for (String regex : new String[] {"(?x)\\Qa b#c\\E d", "(?x)a \\Q\\E +", "(?x)a\\Q\\E # c\n +",
+                "(?x)a#\\Q\nb", "(?x)a#\\E\nb", "(?x)a#\\Q x\\E y\nb", "(?x)a#\\Q\\E\nb", "(?x)\\Q \\E+",
+                "(?x)[\\Q \\E#]\n]", "(?x)[\\Q #\\E]", "(?x) \\Q#\\E x", "(?x)a{2 \\Q\\E}", "(?x)( \\Q\\E ?:a)",
+                "(?x)\\Qa\\E +", "(?x)\\1 \\Q\\E", "(?x)[ \\Q\\E^a]", "(?x)[\\Q\\E ^a]", "(?x)[^ \\Q\\E]a]",
+                "(?x)\\Q\n\\E", "(?x)a\\Q\\E#\n*", "(?x)[a&\\Q\\E &b]", "(?x)[a& \\Q&\\E b]"}) {
+            find(regex, "a b#cd abcd aaaa a b ab ab\nb   #x ^ a-z \n");
+        }
+        for (String regex : new String[] {
+                "\\Q\uD83D\uDE00\\E+",
+                "\\Qa\uD83D\uDE00\\E+",
+                "\uD83D\\Q\uDE00\\E",
+                "\\Q\uD83D\\E\uDE00",
+                "\\Q\uD83D\\E\\Q\uDE00\\E",
+                "\uD83D\\Q\\E\uDE00",
+                "[\\Q\uD83D\\E\uDE00]",
+                "[\uD83D\\Q\uDE00\\E]",
+                "\\Q\uD83D\\E",
+                "\\Q\uDE00\\E",
+                "[\\Q\uD83D\uDE00\\E]",
+                "\\Q\uD83D\uDE00\\E{2}",
+                "\\uD83D\\Q\\E\\uDE00",
+                "\\uD83D\\Q\uDE00\\E",
+                "\\Q\uD83D\\E\\uDE00"}) {
+            for (String input : new String[] {"\uD83D\uDE00", "\uD83D\uDE00\uD83D\uDE00", "a\uD83D\uDE00a", "\uD83D",
+                    "\uDE00"}) {
+                find(regex, input);
+            }
+        }
+        find("\\Qa b#\\E", Pattern.COMMENTS, "a b# ab");
+        find("a \\Q \\E b", Pattern.COMMENTS, "a b ab");
+        find("(?i)\\Qab\\E+", "ABab abBB");
+        find("(?iu)\\Q\u00e9k\\E", "\u00c9\u212a");
+        find("(?i)[\\Qa\\E-\\Qc\\E]+", "ABab abBB BbC");
+        find("(?i)\\Q[A]\\E", "[a]");
+        find("\\Qa.c\\E", Pattern.LITERAL, "a.c \\Qa.c\\E");
+        for (String text : new String[] {"", "a.b", "\\E", "a\\Eb*", "\\Q", "\\", "a\\", "\\\\E", "x\\E\\Ey",
+                "\uD83D\uDE00\\E+", "#  x"}) {
+            String quoted = Pattern.quote(text);
+            find(quoted, "<" + text + text + ">");
+            find(quoted, Pattern.COMMENTS, "<" + text + ">");
+        }
+        find("[" + Pattern.quote("a\\Eb*") + "]", "a\\Eb*");
+        // A backslash pairs with the one after it, so the Q is a letter and the E an escape.
+        bad("\\\\Q\\E");
+        bad("\\E");
+        bad("a\\Eb");
+        bad("[\\E]");
+        bad("[a\\Eb]");
     }
 
     static void groups() {
@@ -632,6 +725,117 @@ public class RegexSemantics {
             Matcher m = Pattern.compile("(?:ab)*c").matcher(s);
             return m.matches() + " " + "x".repeat(20000).matches("x*") + " " + "y".repeat(20000).replaceAll("y", "").length();
         });
+    }
+
+    /** Two escapes of a surrogate pair, and what only looks like them. */
+    /** One member of a class: operands, ranges, the '-' that is no range, and where each is refused. */
+    static void classMembers() {
+        String[] patterns = {
+                // A '-' as a character, and as the start of a range.
+                "[-]", "[-a]", "[a-]", "[--]", "[---]", "[a--]", "[--a]", "[+--]", "[--z]", "[a-c-e]", "[a-c--e]",
+                "[a-[b]]", "[a-]]", "[&-z]", "[a-&&b]", "[a-z&&-]",
+                // After a set.
+                "[\\d-z]", "[\\d--z]", "[\\d-\\d]", "[-\\d]", "[\\d-]", "[\\h-z]", "[\\p{L}-z]",
+                // A set, or a set's letter, as the end of a range.
+                "[a-\\d]", "[\\00-\\S]", "[\\00-\\p{L}]", "[\\00-\\pL]", "[\\00-\\R]", "[\\00-\\b]", "[\\00-\\1]",
+                // \v beside a '-'.
+                "[\\v]", "[\\v-z]", "[\\v-]", "[\\v-[b]]", "[\\v--]", "[\\v\\Q-\\Ez]", "[\\v\\Q\\E-z]", "[\\00-\\v]",
+                "[a-\\v]", "[\\v-[a]&&[a]&&&q]", "[\\v[a]&&[a]&&&q]", "[a-a[b]&&[b]&&&q]",
+                // Spellings of an end.
+                "[\\x41-\\x{5a}]", "[\\0101-\\u005a]", "[\\cA-\\t]", "[\\e-\\c-]", "[\\--\\]]", "[\\ud83d\\ude00-\\x{1F601}]",
+                "[\ud83d\ude00-\ud83d\ude01]", "[\\ud800\\u0061-z]", "[\\ud800\\u002d-z]", "[\\ud800\\u002dz]",
+                "[a-\\ud800\\u005d]", "[\\Qa\\E-z]", "[a-\\Qz\\E]", "[a\\Q-\\Ez]", "[a-\\Q\\E]]", "[a\\-z]",
+                // Reversed ranges.
+                "[z-a]", "[a-\\-]", "[\\x{10FFFF}-\\x41]", "[\\ue000-\\ud800x]",
+                // Where the pattern stops.
+                "[", "[a", "[-", "[a-", "[\\00-", "[\\00-a", "[\\", "[a-\\", "[\\00-\\", "([a-", "[a&&\\",
+                // Wide ranges.
+                "[0-9]", "[\\x{d000}-\\x{f000}]", "[\\x{e000}-\\x{ffff}]", "[\\x{ffff}-\\x{10000}]", "[\\x{100}-\\x{101}]"};
+        String[] blanks = {"[a - z]", "[a- z]", "[a -z]", "[a #c\n-z]", "[a-#c\nz]", "[a -]", "[a- ]]", "[a - ]]",
+                "[0 - ]]", "[0 - [b]]", "[a - [b]]", "[\\d - z]", "[\\v - z]", "[\\v- z]", "[\\v -]", "[- - z]", "[& - z]",
+                "[&- z]", "[z - a ]", "[z - a #c\n]", "[z - \\x41 ]", "[z - \\- #c\n]", "[z - \\v ]",
+                "[\\ue000 - \\ud800 x]", "[a - ", "[a -#x", "[\\00- "};
+        int caseless = Pattern.CASE_INSENSITIVE;
+        for (int flags : new int[] {0, caseless, Pattern.UNICODE_CASE, caseless | Pattern.UNICODE_CASE}) {
+            for (String p : patterns) {
+                members(p, flags);
+            }
+        }
+        for (String p : blanks) {
+            members(p, Pattern.COMMENTS);
+        }
+        for (String p : new String[] {"[I-K]", "[i-k]", "[\\x{130}-\\x{131}]", "[\\xb5-\\xb5]", "[\\x{212a}-\\x{212b}]", "[S-S]"}) {
+            members(p, caseless);
+            members(p, caseless | Pattern.UNICODE_CASE);
+        }
+    }
+
+    /** Which of a fixed list of characters match, by number, and whether a match starts inside a pair. */
+    static void members(String regex, int flags) {
+        int[] chars = {0, 1, 9, 11, 12, 13, 26, 27, ' ', '&', '+', '-', '0', '5', 'A', 'I', 'K', 'S', 'Z', '[', ']', '^',
+                'a', 'b', 'd', 'e', 'i', 'k', 'q', 's', 'z', 0x85, 0xb5, 0x100, 0x130, 0x131, 0x17f, 0x39c, 0x3bc, 0x2028,
+                0x212a, 0x212b, 0xd800, 0xe000, 0x10000, 0x1f600};
+        String label = "member " + flags + " " + regex.replace('\n', '$').replace('\ud83d', 'H').replace('\ude00', 'L')
+                .replace('\ude01', 'M');
+        show(label, () -> {
+            Pattern compiled = Pattern.compile(regex, flags);
+            StringBuilder found = new StringBuilder();
+            for (int c : chars) {
+                if (compiled.matcher(new String(Character.toChars(c))).matches()) {
+                    found.append(' ').append(Integer.toHexString(c));
+                }
+            }
+            String end = (flags & Pattern.COMMENTS) != 0 ? "\n" : "";
+            Matcher inside = Pattern.compile("(?<!\\A)(?:" + regex + end + "|.)", flags).matcher("\ud83d\ude00");
+            return found + (inside.find() ? " narrow" : " wide");
+        });
+    }
+
+    static void escapedPairs() {
+        String[] patterns = {"\\ud83d\\ude00", "\\ud83d\\ude00+", "[\\ud83d\\ude00-\\ud83d\\ude02]", "[\\ud83d\\u0041]",
+                "\\ud83d\\u0041", "\\ud83d\\ud83d\\ude00", "\\ude00\\ud83d", "\\ud83d", "\\ud83dx", "\\ud83d\\Qx\\E",
+                "\\ud83d\\Q\\E\\ude00", "\\ud83d\\u\\Q\\Ede00", "\\ud83d\\Q\\\\ude00\\E", "\\ud83d\\x{de00}",
+                "\\x{d83d}\\ude00", "\\ud83d \\ude00", "\\ud83d # c\n \\ude00", "\\ud83d\\ x", "\\ud83d\\#\\ude00",
+                "\\ud83d \\u de0 0", "\\ud83d\\u", "\\ud83d\\u004", "\\ud83d\\ug", "\\ud83d\\", "\\ud83d\\U",
+                "\\ud83d\\\\Q\\Eude00", "[\\ud83d\\u]", "[a-\\ud83d\\ude00]", "\\ud83d\\u0041{2}",
+                "\\ud83d\\ude00{2}", "(?x)\\ud83d(?-x) \\ude00", "\\ud83d\\#",
+                // A lookbehind over an escaped pair is in RegexLookbehindDocumented: the JVM misses it.
+                "\\ud83d\\udbff\\udc00",
+                // Three and four escapes in a row.
+                "\\ud83d\\ud83d\\ud83d\\ude00", "\\ud83d\\ud83d\\ud83d\\ud83d", "\\ud83d\\ude00\\ud83d\\ude00",
+                "\\ud83d\\ud83d\\u0041{2}", "\\ud83d\\ud83d\\u",
+                // Both ends of a range.
+                "[\\ud83d\\ude00-\\ud83d\\u0041]", "[\\ud83d-\\ud83d\\u0041]", "[\\ud83d\\u0041-B]",
+                "[\\ud83d\\u0041-\\u0030]", "[0-\\ud83d\\u0041]",
+                // A range error after a lone high surrogate, and which error comes first.
+                "[\\ue000-\\ud83d]", "[\\ue000-\\ud83d\\u0041]", "[\\ue000-\\ud83d \\u0041]", "[\\ue000-\\ud83d # c\n ]",
+                "[\\ue000-\\ud83d\\Q\\E]", "[\\ue000-\\ud83d\\Q\\E\\u0041]", "[\\ue000-\\ud83d\\u12]",
+                // A lone high surrogate before a metacharacter, a quantifier and the end.
+                "[\\ud83d]", "[\\ud83d-]", "[\\ud83d|]", "[\\ud83d)]", "\\ud83d|", "(\\ud83d)", "\\ud83d*", "\\ud83d{2}",
+                "\\ud83d \\Q\\E +", "\\ud83d #c",
+                // An escaped metacharacter after one is a character.
+                "\\ud83d\\u002a+", "\\ud83d\\u007c", "(\\ud83d\\u0029)", "\\ud83d\\u005b", "[\\ud83d\\u005d]",
+                "[a\\ud83d\\u002dz]", "[a\\ud83d\\u0026&a]", "[^\\ud83d\\u005e]", "[a-z&&\\ud83d\\u0041]",
+                "[\\ud83d\\u0041", "\\ud83d \\u0023", "\\ud83d \\u0020"};
+        String[] texts = {"\ud83d\ude00", "\ud83d\ude00\ude00", "\ud83d\ude01", "\ud83d", "\ud83dA", "A", "\ud83d\ud83d\ude00",
+                "\ude00\ud83d", "\ud83dx", "\ud83d \ude00", "\ud83d u0041", "\ud83d x", "\ud83d#\ude00",
+                "\ud83dAA", "\ud83d\ude00A", "\ud83d\udbff\udc00", "\ud83d#", "\ud83d\ude00\ud83d\ude00",
+                "\ud83d*", "\ud83d|", "\ud83d)", "\ud83d[", "]", "-", "&", "z", "B", "\ud83d\ud83d", "\ud83d\ud83d\ud83d\ude00",
+                "\ud83d\ud83d\ud83d\ud83d", "\ud83d\ud83dAA", "\ud83d "};
+        for (int flags : new int[] {0, Pattern.COMMENTS}) {
+            for (String p : patterns) {
+                show("pair " + flags + " " + p, () -> {
+                    Pattern compiled = Pattern.compile(p, flags);
+                    StringBuilder found = new StringBuilder();
+                    // Texts go by number: a lone surrogate does not print.
+                    for (int i = 0; i < texts.length; i++) {
+                        Matcher m = compiled.matcher(texts[i]);
+                        if (m.find()) found.append(' ').append(i).append('@').append(m.start()).append('-').append(m.end());
+                    }
+                    return found.toString();
+                });
+            }
+        }
     }
 
     static void errors() {

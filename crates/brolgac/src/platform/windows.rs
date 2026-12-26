@@ -26,6 +26,10 @@ const SETTINGS_SECTION: &str = ".brolga.settings";
 const STACK_BYTES: u64 = 16 * 1024 * 1024;
 
 impl Platform for Windows {
+    fn without_sockets(&self) -> Option<&'static str> {
+        Some("Windows")
+    }
+
     fn binary_format(&self) -> BinaryFormat {
         BinaryFormat::Coff
     }
@@ -62,6 +66,10 @@ impl Platform for Windows {
             "-Wl,--gc-sections".into(),
             format!("-Wl,--undefined={}", project::RECORD_SYMBOL).into(),
             format!("-Wl,--stack,{STACK_BYTES}").into(),
+            // The executable loads where it was linked for. GNU ld 2.41 lists the offset
+            // of each thread-local variable among the addresses that a move of the image
+            // changes, so a moved program reads its thread-local variables from the wrong place.
+            "-Wl,--disable-dynamicbase,--disable-reloc-section".into(),
         ];
         match link.symbols {
             Symbols::Stripped => arguments.push("-Wl,--strip-all".into()),

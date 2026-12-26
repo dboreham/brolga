@@ -662,7 +662,39 @@ public class ConcurrentLinkedDifferences {
         count(name + " clear", q::clear);
     }
 
+    /** Runs its action the first time its text is asked for. */
+    static Object actor(Runnable action) {
+        return new Object() {
+            boolean done;
+
+            @Override
+            public String toString() {
+                if (!done) {
+                    done = true;
+                    action.run();
+                }
+                return "actor";
+            }
+        };
+    }
+
+    /** An element's toString that removes the first element, or clears, while the walk is on it. */
+    static void texts() {
+        java.util.Collection<Object> queue = new ConcurrentLinkedQueue<>();
+        Object[] head = new Object[1];
+        head[0] = actor(() -> queue.remove(head[0]));
+        queue.add(head[0]);
+        queue.add("next");
+        System.out.println("queue text when the first element removes itself: " + queue);
+        java.util.Collection<Object> deque = new ConcurrentLinkedDeque<>();
+        deque.add("first");
+        deque.add(actor(deque::clear));
+        deque.add("next");
+        System.out.println("deque text when its second element clears it: " + deque);
+    }
+
     public static void main(String[] args) {
+        texts();
         shared("queue", new Queue());
         Deque d = new Deque();
         shared("deque", d);

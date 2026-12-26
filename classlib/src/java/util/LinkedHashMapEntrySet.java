@@ -60,12 +60,16 @@ class LinkedHashMapEntrySet<K, V> extends AbstractSet<Map.Entry<K, V>>
     public boolean remove(Object object) {
         if (object instanceof Map.Entry) {
             Map.Entry<?, ?> oEntry = (Map.Entry<?, ?>) object;
-            Map.Entry<K, V> entry = base.entryByKey(oEntry.getKey());
-            if (entry != null && Objects.equals(oEntry.getValue(), entry.getValue())) {
-                // By key, because the value's equals may have removed the entry.
-                base.remove(entry.getKey());
-                return true;
+            // As in HashMap's entry set, both are asked before the look-up.
+            Object key = oEntry.getKey();
+            Object value = oEntry.getValue();
+            var entry = base.entryByKey(key);
+            if (entry == null || !Objects.equals(value, entry.getValue())) {
+                return false;
             }
+            // As in HashMap.remove(key, value).
+            base.removeEntry(entry);
+            return true;
         }
         return false;
     }
@@ -73,14 +77,16 @@ class LinkedHashMapEntrySet<K, V> extends AbstractSet<Map.Entry<K, V>>
     @Override
     public final void forEach(Consumer<? super Map.Entry<K, V>> action) {
         Objects.requireNonNull(action);
-        int prevModCount = base.modCount;
-        LinkedHashMap.LinkedHashMapEntry<K, V> entry = reversed ? base.tail : base.head;
-        while (entry != null) {
-            action.accept(entry);
-            entry = reversed ? entry.chainBackward : entry.chainForward;
-        }
-        if (base.modCount != prevModCount) {
-            throw new ConcurrentModificationException();
+        if (base.elementCount > 0) {
+            int prevModCount = base.modCount;
+            LinkedHashMap.LinkedHashMapEntry<K, V> entry = reversed ? base.tail : base.head;
+            do {
+                action.accept(entry);
+                entry = reversed ? entry.chainBackward : entry.chainForward;
+            } while (entry != null);
+            if (base.modCount != prevModCount) {
+                throw new ConcurrentModificationException();
+            }
         }
     }
 

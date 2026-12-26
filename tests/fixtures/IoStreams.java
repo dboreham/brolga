@@ -113,6 +113,101 @@ public class IoStreams {
         }
     }
 
+    /** Which ranges a buffered stream refuses itself, and which it leaves to the stream below. */
+    static void bufferedRanges() {
+        StringBuilder seen = new StringBuilder();
+        OutputStream sink = new OutputStream() {
+            @Override
+            public void write(int b) {
+                seen.append(" int");
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                seen.append(" " + (b == null ? "null" : b.length) + ":" + off + ":" + len);
+            }
+        };
+        int[] values = {Integer.MIN_VALUE, -1, 0, 1, 3, 4, 5, 9, Integer.MAX_VALUE};
+        for (int pending : new int[] {0, 3}) {
+            for (byte[] data : new byte[][] {new byte[6], new byte[0], null}) {
+                for (int off : values) {
+                    for (int len : values) {
+                        seen.setLength(0);
+                        BufferedOutputStream out = new BufferedOutputStream(sink, 4);
+                        String result = "ok";
+                        try {
+                            for (int i = 0; i < pending; i++) {
+                                out.write('p');
+                            }
+                            out.write(data, off, len);
+                        } catch (NullPointerException e) {
+                            result = "NullPointerException";
+                        } catch (IOException | RuntimeException e) {
+                            result = e.getClass().getName() + ": " + e.getMessage();
+                        }
+                        seen.append(" then");
+                        try {
+                            out.flush();
+                        } catch (IOException e) {
+                            seen.append(e);
+                        }
+                        System.out.println(pending + " " + (data == null ? "null" : data.length) + " " + off + " "
+                                + len + " " + result + seen);
+                    }
+                }
+            }
+        }
+        for (int[] range : new int[][] {{0, 10}, {0, 100_000}, {-1, 9000}}) {
+            try {
+                System.out.write(new byte[2], range[0], range[1]);
+                System.out.println("written");
+            } catch (IndexOutOfBoundsException e) {
+                System.out.println("standard " + e.getClass().getName() + ": " + e.getMessage());
+            }
+        }
+    }
+
+    /** What the string writers ask of the stream below, and what they have counted when it fails. */
+    static void stringWrites() {
+        for (int limit : new int[] {100, 2, 1}) {
+            StringBuilder seen = new StringBuilder();
+            DataOutputStream out = new DataOutputStream(new OutputStream() {
+                int left = limit;
+
+                @Override
+                public void write(int b) throws IOException {
+                    if (left-- == 0) {
+                        throw new IOException("full");
+                    }
+                    seen.append(" int " + b);
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    if (left-- == 0) {
+                        throw new IOException("full");
+                    }
+                    seen.append(" array " + b[off] + "," + b[off + 1] + " " + off + " " + len);
+                }
+            });
+            for (String text : new String[] {"", "\u00e9\u01ff\u0001"}) {
+                try {
+                    out.writeBytes(text);
+                } catch (IOException e) {
+                    seen.append(" " + e.getMessage());
+                }
+                seen.append(" size " + out.size());
+                try {
+                    out.writeChars(text);
+                } catch (IOException e) {
+                    seen.append(" " + e.getMessage());
+                }
+                seen.append(" size " + out.size());
+            }
+            System.out.println(seen);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         byteArrays();
         charArrays();
@@ -127,6 +222,159 @@ public class IoStreams {
         readOnlyTargets();
         writerCloseFailures();
         skipAtEnd();
+        skipByReading();
+        transferCalls();
+        bufferedRanges();
+        stringWrites();
+    }
+
+    /** What InputStream.skip does with each answer of a read. No line prints a length asked. */
+    static void skipByReading() throws Exception {
+        StringBuilder log = new StringBuilder();
+        for (int[] script : new int[][] {
+            {4, 4, 2, 5}, {10, 5}, {3, 0, 5, 2, 5}, {0, 0, 0, 10, 5}, {3, -1, 5}, {-1, 5}, {5, -2}
+        }) {
+            // -2 here stands for a read that throws.
+            InputStream in = scripted(log, script);
+            for (long n : new long[] {-1, 0, 10}) {
+                log.setLength(0);
+                show("skip " + n + " of " + Arrays.toString(script), () -> in.skip(n));
+                System.out.println("  " + log);
+            }
+        }
+        InputStream long1 = scripted(log, 5, 0, -1, 5);
+        log.setLength(0);
+        show("skip max", () -> long1.skip(Long.MAX_VALUE));
+        System.out.println("  " + log);
+        InputStream twice = scripted(log, 5, 5);
+        log.setLength(0);
+        show("skip 5 twice", () -> twice.skip(5) + " " + twice.skip(5));
+        System.out.println("  " + log);
+    }
+
+    static InputStream scripted(StringBuilder log, int... script) {
+        return new InputStream() {
+            int next;
+            byte[] seen;
+
+            @Override
+            public int read() {
+                log.append("read() ");
+                return -1;
+            }
+
+            @Override
+            public int read(byte[] b) {
+                log.append("read(b) ");
+                return -1;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                log.append("read@" + off + (b == seen ? " same" : " new"));
+                seen = b;
+                int answer = script[next++];
+                if (answer == -2) {
+                    throw new IOException("read failed");
+                }
+                log.append("=" + answer + " ");
+                return answer;
+            }
+
+            @Override
+            public int available() {
+                log.append("available() ");
+                return 0;
+            }
+        };
+    }
+
+    static final StringBuilder CALLS = new StringBuilder();
+
+    /** Overrides read() alone. */
+    static class ReadsOne extends InputStream {
+        int left = 3;
+
+        @Override
+        public int read() {
+            CALLS.append("read() ");
+            return left-- > 0 ? 'x' : -1;
+        }
+    }
+
+    /** Overrides read(byte[]) too, which the inherited transferTo leaves alone. */
+    static class ReadsArray extends ReadsOne {
+        @Override
+        public int read(byte[] b) throws IOException {
+            CALLS.append("read(b) ");
+            return super.read(b);
+        }
+    }
+
+    static final class ReadsAll extends ReadsArray {
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            CALLS.append("read(b,off,len) ");
+            return super.read(b, off, len);
+        }
+    }
+
+    /** Answers the range read with each count in turn, then -1. */
+    static final class ReadsRanges extends InputStream {
+        private final int[] counts;
+        private int next;
+
+        ReadsRanges(int... counts) {
+            this.counts = counts;
+        }
+
+        @Override
+        public int read() {
+            CALLS.append("read() ");
+            return -1;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) {
+            CALLS.append("read(").append(b.length).append(',').append(off).append(',').append(len).append(") ");
+            return next == counts.length ? -1 : counts[next++];
+        }
+    }
+
+    /** Which of a subclass's reads transferTo asks, with what, and what it writes. */
+    static void transferCalls() {
+        List<java.util.function.Supplier<InputStream>> streams = List.of(
+                ReadsOne::new, ReadsArray::new, ReadsAll::new,
+                () -> new ReadsRanges(3, 2), () -> new ReadsRanges(0, 3, 0, 0, 2, 0), () -> new ReadsRanges(),
+                () -> new ReadsRanges(2, -5, 3),
+                () -> new FilterInputStream(new ReadsRanges(3)) {
+                    @Override
+                    public int read(byte[] b) throws IOException {
+                        CALLS.append("filter read(b) ");
+                        return super.read(b);
+                    }
+                },
+                () -> new BufferedInputStream(new ReadsRanges(3)) {
+                    @Override
+                    public int read(byte[] b) throws IOException {
+                        CALLS.append("buffered read(b) ");
+                        return super.read(b);
+                    }
+                });
+        for (var stream : streams) {
+            CALLS.setLength(0);
+            show("transferTo calls", () -> stream.get().transferTo(new OutputStream() {
+                @Override
+                public void write(int b) {
+                    CALLS.append("write(int) ");
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) {
+                    CALLS.append("write(").append(off).append(',').append(len).append(") ");
+                }
+            }) + " " + CALLS);
+        }
     }
 
     static void byteArrays() throws Exception {

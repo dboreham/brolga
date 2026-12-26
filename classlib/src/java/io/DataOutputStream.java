@@ -73,17 +73,15 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
         written++;
     }
 
+    // brolgac: by probe one write(int) per character, counted when all are written (fixture
+    // FileOutputCalls).
     @Override
     public final void writeBytes(String str) throws IOException {
-        if (str.length() == 0) {
-            return;
+        int length = str.length();
+        for (int index = 0; index < length; index++) {
+            out.write((byte) str.charAt(index));
         }
-        byte[] bytes = new byte[str.length()];
-        for (int index = 0; index < str.length(); index++) {
-            bytes[index] = (byte) str.charAt(index);
-        }
-        out.write(bytes);
-        written += bytes.length;
+        written += length;
     }
 
     @Override
@@ -94,16 +92,17 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
         written += 2;
     }
 
+    // brolgac: by probe two bytes per character, counted when all are written (fixture IoStreams).
     @Override
     public final void writeChars(String str) throws IOException {
-        byte[] newBytes = new byte[str.length() * 2];
-        for (int index = 0; index < str.length(); index++) {
-            int newIndex = index == 0 ? index : index * 2;
-            newBytes[newIndex] = (byte) (str.charAt(index) >> 8);
-            newBytes[newIndex + 1] = (byte) str.charAt(index);
+        int length = str.length();
+        for (int index = 0; index < length; index++) {
+            char c = str.charAt(index);
+            buff[0] = (byte) (c >> 8);
+            buff[1] = (byte) c;
+            out.write(buff, 0, 2);
         }
-        out.write(newBytes);
-        written += newBytes.length;
+        written += 2 * length;
     }
 
     @Override

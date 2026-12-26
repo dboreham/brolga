@@ -10,12 +10,17 @@
 //! abstract, or has no public no-argument constructor, and creates one that is not public. A
 //! base name with a `/` names no class. Properties bundles are resources, embedded by the
 //! resource plan.
+//!
+//! A direct `ResourceBundle.Control.newBundle` call may name any class, with a name built at run
+//! time, and throws for one that cannot be a bundle. So a program with a class that calls it also
+//! gets a `BundleFactory` whose `declared` lists every program class: a factory for each bundle class
+//! that can be created, and the names of the others.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use brolga_frontend::bundles::{
-    BUNDLE_TABLE, GET_BUNDLE_DESCRIPTORS, HIDDEN_GET_BUNDLE, RESOURCE_BUNDLE, hidden_descriptor,
-    table_method,
+    BUNDLE_FACTORY, BUNDLE_TABLE, GET_BUNDLE_DESCRIPTORS, HIDDEN_GET_BUNDLE, NEW_BUNDLE,
+    NEW_BUNDLE_DESCRIPTOR, RESOURCE_BUNDLE, hidden_descriptor, table_method,
 };
 use brolga_frontend::descriptor::parse_method_descriptor;
 use ristretto_classfile::{
@@ -24,7 +29,10 @@ use ristretto_classfile::{
 
 use crate::{
     CompilerError,
-    services::{Builder, Generated, build_index, factory_class, is_subtype},
+    services::{
+        Builder, ClassIndex, FACTORY as SERVICE_FACTORY, build_index, bundle_factory_class,
+        is_subtype,
+    },
 };
 
 /// The classes a compile adds for resource bundles, and what they stand for.
@@ -35,14 +43,15 @@ pub struct BundlePlan {
     pub names: BTreeMap<String, String>,
 }
 
-/// The classes that hold each base name's bundle classes, with what each stands for; empty when
-/// no lookup can find one.
+/// The classes that hold each base name's bundle classes, and the list for direct `newBundle`
+/// calls, with what each stands for; empty when no lookup can find a class.
 pub fn plan(
     program: &[Vec<u8>],
     stdlib: &dyn Fn() -> Result<Vec<Vec<u8>>, CompilerError>,
 ) -> Result<BundlePlan, CompilerError> {
     let bases = candidate_bases(program);
-    if bases.is_empty() {
+    let direct = calls_new_bundle(program);
+    if bases.is_empty() && !direct {
         return Ok(BundlePlan::default());
     }
     let names: BTreeSet<String> = program
@@ -74,7 +83,7 @@ pub fn plan(
             matches.insert(base, found);
         }
     }
-    if matches.is_empty() {
+    if matches.is_empty() && !direct {
         return Ok(BundlePlan::default());
     }
     let index = build_index(program, &stdlib()?);
@@ -82,39 +91,137 @@ pub fn plan(
     for (base, found) in matches {
         let bundles: Vec<&str> = found
             .into_iter()
-            .filter(|class| {
-                index.get(*class).is_some_and(|summary| {
-                    summary.public_no_arg_constructor
-                        && !summary.access.contains(ClassAccessFlags::ABSTRACT)
-                        && is_subtype(&index, class, RESOURCE_BUNDLE)
-                })
-            })
+            .filter(|class| matches!(kind(&index, class), Kind::Bundle))
             .collect();
         if !bundles.is_empty() {
             tables.insert(base, bundles);
         }
     }
-    if tables.is_empty() {
+    let mut declared = Vec::new();
+    let mut others = Vec::new();
+    if direct {
+        // The compiler's generated classes and `module-info` are no one's to name.
+        for class in names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !is_library(name) && !name.ends_with("-info"))
+        {
+            match kind(&index, class) {
+                Kind::Bundle => declared.push(class),
+                Kind::Refused(letter) => {
+                    others.push(format!("{letter}{}\n", class.replace('/', ".")));
+                }
+            }
+        }
+    }
+    if tables.is_empty() && !direct {
         return Ok(BundlePlan::default());
     }
-    let (classes, factories) = generate(&tables)?;
-    let mut names: BTreeMap<String, String> = tables
-        .keys()
-        .map(|base| {
+    let factories = factory_names(tables.values().flatten().chain(&declared).copied());
+    let mut classes = Vec::new();
+    let mut names = BTreeMap::new();
+    if !tables.is_empty() {
+        classes.push(table_class(&tables, &factories)?);
+        names.extend(tables.keys().map(|base| {
             (
                 format!("{BUNDLE_TABLE}.{}", table_method(base)),
                 format!("the bundles named {base}"),
             )
-        })
-        .collect();
-    for (class, factory) in factories {
+        }));
+        names.insert(BUNDLE_TABLE.to_owned(), "the bundle table".to_owned());
+    }
+    if direct {
+        classes.push(declared_class(&declared, &factories, &others)?);
         names.insert(
-            factory,
-            format!("a class of bundle {}", bundle_of(&tables, class)),
+            BUNDLE_FACTORY.to_owned(),
+            "the classes a newBundle call can name".to_owned(),
         );
     }
-    names.insert(BUNDLE_TABLE.to_owned(), "the bundle table".to_owned());
+    for (class, factory) in &factories {
+        classes.push(bundle_factory_class(factory, class)?);
+        let bundle = bundle_of(&tables, class);
+        let what = if bundle.is_empty() {
+            "a bundle class a newBundle call can name".to_owned()
+        } else {
+            format!("a class of bundle {bundle}")
+        };
+        names.insert(factory.clone(), what);
+    }
     Ok(BundlePlan { classes, names })
+}
+
+/// What a direct `newBundle` call makes of a program class.
+enum Kind {
+    Bundle,
+    /// It throws; the letter is `BundleFactory.declared`'s for the reason.
+    Refused(char),
+}
+
+/// The checks in the order the JVM makes them (fixture BundleDirect).
+fn kind(index: &ClassIndex, class: &str) -> Kind {
+    let Some(summary) = index.get(class) else {
+        return Kind::Refused('c');
+    };
+    if !is_subtype(index, class, RESOURCE_BUNDLE) {
+        Kind::Refused('c')
+    } else if !summary.public_no_arg_constructor {
+        Kind::Refused(if summary.no_arg_constructor { 'a' } else { 'i' })
+    } else if summary.access.contains(ClassAccessFlags::ABSTRACT) {
+        Kind::Refused('i')
+    } else {
+        Kind::Bundle
+    }
+}
+
+/// Whether `class` is in one of the library's packages. Loose input class files can hold the
+/// library's own classes, as the differential tests' JIT run does.
+fn is_library(class: &str) -> bool {
+    ["java/", "javax/", "jdk/", "brolga/"]
+        .iter()
+        .any(|package| class.starts_with(package))
+}
+
+/// Whether a program class refers to a method with `newBundle`'s name and descriptor. The
+/// library's own call, in `getBundle`, does not count.
+fn calls_new_bundle(program: &[Vec<u8>]) -> bool {
+    let method = memchr::memmem::Finder::new(NEW_BUNDLE);
+    program.iter().any(|bytes| {
+        if method.find(bytes).is_none() {
+            return false;
+        }
+        // A class that does not parse is reported by the lifter.
+        let Ok(class) = ClassFile::from_slice(bytes) else {
+            return false;
+        };
+        let cp = &class.constant_pool;
+        if cp
+            .try_get_class(class.this_class)
+            .is_ok_and(|name| is_library(&name.to_str_lossy()))
+        {
+            return false;
+        }
+        cp.iter().any(|constant| {
+            let (Constant::MethodRef {
+                name_and_type_index,
+                ..
+            }
+            | Constant::InterfaceMethodRef {
+                name_and_type_index,
+                ..
+            }) = constant
+            else {
+                return false;
+            };
+            cp.try_get_name_and_type(*name_and_type_index)
+                .is_ok_and(|(name, descriptor)| {
+                    cp.try_get_utf8(*name)
+                        .is_ok_and(|n| n.to_str_lossy() == NEW_BUNDLE)
+                        && cp
+                            .try_get_utf8(*descriptor)
+                            .is_ok_and(|d| d.to_str_lossy() == NEW_BUNDLE_DESCRIPTOR)
+                })
+        })
+    })
 }
 
 /// Every string constant of a program class that mentions `ResourceBundle` and `getBundle`. A
@@ -152,14 +259,40 @@ fn bundle_of(tables: &BTreeMap<&str, Vec<&str>>, class: &str) -> String {
     bases.join(", ")
 }
 
-/// The table class, with one method per base name and `getBundle` descriptor, and one factory
-/// class per bundle class, with the factory of each bundle class.
-fn generate<'t>(tables: &BTreeMap<&str, Vec<&'t str>>) -> Result<Generated<'t>, CompilerError> {
+/// The factory class of each of `classes`.
+fn factory_names<'t>(classes: impl Iterator<Item = &'t str>) -> BTreeMap<&'t str, String> {
     let mut factories: BTreeMap<&str, String> = BTreeMap::new();
-    for class in tables.values().flatten() {
+    for class in classes {
         let next = format!("{BUNDLE_TABLE}$Factory{}", factories.len());
         factories.entry(class).or_insert(next);
     }
+    factories
+}
+
+/// Stores a new instance of `factory` at `index` of the array on the stack.
+fn store_factory(
+    builder: &mut Builder,
+    code: &mut Vec<Instruction>,
+    index: usize,
+    factory: &str,
+) -> Result<(), CompilerError> {
+    let factory_ref = builder.class(factory)?;
+    let init = builder.method_ref(factory, "<init>", "()V")?;
+    code.extend([Instruction::Dup, builder.push_int(index)?]);
+    code.extend([
+        Instruction::New(factory_ref),
+        Instruction::Dup,
+        Instruction::Invokespecial(init),
+        Instruction::Aastore,
+    ]);
+    Ok(())
+}
+
+/// The table class, with one method per base name and `getBundle` descriptor.
+fn table_class(
+    tables: &BTreeMap<&str, Vec<&str>>,
+    factories: &BTreeMap<&str, String>,
+) -> Result<Vec<u8>, CompilerError> {
     let mut table = Builder::new(BUNDLE_TABLE, &[])?;
     for (base, classes) in tables {
         for descriptor in GET_BUNDLE_DESCRIPTORS {
@@ -179,16 +312,7 @@ fn generate<'t>(tables: &BTreeMap<&str, Vec<&'t str>>) -> Result<Generated<'t>, 
             code.push(table.push_int(classes.len())?);
             code.push(Instruction::Anewarray(object));
             for (i, class) in classes.iter().enumerate() {
-                let factory = &factories[class];
-                let factory_ref = table.class(factory)?;
-                let init = table.method_ref(factory, "<init>", "()V")?;
-                code.extend([Instruction::Dup, table.push_int(i)?]);
-                code.extend([
-                    Instruction::New(factory_ref),
-                    Instruction::Dup,
-                    Instruction::Invokespecial(init),
-                    Instruction::Aastore,
-                ]);
+                store_factory(&mut table, &mut code, i, &factories[class])?;
             }
             let hidden = table.method_ref(
                 RESOURCE_BUNDLE,
@@ -208,11 +332,62 @@ fn generate<'t>(tables: &BTreeMap<&str, Vec<&'t str>>) -> Result<Generated<'t>, 
             )?;
         }
     }
-    let mut classes = vec![table.finish()?];
-    for (class, factory) in &factories {
-        classes.push(factory_class(factory, class)?);
+    table.finish()
+}
+
+/// The most bytes of names in one string constant, whose limit is 65535. A class name is shorter
+/// than what is left.
+const NAMES_PER_STRING: usize = 32_000;
+
+/// `others`, joined into strings that each start with a line break.
+fn name_strings(others: &[String]) -> Vec<String> {
+    let mut strings: Vec<String> = Vec::new();
+    for entry in others {
+        match strings.last_mut() {
+            Some(last) if last.len() < NAMES_PER_STRING => last.push_str(entry),
+            _ => strings.push(format!("\n{entry}")),
+        }
     }
-    Ok((classes, factories))
+    strings
+}
+
+/// The replacement `BundleFactory`, whose `declared` returns a factory for each of `declared` and
+/// then the strings that name `others`.
+fn declared_class(
+    declared: &[&str],
+    factories: &BTreeMap<&str, String>,
+    others: &[String],
+) -> Result<Vec<u8>, CompilerError> {
+    let mut list = Builder::interface(BUNDLE_FACTORY, &[SERVICE_FACTORY])?;
+    list.abstract_method("initialize", "()V")?;
+    let object = list.class("java/lang/Object")?;
+    let strings = name_strings(others);
+    let mut code = vec![
+        list.push_int(declared.len() + strings.len())?,
+        Instruction::Anewarray(object),
+    ];
+    for (i, class) in declared.iter().enumerate() {
+        store_factory(&mut list, &mut code, i, &factories[class])?;
+    }
+    for (i, names) in strings.iter().enumerate() {
+        let constant = list.string(names)?;
+        code.extend([
+            Instruction::Dup,
+            list.push_int(declared.len() + i)?,
+            Instruction::Ldc_w(constant),
+            Instruction::Aastore,
+        ]);
+    }
+    code.push(Instruction::Areturn);
+    list.method(
+        MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
+        "declared",
+        "()[Ljava/lang/Object;",
+        5,
+        0,
+        code,
+    )?;
+    list.finish()
 }
 
 #[cfg(test)]

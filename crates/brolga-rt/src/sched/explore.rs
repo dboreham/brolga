@@ -15,7 +15,9 @@ use std::{
 };
 
 use self::expected::Expected;
-use super::{Block, HookId, Next, ShutdownCause, State, Stop, TaskRef, Timeout, harness::Harness};
+use super::{
+    Block, HookId, IoWait, Next, ShutdownCause, State, Stop, TaskRef, Timeout, harness::Harness,
+};
 
 /// Two bits of task id, so that ids run out and are reused.
 const ID_BITS: u32 = 2;
@@ -77,6 +79,8 @@ enum Op {
     Hash(usize),
     InitBegin(usize),
     InitEnd(usize),
+    IoBlock(IoWait, Span),
+    IoReady(Target),
     AddHook(u64),
     RemoveHook(u64),
     StartHookThread {
@@ -118,6 +122,8 @@ impl Op {
             Op::Hash(_) => "identity_hash",
             Op::InitBegin(_) => "init_begin",
             Op::InitEnd(_) => "init_end",
+            Op::IoBlock(..) => "io_block",
+            Op::IoReady(_) => "io_ready",
             Op::AddHook(_) => "add_hook",
             Op::RemoveHook(_) => "remove_hook",
             Op::StartHookThread { .. } => "start_hook_thread",
@@ -190,7 +196,7 @@ impl World {
                         }
                     }
                     Next::Exit(_) | Next::Deadlock => self.over = true,
-                    Next::Idle(_) | Next::BeginShutdown => {}
+                    Next::Idle(_) | Next::BeginShutdown | Next::Poll => {}
                 }
                 next = Some(got);
             }
@@ -308,6 +314,18 @@ impl World {
                 self.h.op(|s, _| s.others_ready()),
                 self.expected.others_ready(now)
             ),
+            Op::IoBlock(wait, span) => {
+                let timeout = self.timeout(span);
+                assert_eq!(
+                    self.h.io_block(wait, timeout),
+                    self.expected.io_block(wait, timeout, now)
+                );
+            }
+            Op::IoReady(target) => {
+                let task = self.target(target);
+                self.h.io_ready(task);
+                self.expected.io_ready(task);
+            }
             Op::HookAwaits => assert_eq!(
                 self.h.op(|s, _| s.signal_a_hook_awaits()),
                 self.expected.signal_a_hook_awaits(now)
@@ -331,6 +349,10 @@ impl World {
         }
         let x = &self.expected;
         ops.push(Op::Advance);
+        // A poll or a wait of the backend ends a task's wait for I/O, whether a task runs or
+        // none does.
+        ops.extend(x.actors.keys().map(|&id| Op::IoReady(Target::Live(id))));
+        ops.extend(x.ended.keys().map(|&id| Op::IoReady(Target::Ended(id))));
         let Some(me) = x.running else {
             ops.push(Op::Schedule);
             if x.began.is_none() {
@@ -353,6 +375,9 @@ impl World {
         ops.extend([Op::Yield, Op::TakeInterrupt]);
         ops.extend([Span::Never, Span::Past, Span::Short].map(Op::Park));
         ops.extend([Span::Past, Span::Short, Span::Long].map(Op::Sleep));
+        for wait in [IoWait::Platform, IoWait::Virtual, IoWait::Queued] {
+            ops.extend([Span::Never, Span::Past, Span::Short].map(|span| Op::IoBlock(wait, span)));
+        }
 
         let live = x.actors.keys().map(|&id| Target::Live(id));
         let ended = x.ended.keys().map(|&id| Target::Ended(id));
@@ -427,7 +452,13 @@ impl World {
             let Some(me) = self.expected.running else {
                 match self.apply(Op::Schedule) {
                     Some(Next::Run(_)) => {}
-                    Some(Next::Idle(deadline)) => self.h.set_time(deadline),
+                    Some(Next::Idle(Some(deadline))) => self.h.set_time(deadline),
+                    Some(Next::Poll) => {}
+                    // What is left waits for I/O that may never come, as it may on a JVM.
+                    Some(Next::Idle(None)) => {
+                        self.assert_hooks_can_wait();
+                        return;
+                    }
                     Some(Next::Exit(got)) => {
                         assert!(
                             status.is_none_or(|status| got == status),
@@ -868,11 +899,30 @@ const ALL: Scope = Scope {
         "exit",
         "signal",
         "halt",
+        "io_block",
+        "io_ready",
     ],
     depth: 5,
 };
 
-const SCOPES: [&Scope; 10] = [
+const IO: Scope = Scope {
+    name: "io",
+    start: three_tasks,
+    methods: &[
+        "schedule",
+        "advance",
+        "yield_now",
+        "io_block",
+        "io_ready",
+        "interrupt",
+        "take_interrupt",
+        "sleep",
+        "terminate",
+    ],
+    depth: 7,
+};
+
+const SCOPES: [&Scope; 11] = [
     &MONITORS,
     &WAITERS,
     &WORDS,
@@ -882,6 +932,7 @@ const SCOPES: [&Scope; 10] = [
     &TIMER_LIMIT,
     &CLASS_INIT,
     &SHUTDOWN,
+    &IO,
     &ALL,
 ];
 

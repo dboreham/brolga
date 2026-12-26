@@ -57,30 +57,43 @@ public class SimpleFormatter extends Formatter {
 
     @Override
     public String format(LogRecord record) {
-        String sourceClass = record.getSourceClassName();
-        String sourceMethod = sourceClass == null ? null : record.getSourceMethodName();
-        String source = sourceClass == null ? record.getLoggerName()
-                : sourceMethod == null ? sourceClass : sourceClass.concat(" ").concat(sourceMethod);
-        String message = formatMessage(record);
-        String thrown = "";
-        if (record.getThrown() != null) {
-            StringWriter trace = new StringWriter();
-            trace.write(System.lineSeparator());
-            PrintWriter destination = new PrintWriter(trace);
-            record.getThrown().printStackTrace(destination);
-            destination.close();
-            thrown = trace.toString();
-        }
         long epochSecond = record.__jrtEpochSecond();
         int nano = record.__jrtNano();
-        String logger = record.getLoggerName();
-        String level = record.getLevel().getLocalizedName();
+        // A record's class sees its getters called in the order of these statements.
+        String source = source(record);
+        String message = formatMessage(record);
+        String trace = backtrace(record);
+        Object[] rest = { source, record.getLoggerName(), record.getLevel().toString(), message, trace };
         try {
-            return render(format, epochSecond, nano, false, source, logger, level, message, thrown);
+            return render(format, epochSecond, nano, false, rest);
         } catch (LogZone.Unavailable e) {
             notice(e.getMessage());
-            return render(DEFAULT_FORMAT, epochSecond, nano, false, source, logger, level, message, thrown);
+            return render(DEFAULT_FORMAT, epochSecond, nano, false, rest);
         }
+    }
+
+    /** The record's source class, with its method when it has one, or else the logger's name. */
+    private static String source(LogRecord record) {
+        String type = record.getSourceClassName();
+        if (type == null) {
+            return record.getLoggerName();
+        }
+        String method = record.getSourceMethodName();
+        return method == null ? type : type + " " + method;
+    }
+
+    /** The thrown exception as {@code printStackTrace} prints it, on a new line, or nothing. */
+    private static String backtrace(LogRecord record) {
+        if (record.getThrown() == null) {
+            return "";
+        }
+        StringWriter text = new StringWriter();
+        text.write(System.lineSeparator());
+        PrintWriter writer = new PrintWriter(text);
+        record.getThrown().printStackTrace(writer);
+        // As on the JVM, a printStackTrace that keeps the writer finds it closed, unless it threw.
+        writer.close();
+        return text.toString();
     }
 
     /**

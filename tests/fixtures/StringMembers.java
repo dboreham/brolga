@@ -249,7 +249,8 @@ public class StringMembers {
 
     static void comparing() {
         String[] words = {"", "a", "A", "abc", "ABC", "abd", "ab", "ß", "SS", "ǅ", "ǆ", "Ǆ", "ſ", "s", "S", "ﬀ", "ff",
-            PAIR, "𐐀", "𐐨", "\uDC00", "\uD800", "ÿ", "Ÿ", "µ", "Μ", "μ", "İ", "i", "ı", "I"};
+            PAIR, "𐐀", "𐐨", "\uDC00", "\uD800", "ÿ", "Ÿ", "µ", "Μ", "μ", "İ", "i", "ı", "I",
+            "a𐐀", "A𐐨", "aÿ", "AŸ", "aſ", "AS", "aİ", "Aß", "a\uD801b", "A\uD801B"};
         for (String a : words) {
             StringBuilder line = new StringBuilder();
             for (String b : words) {

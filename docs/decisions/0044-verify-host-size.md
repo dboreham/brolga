@@ -5,7 +5,7 @@
 
 ## Decision
 
-`just verify` keeps running on 32 cores. A 64-core host of the same CPU model is not used by default, and the default thread counts in `scripts/verify.py` (8 test threads per suite, 8 corpus jobs) stay as they are.
+`just verify` keeps running on 32 cores. A 64-core host of the same CPU model is not used by default, and the default thread counts in `scripts/guards/verify.py` (8 test threads per suite, 8 corpus jobs) stay as they are.
 
 ## Evidence
 

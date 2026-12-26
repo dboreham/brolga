@@ -669,9 +669,40 @@ pub(crate) fn close(fd: i32) -> i32 {
 
 fn close_now(fd: i32) -> i32 {
     FILES.fetch_and(!file_bit(fd), Ordering::Relaxed);
+    if fd == libc::STDOUT_FILENO || fd == libc::STDERR_FILENO {
+        return discard(fd);
+    }
     // SAFETY: Java closes each descriptor it opened once. A retried `close` could close a
     // descriptor reused by another open, so `EINTR` is not retried.
     unsafe { libc::close(fd) }
+}
+
+/// Closes standard output or error by pointing it at `/dev/null`, as the JVM keeps the number
+/// taken: a later `open`, also a foreign one, must not get what is still written there. Returns 0,
+/// or a negative number when the close fails.
+fn discard(fd: i32) -> i32 {
+    // SAFETY: The path is a C string.
+    let open = || unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY) };
+    let mut null = open();
+    if null < 0 {
+        // A full descriptor table has room again once `fd` is closed.
+        // SAFETY: As in `close_now`.
+        let closed = unsafe { libc::close(fd) };
+        null = open();
+        if null < 0 {
+            return closed;
+        }
+    }
+    // `open` gives `fd` itself when it was free.
+    if null == fd {
+        return 0;
+    }
+    // SAFETY: Both are descriptor numbers, and `null` is owned here.
+    unsafe {
+        let moved = libc::dup2(null, fd);
+        libc::close(null);
+        moved.min(0)
+    }
 }
 
 /// What [`crate::tasks::Cooperative::hook_transfer`] is told about a descriptor.
@@ -1205,6 +1236,8 @@ pub(crate) fn errno() -> c_int {
 /// call. With no hook registered a signal ends the process in the handler, and there is nothing
 /// to do.
 ///
+/// In a callback from C the call is made whatever is pending, and a first signal does not end it.
+///
 /// A signal goes to the main thread when it can, so an open on another thread of a host process
 /// is not sure to be interrupted.
 pub(crate) fn call_interruptibly(
@@ -1213,7 +1246,8 @@ pub(crate) fn call_interruptibly(
 ) -> Result<c_int, c_int> {
     loop {
         look();
-        let deferred = signals_are_deferred();
+        // In a callback the signal waits for C to return, so it must not keep the call from being made.
+        let deferred = signals_are_deferred() && !gc::in_callback();
         if deferred && !waits::enter() {
             continue;
         }
@@ -1670,17 +1704,23 @@ mod tests {
     }
 
     /// `dup2` and `dup3` make an open number name something else without closing it, which would
-    /// leave its bit in `FILES` wrong. Whoever adds either must forget the number there.
+    /// leave its bit in `FILES` wrong. Whoever adds either must forget the number there. The one
+    /// call is `discard`'s, which `close_now` reaches after forgetting the number.
     #[test]
     #[cfg_attr(miri, ignore = "Miri does not read the source folder")]
-    fn the_runtime_never_rebinds_an_open_descriptor() {
+    fn the_runtime_rebinds_only_a_number_it_has_forgotten() {
         let calls = [concat!("libc::", "dup2"), concat!("libc::", "dup3")];
+        let mut found = Vec::new();
         for path in crate::runtime_sources() {
             let text = std::fs::read_to_string(&path).expect("read a source");
             for call in calls {
-                assert!(!text.contains(call), "{} calls {call}", path.display());
+                for _ in text.matches(call) {
+                    let name = path.file_name().expect("a source file");
+                    found.push((name.to_string_lossy().into_owned(), call));
+                }
             }
         }
+        assert_eq!(found, [("shutdown.rs".to_owned(), calls[0])]);
     }
 
     fn stop_signals_blocked() -> Vec<bool> {

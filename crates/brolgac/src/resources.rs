@@ -33,11 +33,15 @@ use std::io;
 
 use brolga_frontend::{
     ClassOrigin, LiftedProgram,
-    bundles::{BUNDLE_TABLE, GET_BUNDLE_DESCRIPTORS, RESOURCE_BUNDLE, base_of_table_method},
+    bundles::{
+        BUNDLE_TABLE, GET_BUNDLE_DESCRIPTORS, NEW_BUNDLE, NEW_BUNDLE_DESCRIPTOR, RESOURCE_BUNDLE,
+        base_of_table_method,
+    },
     descriptor::element_class,
     java_dialect::{
         JavaConstClassOp, JavaConstPrimitiveClassOp, JavaConstStringOp, JavaInvokeInterfaceOp,
-        JavaInvokeSpecialOp, JavaInvokeStaticOp, JavaInvokeVirtualOp,
+        JavaInvokeSpecialOp, JavaInvokeStaticOp, JavaInvokeVirtualOp, JavaLocalLoadOp,
+        JavaLocalStoreOp,
     },
 };
 use pliron::{
@@ -49,6 +53,7 @@ use pliron::{
     linked_list::ContainsLinkedList,
     operation::Operation,
     value::DefiningEntity,
+    value::Value,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -285,6 +290,32 @@ fn as_bundle_lookup(ctx: &Context, lifted: &LiftedProgram, op: Ptr<Operation>) -
     (resolved.declarer.name == RESOURCE_BUNDLE).then_some(false)
 }
 
+/// The local that holds `newBundle`'s base name, after the receiver.
+const BASE_NAME_SLOT: u16 = 1;
+
+/// Whether `func`, a `newBundle`, assigns its base name parameter. The entry block's stores put
+/// the parameters in their locals.
+fn stores_base_name(ctx: &Context, func: FuncOp) -> bool {
+    func.get_region(ctx).deref(ctx).iter(ctx).skip(1).any(|bb| {
+        bb.deref(ctx).iter(ctx).any(|op| {
+            Operation::get_op::<JavaLocalStoreOp>(op, ctx)
+                .is_some_and(|store| store.slot(ctx) == BASE_NAME_SLOT)
+        })
+    })
+}
+
+/// The base name operand of a `newBundle` call, virtual or through `super`.
+fn new_bundle_base(ctx: &Context, op: Ptr<Operation>) -> Option<Value> {
+    let (name, descriptor) = if let Some(call) = Operation::get_op::<JavaInvokeVirtualOp>(op, ctx) {
+        (call.name(ctx), call.descriptor(ctx))
+    } else {
+        let call = Operation::get_op::<JavaInvokeSpecialOp>(op, ctx)?;
+        (call.name(ctx), call.descriptor(ctx))
+    };
+    (name == NEW_BUNDLE && descriptor == NEW_BUNDLE_DESCRIPTOR)
+        .then(|| op.deref(ctx).get_operand(1))
+}
+
 /// Whether every `/`-separated segment of `name` is a plain file name.
 fn plain_segments(name: &str) -> bool {
     name.split('/')
@@ -348,6 +379,10 @@ pub(crate) fn lookups(ctx: &Context, lifted: &LiftedProgram) -> Lookups {
         bundles: BTreeMap::new(),
         warnings: BTreeSet::new(),
     };
+    // The methods that call `getBundle` with a base name built at run time.
+    let mut built_names = Vec::new();
+    // Whether a call of `newBundle` gives the program every bundle class it has.
+    let mut direct = false;
     let top_ops: Vec<_> = lifted
         .module
         .get_body(ctx, 0)
@@ -368,6 +403,7 @@ pub(crate) fn lookups(ctx: &Context, lifted: &LiftedProgram) -> Lookups {
             .metadata
             .get(&method.class)
             .is_some_and(|c| c.origin == ClassOrigin::User);
+        let passes_name_on = method.name == NEW_BUNDLE && !stores_base_name(ctx, func);
         for bb in func.get_region(ctx).deref(ctx).iter(ctx) {
             for inner in bb.deref(ctx).iter(ctx) {
                 if let Some(has_classes) = as_bundle_lookup(ctx, lifted, inner) {
@@ -382,16 +418,40 @@ pub(crate) fn lookups(ctx: &Context, lifted: &LiftedProgram) -> Lookups {
                             bundle.callers.insert(caller.clone());
                             bundle.has_classes |= has_classes;
                         }
-                        None if from_program => {
+                        None if from_program => built_names.push(caller.clone()),
+                        None => {}
+                    }
+                    continue;
+                }
+                if let Some(name) = new_bundle_base(ctx, inner) {
+                    // `getBundle` in the library calls it too.
+                    let from_program = from_program && !method.class.starts_with(RESOURCE_BUNDLE);
+                    direct |= from_program;
+                    match name.defining_entity() {
+                        DefiningEntity::Op(def)
+                            if let Some(base) =
+                                Operation::get_op::<JavaConstStringOp>(def, ctx)
+                                    .and_then(|c| String::from_utf16(&c.units(ctx)).ok()) =>
+                        {
+                            let bundle = lookups.bundles.entry(base).or_default();
+                            bundle.callers.insert(caller.clone());
+                            // A class of the name needs no constant, so none is reported missing.
+                            bundle.has_classes = true;
+                        }
+                        // An override that hands on the name it was given adds no name.
+                        DefiningEntity::Op(def)
+                            if passes_name_on
+                                && Operation::get_op::<JavaLocalLoadOp>(def, ctx)
+                                    .is_some_and(|load| load.slot(ctx) == BASE_NAME_SLOT) => {}
+                        _ if from_program => {
                             lookups.warnings.insert(Warning::Dynamic(format!(
-                                "{caller} calls ResourceBundle.getBundle with a base name built \
-                                 at run time; bundles for that call are found only among the \
-                                 embedded resources, as properties files, and never as bundle \
-                                 classes. Pass --resources=all to embed every resource \
-                                 ({HIDDEN_NOTE})"
+                                "{caller} calls ResourceBundle.Control.newBundle with a base \
+                                 name built at run time; properties bundles for that call are \
+                                 found only among the embedded resources. Pass --resources=all \
+                                 to embed every resource ({HIDDEN_NOTE})"
                             )));
                         }
-                        None => {}
+                        _ => {}
                     }
                     continue;
                 }
@@ -443,6 +503,18 @@ pub(crate) fn lookups(ctx: &Context, lifted: &LiftedProgram) -> Lookups {
                 }
             }
         }
+    }
+    let classes = if direct {
+        ""
+    } else {
+        ", and never as bundle classes"
+    };
+    for caller in built_names {
+        lookups.warnings.insert(Warning::Dynamic(format!(
+            "{caller} calls ResourceBundle.getBundle with a base name built at run time; bundles \
+             for that call are found only among the embedded resources, as properties \
+             files{classes}. Pass --resources=all to embed every resource ({HIDDEN_NOTE})"
+        )));
     }
     lookups
 }

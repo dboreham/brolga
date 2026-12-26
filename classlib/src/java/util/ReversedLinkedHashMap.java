@@ -108,28 +108,32 @@ class ReversedLinkedHashMap<K, V> extends AbstractMap<K, V> implements Sequenced
     @Override
     public void forEach(BiConsumer<? super K, ? super V> action) {
         Objects.requireNonNull(action);
-        int prevModCount = base.modCount;
-        LinkedHashMap.LinkedHashMapEntry<K, V> entry = base.tail;
-        while (entry != null) {
-            action.accept(entry.key, entry.value);
-            entry = entry.chainBackward;
-        }
-        if (base.modCount != prevModCount) {
-            throw new ConcurrentModificationException();
+        if (base.elementCount > 0) {
+            int prevModCount = base.modCount;
+            LinkedHashMap.LinkedHashMapEntry<K, V> entry = base.tail;
+            do {
+                action.accept(entry.key, entry.value);
+                entry = entry.chainBackward;
+            } while (entry != null);
+            if (base.modCount != prevModCount) {
+                throw new ConcurrentModificationException();
+            }
         }
     }
 
     @Override
     public void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
         Objects.requireNonNull(function);
-        int prevModCount = base.modCount;
-        LinkedHashMap.LinkedHashMapEntry<K, V> entry = base.tail;
-        while (entry != null) {
-            entry.value = function.apply(entry.key, entry.value);
-            entry = entry.chainBackward;
-        }
-        if (base.modCount != prevModCount) {
-            throw new ConcurrentModificationException();
+        if (base.elementCount > 0) {
+            int prevModCount = base.modCount;
+            LinkedHashMap.LinkedHashMapEntry<K, V> entry = base.tail;
+            do {
+                entry.value = function.apply(entry.key, entry.value);
+                entry = entry.chainBackward;
+            } while (entry != null);
+            if (base.modCount != prevModCount) {
+                throw new ConcurrentModificationException();
+            }
         }
     }
 

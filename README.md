@@ -81,7 +81,7 @@ Reliance on reflection is trickier to overcome but not insurmountable. Many fram
 Assuming you have the [Requirements](#requirements) listed above, the recommended way to install is using [mise](https://mise.jdx.dev/installing-mise.html):
 
 ```shell
-mise use github:brolgac/brolga@0.1.0
+mise use github:brolgac/brolga@0.2.0
 brolgac --version
 brolgac --help
 ```
@@ -147,7 +147,7 @@ This is a simplified list. For more details, see [docs/jdk-differences.md](./doc
 | --- | --- | --- |
 | Java 25 language: records, sealed types, pattern `switch`, lambdas, generics | ✅ | Preview features aren't supported |
 | Linux on x86-64 and aarch64 | ✅ | glibc 2.34 or newer |
-| macOS on Apple silicon | ⚠️ | macOS 15 or newer. Some file calls are still missing ([#485](https://github.com/brolgac/brolga/issues/485)) |
+| macOS on Apple silicon | ⚠️ | macOS 15 or newer. Sockets are still missing ([#163](https://github.com/brolgac/brolga/issues/163)) |
 | Windows | [#486](https://github.com/brolgac/brolga/issues/486) | |
 | Garbage collection, exceptions and stack traces | ✅ | |
 | Strings, collections and streams | ✅ | |
@@ -159,12 +159,12 @@ This is a simplified list. For more details, see [docs/jdk-differences.md](./doc
 | Threads running in parallel | [0.6](https://github.com/brolgac/brolga/milestone/16) | |
 | Shutdown hooks and signals | ✅ | |
 | Class path resources and `ServiceLoader` | ✅ | Built into the binary |
-| Networking | [0.3](https://github.com/brolgac/brolga/milestone/13) | |
-| `java.lang.foreign` | [#379](https://github.com/brolgac/brolga/issues/379) | |
-| `Cleaner` and weak references | [#127](https://github.com/brolgac/brolga/issues/127) | |
-| Method handles and `VarHandle` | [#437](https://github.com/brolgac/brolga/issues/437) | |
-| Zip and jar files | [#398](https://github.com/brolgac/brolga/issues/398) | |
-| Encryption and `SecureRandom` | [#439](https://github.com/brolgac/brolga/issues/439) | `MessageDigest` works today |
+| Networking | ⚠️ | TCP sockets on Linux. macOS and the rest come in [0.3](https://github.com/brolgac/brolga/milestone/13) |
+| `java.lang.foreign` | ⚠️ | Native memory and calls to C work. Calls from C into Java need x86-64 Linux ([#379](https://github.com/brolgac/brolga/issues/379)) |
+| `Cleaner` and soft references | [#127](https://github.com/brolgac/brolga/issues/127) | `WeakReference` works today |
+| Method handles and `VarHandle` | ⚠️ | Methods and fields, and numbers in byte arrays |
+| Zip and jar files | [#398](https://github.com/brolgac/brolga/issues/398) | Reading zlib and gzip data works today |
+| Encryption | [#439](https://github.com/brolgac/brolga/issues/439) | `MessageDigest` and `SecureRandom` work today |
 | Starting other programs | [#424](https://github.com/brolgac/brolga/issues/424) | |
 | Reflection, run-time class loading and agents | 🛑 | Use code generated at build time |
 | JNI, `Unsafe`, finalizers, `SecurityManager`, AWT/Swing, serialization | 🛑 | Use `java.lang.foreign`, `Cleaner` or JSON |
@@ -178,7 +178,7 @@ Some things behave differently:
 
 ## License
 
-brolgac's own code is offered under your choice of either the MIT license or the Apache License 2.0. Code and data from elsewhere keep their own terms. `classlib/` comes from TeaVM under Apache-2.0, and its `java.time` from ThreeTen-Backport, which adds BSD-3-Clause. The runtime's port of fdlibm keeps Sun's notice. The data tables keep the terms of Unicode and CLDR, and the IANA time zone database is in the public domain. The name and logo are not under the code's licenses; [docs/brand](docs/brand/README.md) has their terms.
+brolgac's own code is offered under your choice of either the MIT license or the Apache License 2.0. Code and data from elsewhere keep their own terms. `classlib/` comes from TeaVM under Apache-2.0, and its `java.time` from ThreeTen-Backport, which adds BSD-3-Clause. The decompressor under `java.util.zip.Inflater` is translated from zlib and keeps its notice. The runtime's port of fdlibm keeps Sun's notice. The data tables keep the terms of Unicode and CLDR, and the IANA time zone database is in the public domain. The name and logo are not under the code's licenses; [docs/brand](docs/brand/README.md) has their terms.
 
 A program brolgac builds contains some of this code, which means distributions of `brolgac`-compiled applications need to also distribute those licenses. `brolgac --notices` prints these notices. [INSTALL.md](INSTALL.md#distributing-a-program-you-built) has more information.
 

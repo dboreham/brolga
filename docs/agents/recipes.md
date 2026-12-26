@@ -1,6 +1,6 @@
 # Recipes
 
-Steps for two changes that have several parts. The other Rust conventions are in [`AGENTS.md`](../../AGENTS.md).
+Steps for changes that have several parts, and pitfalls by area. The other Rust conventions are in [`AGENTS.md`](../../AGENTS.md).
 
 **Adding a runtime entry point** (`crates/brolga-rt`)
 
@@ -22,3 +22,19 @@ Steps for two changes that have several parts. The other Rust conventions are in
 
 - A `java` op that appears in a method body implements `LowerToJrt`. A `jrt` op in a method body implements `EmitCranelift`. Ops that live at module scope are handled by the module walk instead.
 - Every `java` op is classified once as throwing, not throwing, or depending on its operands (`may_throw_ops!` in `java_dialect.rs`), and once for the load eliminator (`effect_free_ops!` in `opt/load_elim.rs`). A test in each file fails for an op that is missing or listed twice.
+
+## Importing from TeaVM
+
+Before writing a library class or package, check the pinned TeaVM checkout (`scripts/guards/corpus_fetch.py --only teavm-classlib` fetches it). Where it exists, import it with `scripts/guards/classlib_import.py import`, keep its upstream licence header and change notice intact, and run `scripts/guards/classlib_import.py mark` after a hand edit (`derive` when splitting a file). `classlib_import.py lint`, which `just check` runs, fails on an unmarked edit, a changed header, or a class that exists in both `jstdlib/` and `classlib/src/`. Writing our own instead needs a stated reason (host coupling, a measured fidelity or performance failure), recorded as a decision.
+
+## Pitfalls
+
+- **GC timing in tests.** `just gc-stress` collects on every allocation. A runtime test outside `gc.rs` that depends on when a collection happens sets the interval through `crate::gc::set_stress_interval`.
+- **Inline fast paths must leave the heap exactly as the runtime would.** Slot header fields, full zeroing of the aligned payload, and live-byte accounting. Stress mode must still route every allocation through the runtime.
+- **A `TempDir` in a `static` is never removed.** Rust does not drop statics at exit, so such a folder outlives every process that makes it. Keep shared test folders in the build folder instead.
+- **Benchmarks.** Compare builds in one session, pinned to one core with `taskset` (`AGENTS.local.md` names the core where that file exists) and timed with `hyperfine -N -w 3 -r 30`. Check that output checksums match. A change of a few percent with byte-identical machine code is code placement.
+- **When `perf` is unavailable** (`perf_event_paranoid` above 2 and no root), count calls with `gdb` breakpoints and `ignore`.
+- **`cargo remove` edits the root manifest.** Run in any member, it deletes `[profile.test.package.brolgac]` from the root `Cargo.toml`, because no other member depends on that crate. Tests then build the compiler unoptimized and run far slower. Check the root `Cargo.toml` diff after `cargo remove` or `cargo add`.
+- **No package depends on itself.** A `[dev-dependencies]` entry that points at its own package to switch on a feature for tests makes `--features <package>/<feature>` ambiguous and breaks tools that read `cargo metadata`. A feature that only tests need is passed by `scripts/guards/verify.py` and the `justfile` (decision 0072).
+- **Dependency surveys read bytecode, not imports.** A class can reach a library through a parameter type. Use the compiler's `--check` mode, or `jdeps -verbose:class -filter:none`.
+- `deny.toml`'s licence allow list is the one in `scripts/third_party.py` (`LICENCES` plus the exceptions). `third_party.py selftest`, which `just check` runs, fails when the two differ, so change the script's list first. A crate that `cargo deny` flags gets a decision from the owner, and no exception is added only to make the check pass.

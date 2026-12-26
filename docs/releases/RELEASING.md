@@ -20,8 +20,9 @@ How a version of `brolgac` is cut. Each step names who does it; "owner" steps pu
 | Release audit for compiler, runtime or library changes | the four parts under "The release audit" | all four reports complete before cutting the release base, with the initial fault counts and the results of retests |
 | Version | `brolgac --version`, `[workspace.package]` in `Cargo.toml` | the version being released |
 | Light tier | `just online-checks --fresh` | pass (advisories, licences, every pinned input downloaded again) |
-| Heavy tier | `just verify` on the release commit | every part PASS, no `PASS*` |
-| Library recall comparison | `python3 scripts/recalled_code.py legacy-scan --out reports/recalled-release.md` on the release commit, on a build host with network access | exits 0 for the whole library; a reviewer resolves every unjudged place before the tag. The comparison misses short pieces, so the reviewer still asks of each new method which document or probe settled its steps. The JDK archive remains private to the run. |
+| Heavy tier | `just verify` on the release commit, without `--base` or `--changed` | every part PASS, no `PASS*` |
+| Memory tests on GitHub | the newest run of the Stress suite on `main` | every job passes |
+| Library recall comparison | `python3 scripts/guards/recalled_code.py legacy-scan --out reports/recalled-release.md` on the release commit, on a build host with network access | exits 0 for the whole library; a reviewer resolves every unjudged place before the tag. The comparison misses short pieces, so the reviewer still asks of each new method which document or probe settled its steps. The JDK archive remains private to the run. |
 | Status page | `just status`, then commit any change to `docs/jdk-differences.md` before the release commit. Run it again on the release commit and copy `target/status/index.html` to `status.html`, which the release attaches | `docs/jdk-differences.md` has the generated tables, and `status.html` is the page with the release counts |
 | Install guide | read `INSTALL.md`, which ships as the archive's `README.md`, against every issue closed since the last release | no gap listed that has since closed; a sentence that names a known difference is wrong once its issue is closed |
 | Versions in the install commands | `grep -n '[0-9]\.[0-9]\.[0-9]' INSTALL.md README.md` | every version in a command that installs `brolgac`, and in the name of an archive, is the one being released |
@@ -30,8 +31,10 @@ How a version of `brolgac` is cut. Each step names who does it; "owner" steps pu
 | Public wording, for a public release | `grep -n -i 'private\|pre-release' README.md INSTALL.md` | no line that calls the release or the repository private, or that asks for an account with access |
 | Benchmarks against the last release | `BenchLibrary` and `BenchInterfaceCall`, every case, on the release commit and on the last release's tag in one session, pinned to one core (`hyperfine -N -w 3 -r 30`, and `perf stat` instructions), outputs compared | the row is in the notes beside the last release's; a case more than 5% slower with more instructions has an issue or a decision (decision 0134) |
 | Option names | `git diff v<last> -- crates/brolgac/src/cli.rs`, and `brolgac --help` of both versions | the owner has confirmed the name and the value spellings of every option added since the last release; a name a reviewer chose is provisional until then |
-| Public surface | `python3 scripts/public_surface.py compiler --release` | no entry of `tests/public-surface.toml` is pending: the owner has agreed to each one, or it is gone |
+| Public surface | `python3 scripts/guards/public_surface.py compiler --release` | no entry of `tests/public-surface.toml` is pending: the owner has agreed to each one, or it is gone |
 | Known defects | every open issue that describes wrong behaviour of the code being released, from the tracker and from any review still running | each one is fixed, or named in `docs/known-issues.md`, which the notes link, with what a user should avoid; the owner sees the list, with a hold or ship call for each, before the tag |
+| Dependencies are current | `python3 scripts/outdated.py` (network), and the newest Rust release against `rust-toolchain.toml`; before the last full run | every direct dependency at its latest stable release, or an issue that says why not. An upgrade of Cranelift or Rust is a change of its own, with run times and compile time measured before and after |
+| Bugs in other projects | every open row of `docs/upstream-bugs.md`, against the tracker it links | each row has the current status and today's date; a fix that is out in a release has an issue for the upgrade |
 | Records after the release commit | `python3 scripts/status.py --check-evidence` | holds, also for a commit that changes only records |
 
 ## The release audit
@@ -82,7 +85,7 @@ A `SIGKILL` or a power cut leaves the folder behind. On Linux only root can reac
 
 A release has one archive for each system: Linux on x86-64, and macOS on Apple silicon. Steps 1 to 3 and 5 are done for both, each on a machine of its own system.
 
-1. Build it twice, from two clean checkouts of the release commit in different folders: `python3 scripts/dist.py --out <dir>`. On a Mac both builds need the same Command Line Tools, because the compiler names the version of their SDK. The release commit is the one that holds the notes, because the version string names it. Build once on a draft commit to rehearse, and again on the final one.
+1. Build it twice, from two clean checkouts of the release commit in different folders: `python3 scripts/dist.py --out <dir>`. On a Mac both builds need the same Command Line Tools, because the compiler names the version of their SDK. The release commit is the one that holds the notes, because the version string names it. Build once on a draft commit to rehearse, and again on the final one. For macOS the workflow "Mac archive", started by hand on the release commit, does steps 1 and 2 on GitHub's macOS 15 and runs every example from the archive. The run's page offers the archive for 14 days, and its log has the sha256.
 2. The two archives must be byte-identical. If they are not, stop; the release is not reproducible and that is a defect.
 3. `python3 scripts/dist_check.py` passes. It checks a test archive that it builds itself, so also compare every example from the real archive with the JVM.
 4. Write `sha256sum brolgac-<version>-*.tar.gz`, in a folder that holds the two final archives and nothing else, to `SHA256SUMS`. The checksum is not in the committed notes, because the archive names the commit that holds them.
@@ -104,7 +107,8 @@ git verify-tag v<version>    # the fingerprint it prints is the one in bot-signe
 **Public releases, from 0.1, are signed by the owner** (decided 2026-12-13). The owner runs the tag command with the owner's own identity and signing key, one that GitHub lists among the owner's signing keys so the tag shows as verified: `git -c user.name=… -c user.email=… -c user.signingkey=… tag -s …`. A user checks such a tag against the owner's keys directly, and `bot-signer.txt` is not involved. A private pre-release keeps the bot's signature.
 
 1. Check which GitHub account the browser is signed in to. On the development machine `gh`'s active account is the bot, so that a command that forgets its token cannot act as the owner; the release command below names the owner's account. The `github` remote is ssh, so pushes use the owner's ssh key and not `gh`.
-2. `git tag -s v<version> <commit> -m "brolgac <version>"`, then `git push origin v<version>` and `git push github v<version>`.
+2. `git tag -s v<version> <commit> -m "brolgac <version>"`, then `git push origin v<version>`.
+   The ruleset "tags: owner only" refuses this push from everyone, the owner included, so that no program on the owner's machine can push a tag with the owner's key. The owner sets the ruleset to **Disabled** in the repository's settings, pushes the tag, and sets it back to **Active**.
 3. `GH_TOKEN=$(gh auth token --user <owner>) gh release create v<version> -R <owner>/<repository> --verify-tag --title "brolgac <version> \"<name>\"" --notes-file <(tail -n +5 docs/releases/<version>.md | sed "s,](#,](https://github.com/<owner>/<repository>/blob/v<version>/docs/releases/<version>.md#,g") brolgac-<version>-*.tar.gz SHA256SUMS status.html`
    The notes file opens with its heading, a blank line, its date and a blank line, which it needs in the repository. The release page shows the title and the time itself, so `tail -n +5` leaves those four lines out. A release page gives headings no anchors, so the `sed` points each link to a section (`](#…)`) at the notes file under the tag, where the anchors exist.
 4. Compare the sha256 that the release page shows beside each archive with its line in `SHA256SUMS`. GitHub computes that digest from the file it stores, so no download is needed.
@@ -131,7 +135,7 @@ The reviewer checks the milestone against its theme when adding an issue, and ag
 
 ## Names
 
-Each release has a name from cranes and their dancing or flight, one that anyone would recognise. The private 0.0.x releases used dances. 0.1.0, the first public release, is "First Dance". The name is in the heading of the notes and in the release title.
+Each release has a name from cranes and their dancing or flight, one that anyone would recognise. The private 0.0.x releases used dances. 0.1.0, the first public release, is "First Dance". 0.2.0 is "Taking Wing". The name is in the heading of the notes and in the release title.
 
 ## GitHub protection on the public release day (owner)
 

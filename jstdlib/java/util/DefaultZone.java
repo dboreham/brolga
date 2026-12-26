@@ -8,14 +8,14 @@ import brolga.internal.NativeFiles;
 import brolga.internal.ZoneTable;
 
 /**
- * The ID of the default time zone, found as OpenJDK 25 finds it on Linux. Every rule here comes
- * from a probe of the JDK (tests/probes/DefaultZone.sh), except the custom ID grammar, which the
- * {@code java.util.TimeZone} Javadoc gives.
+ * The ID of the default time zone, found as OpenJDK 25 finds it. Every rule here comes
+ * from a probe of the JDK (tests/probes/DefaultZone.sh, and tests/probes/MacZone.sh for macOS),
+ * except the custom ID grammar, which the {@code java.util.TimeZone} Javadoc gives.
  *
  * <ol>
  * <li>A set, non-empty {@code user.timezone} property (a {@code -Duser.timezone} option sets it)
  * gives an ID, and otherwise a set, non-empty {@code TZ} does, without one leading {@code :} and
- * then one leading {@code posix/}.
+ * then one leading {@code posix/}. On macOS {@code posix/} stays, and names no zone.
  * <li>Otherwise {@code /etc/localtime} does. A symbolic link gives the part of its cleaned-up text
  * after the first {@code zoneinfo/}, without one leading {@code posix/}. A link without
  * {@code zoneinfo/}, or a regular file, gives the name of the first file under
@@ -36,6 +36,9 @@ final class DefaultZone {
 
     private static native int utcOffset(long epochSecond);
 
+    /** 1 in a program built for macOS, where the JVM keeps {@code posix/} in {@code TZ}, else 0. */
+    private static native int onMacOS();
+
     static String id() {
         String tz = System.getProperty("user.timezone");
         if (tz == null || tz.isEmpty()) {
@@ -46,7 +49,9 @@ final class DefaultZone {
             id = fromLocaltime();
         } else {
             id = tz.startsWith(":") ? tz.substring(1) : tz;
-            id = withoutPosix(id);
+            if (onMacOS() == 0) {
+                id = withoutPosix(id);
+            }
         }
         if (id == null) {
             return "GMT";

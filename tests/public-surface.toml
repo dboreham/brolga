@@ -1,4 +1,4 @@
-# The public surface of brolgac and who agreed to it. `scripts/public_surface.py` compares this list
+# The public surface of brolgac and who agreed to it. `scripts/guards/public_surface.py` compares this list
 # with the compiler, the runtime and the library, and fails on an item that is missing here and on an
 # entry that matches nothing. The owner agrees to each addition (decision 0150).
 #
@@ -94,6 +94,13 @@ names = [
 ]
 
 [[approved]]
+sort = "option"
+by = "#490"
+names = [
+    "-j", "--jobs",
+]
+
+[[approved]]
 sort = "project-key"
 by = "0017"
 names = [
@@ -120,6 +127,14 @@ sort = "environment"
 by = "0089"
 names = [
     "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
+]
+
+[[approved]]
+sort = "environment"
+by = "#605"
+why = "A JVM puts its folders at the front of `java.library.path`, which `System.loadLibrary` searches, so a built program reads it too (#605)."
+names = [
+    "LD_LIBRARY_PATH",
 ]
 
 [[approved]]
@@ -505,11 +520,6 @@ names = ["Finding.gap", "RankedGap.gap"]
 [[approved]]
 sort = "explanation"
 by = "#498"
-names = ["CompletionService", "StampedReferences"]
-
-[[approved]]
-sort = "explanation"
-by = "#498"
 names = ["ClassLookup"]
 
 [[approved]]
@@ -519,9 +529,21 @@ names = ["--agents.md"]
 
 [[approved]]
 sort = "explanation"
-by = "pending"
-why = "the two lists --agents.md points to; the implementer of #574 proposed the names"
+by = "#574"
+why = "the two lists --agents.md points to"
 names = ["Differences", "LeftOut"]
+
+[[approved]]
+sort = "json"
+by = "#163"
+why = "A finding for sockets on a system that has none yet, and the system it names."
+names = ["FindingKind.SocketsUnsupported", "FindingKind.SocketsUnsupported.system"]
+
+[[approved]]
+sort = "explanation"
+by = "#163"
+why = "Sockets, and the finding for a system that has none yet."
+names = ["Sockets", "SocketsUnsupported"]
 
 [[approved]]
 sort = "explanation"
@@ -600,8 +622,6 @@ names = [
     "Scripting",
     "SecureRandom",
     "SecurityManager",
-    "StackWalker",
-    "StreamGatherers",
     "StringConstructionThroughLocal",
     "TextSegmentation",
     "ThreadControl",
@@ -624,3 +644,24 @@ names = [
     "XML",
     "Zip",
 ]
+
+[[approved]]
+sort = "json"
+by = "#379"
+why = "the findings of method handle lookups (#379)"
+names = [
+    "FindingKind.DynamicMethodLookup", "FindingKind.DynamicMethodLookup.method",
+    "FindingKind.MethodLookupReference", "FindingKind.MethodLookupReference.method", "PerfKind.ComputedLookup",
+]
+
+[[approved]]
+sort = "explanation"
+by = "#379"
+why = "the pages of the two findings of method handle lookups (#379)"
+names = ["DynamicMethodLookup", "MethodLookupReference"]
+
+[[approved]]
+sort = "json"
+by = "#437"
+why = "the finding of a field lookup that runs when the program does (#437)"
+names = ["PerfKind.ComputedFieldLookup"]

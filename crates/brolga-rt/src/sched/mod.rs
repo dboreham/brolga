@@ -9,7 +9,7 @@
 //! # Wake protocol
 //!
 //! A blocked task waits for one or more causes: a timer, a notification, an interrupt, an
-//! unpark, a joined task's end, a monitor grant. The first cause commits. Committing removes the
+//! unpark, a joined task's end, a monitor grant, progress of an I/O operation. The first cause commits. Committing removes the
 //! task from every list it waits in and cancels its timer before the task becomes ready, so no
 //! later cause can end the operation twice or end the next one.
 //! - A list membership is removed at once.
@@ -22,6 +22,14 @@
 //! A cause that arrives after the commit may still set the interrupt status. An unpark between a
 //! park's commit and its return is spent with it, as on the JVM, where a park consumes the
 //! permit as it returns; an unpark after the return leaves a permit.
+//!
+//! # I/O
+//!
+//! A task blocked in I/O stands for an operation that something outside the scheduler can still
+//! end. While there is one, no deadlock is reported: the caller waits for it with no time limit
+//! ([`Next::Idle`]). And while tasks are ready beside it, the caller is asked to poll
+//! ([`Next::Poll`]) before the first of them runs and again once each has run. A wait that an
+//! [`Next::Idle`] asked for counts as the poll before the tasks it readied.
 
 #![forbid(unsafe_code)]
 
@@ -129,6 +137,25 @@ pub(crate) enum Wake {
     Granted,
     /// Another task finished initializing the class; test its state again.
     InitEnded,
+    /// The I/O operation may have made progress, or it is the task's turn to make one.
+    Io,
+}
+
+/// How a task waits for I/O, as `Thread` shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only the sockets of Linux wait for I/O")
+)]
+pub(crate) enum IoWait {
+    /// A platform thread is `RUNNABLE` and keeps waiting when it is interrupted.
+    Platform,
+    /// A virtual thread is `WAITING`, and an interrupt ends the wait and keeps the status set.
+    Virtual,
+    /// A call behind another of its kind: its thread is `WAITING`, and an interrupt does not end
+    /// the wait.
+    Queued,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,8 +173,13 @@ pub(crate) enum Outcome {
 #[must_use]
 pub(crate) enum Next {
     Run(TaskRef),
-    /// No task is ready. Wait until this deadline, then schedule again.
-    Idle(Nanos),
+    /// A task waits for I/O beside ready ones. Poll for progress without waiting, then schedule
+    /// again.
+    Poll,
+    /// No task is ready. Wait until this deadline, or for progress of an I/O operation where one
+    /// is pending, then schedule again. There is no deadline only while one is pending. The
+    /// wait collects the events that are there when it ends.
+    Idle(Option<Nanos>),
     /// The last non-daemon task has ended. Begin the shutdown, then schedule again.
     BeginShutdown,
     /// End the process with this status.
@@ -176,6 +208,8 @@ pub(crate) enum Waiting {
         holder: TaskRef,
     },
     ClassInit(InitKey),
+    /// An I/O operation, which keeps [`Next::Deadlock`] from being reported.
+    Io,
     Stopped(Stop),
 }
 
@@ -228,6 +262,7 @@ enum Block {
         cause: Wake,
     },
     ClassInit(InitKey),
+    Io(IoWait),
     Stopped(Stop),
 }
 
@@ -272,6 +307,12 @@ pub(crate) struct Scheduler<C> {
     inits: BTreeMap<InitKey, init::Entry>,
     non_daemons: usize,
     shutdown: shutdown::State,
+    /// How many tasks are blocked in I/O.
+    io_blocked: usize,
+    /// While a task is blocked in I/O, how many ready tasks run before the next poll.
+    round: usize,
+    /// The last answer was [`Next::Idle`], so the caller's wait has since polled.
+    slept: bool,
 }
 
 #[cfg_attr(
@@ -305,6 +346,9 @@ impl<C: Clock> Scheduler<C> {
             inits: BTreeMap::new(),
             non_daemons: 0,
             shutdown: shutdown::State::default(),
+            io_blocked: 0,
+            round: 0,
+            slept: false,
         };
         let main = scheduler
             .spawn(false)
@@ -391,13 +435,13 @@ impl<C: Clock> Scheduler<C> {
         Ok(TaskRef { id, generation })
     }
 
-    /// Moves expired timers to the ready queue. Then, if another task is ready, puts the
-    /// running task at the tail and returns true; the caller schedules. Otherwise the running
-    /// task keeps running.
+    /// Moves expired timers to the ready queue. Then, if another task is ready or blocked in
+    /// I/O, which only a poll can end, puts the running task at the tail and returns true; the
+    /// caller schedules. Otherwise the running task keeps running.
     pub(crate) fn yield_now(&mut self) -> bool {
         let id = self.me();
         self.fire_expired();
-        if self.ready.is_empty() {
+        if self.ready.is_empty() && self.io_blocked == 0 {
             return false;
         }
         self.tasks[id].state = State::Ready;
@@ -465,9 +509,10 @@ impl<C: Clock> Scheduler<C> {
         self.block(id, Block::Join(target), timeout)
     }
 
-    /// Sets `task`'s interrupt status and ends a `sleep`, `join`, `park` or `wait`. A task
-    /// contending for a monitor, waiting for a class, or stopped keeps waiting. A `sleep` or
-    /// `join` that has woken but not yet returned ends by the interrupt instead.
+    /// Sets `task`'s interrupt status and ends a `sleep`, `join`, `park` or `wait`, and a
+    /// virtual thread's wait for I/O. A task contending for a monitor, waiting for a class, or
+    /// stopped keeps waiting, as does a platform thread in I/O. A `sleep` or `join` that has
+    /// woken but not yet returned ends by the interrupt instead.
     pub(crate) fn interrupt(&mut self, task: TaskRef) {
         let Some(id) = self.live_id(task) else {
             return;
@@ -479,10 +524,39 @@ impl<C: Clock> Scheduler<C> {
             task.clear_interrupt = true;
             return;
         }
-        if let State::Blocked(Block::Park | Block::Sleep | Block::Join(_) | Block::Wait { .. }) =
-            task.state
+        if let State::Blocked(
+            Block::Park
+            | Block::Sleep
+            | Block::Join(_)
+            | Block::Wait { .. }
+            | Block::Io(IoWait::Virtual),
+        ) = task.state
         {
             self.commit(id, Wake::Interrupted);
+        }
+    }
+
+    /// Blocks the running task until [`Scheduler::io_ready`] names it, or `timeout` passes. A
+    /// virtual thread that is interrupted does not block, and keeps its status.
+    pub(crate) fn io_block(&mut self, wait: IoWait, timeout: Timeout) -> Outcome {
+        let id = self.me();
+        if wait == IoWait::Virtual && self.tasks[id].interrupted {
+            return Outcome::Done(Wake::Interrupted);
+        }
+        if self.expired(timeout) {
+            return Outcome::Done(Wake::TimedOut);
+        }
+        self.io_blocked += 1;
+        self.block(id, Block::Io(wait), timeout)
+    }
+
+    /// Ends `task`'s wait for I/O. Does nothing to a task that is not in one, which has woken
+    /// already or ended.
+    pub(crate) fn io_ready(&mut self, task: TaskRef) {
+        if let Some(id) = self.live_id(task)
+            && matches!(self.tasks[id].state, State::Blocked(Block::Io(_)))
+        {
+            self.commit(id, Wake::Io);
         }
     }
 
@@ -503,6 +577,9 @@ impl<C: Clock> Scheduler<C> {
             State::Blocked(Block::ClassInit(_)) => ThreadState::Runnable,
             State::Blocked(Block::Sleep) => ThreadState::TimedWaiting,
             State::Blocked(Block::Park | Block::Join(_) | Block::Wait { .. }) => timed,
+            // As the JVM reports them (probe `Events`).
+            State::Blocked(Block::Io(IoWait::Platform)) => ThreadState::Runnable,
+            State::Blocked(Block::Io(IoWait::Virtual | IoWait::Queued)) => timed,
             State::Blocked(Block::Stopped(_)) => ThreadState::Waiting,
         })
     }
@@ -571,7 +648,18 @@ impl<C: Clock> Scheduler<C> {
         if self.shutdown.began.is_none() && self.non_daemons == 0 {
             return Next::BeginShutdown;
         }
+        let slept = mem::take(&mut self.slept);
+        if self.io_blocked == 0 {
+            self.round = 0;
+        } else if slept {
+            // What the wait did not collect stays for the poll after this round.
+            self.round = self.ready.len();
+        } else if self.round == 0 && !self.ready.is_empty() {
+            self.round = self.ready.len();
+            return Next::Poll;
+        }
         if let Some(id) = self.ready.pop_front(ListId::Ready, &mut self.tasks) {
+            self.round = self.round.saturating_sub(1);
             let task = &mut self.tasks[id];
             if let State::Granted(monitor) = task.state {
                 self.monitors[monitor].grant = false;
@@ -586,11 +674,17 @@ impl<C: Clock> Scheduler<C> {
         }
         while let Some(&entry) = self.timers.peek() {
             if self.timer_is_live(&entry) {
-                return Next::Idle(entry.deadline);
+                self.slept = true;
+                return Next::Idle(Some(entry.deadline));
             }
             self.timers.pop();
         }
-        Next::Deadlock
+        if self.io_blocked > 0 {
+            self.slept = true;
+            Next::Idle(None)
+        } else {
+            Next::Deadlock
+        }
     }
 
     /// Why the running task's last block ended. Reading an interrupt from `sleep`, `join` or
@@ -641,6 +735,7 @@ impl<C: Clock> Scheduler<C> {
                         }
                     }
                     Block::ClassInit(key) => Waiting::ClassInit(key),
+                    Block::Io(_) => Waiting::Io,
                     Block::Stopped(stop) => Waiting::Stopped(stop),
                 };
                 let task = TaskRef {
@@ -726,6 +821,10 @@ impl<C: Clock> Scheduler<C> {
                 rec.waiters
                     .unlink(ListId::WaitSet(monitor), &mut self.tasks, id);
                 self.contend(monitor, id, saved, cause);
+            }
+            Block::Io(_) => {
+                self.io_blocked -= 1;
+                self.make_ready(id, cause);
             }
             Block::Enter { .. } | Block::ClassInit(_) | Block::Stopped(_) => {
                 panic!("task {id}'s {block:?} ends only by a grant or a class's initialization")
@@ -830,15 +929,46 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_counts_as_the_poll_before_the_tasks_it_readied() {
+        let mut h = Harness::new();
+        let main = h.me();
+        let a = h.spawn();
+        assert_eq!(
+            h.io_block(super::IoWait::Platform, Timeout::Never),
+            Outcome::Blocked
+        );
+        assert_eq!(h.next(), Next::Poll);
+        h.run(a);
+        assert_eq!(
+            h.io_block(super::IoWait::Platform, Timeout::Never),
+            Outcome::Blocked
+        );
+        assert_eq!(h.next(), Next::Idle(None));
+        h.io_ready(a);
+        h.resume(a, Wake::Io);
+        // `main` is still in I/O, so the round ends with a poll.
+        assert!(h.yield_now());
+        assert_eq!(h.next(), Next::Poll);
+        h.run(a);
+        assert_eq!(
+            h.io_block(super::IoWait::Platform, Timeout::Never),
+            Outcome::Blocked
+        );
+        assert_eq!(h.next(), Next::Idle(None));
+        h.io_ready(main);
+        h.resume(main, Wake::Io);
+    }
+
+    #[test]
     fn an_idle_scheduler_waits_for_the_earliest_deadline() {
         let mut h = Harness::new();
         let main = h.me();
         assert_eq!(h.sleep(50), Outcome::Blocked);
-        assert_eq!(h.next(), Next::Idle(50));
+        assert_eq!(h.next(), Next::Idle(Some(50)));
         h.set_time(49);
         assert_eq!(
             h.next(),
-            Next::Idle(50),
+            Next::Idle(Some(50)),
             "a wait that returns early waits again"
         );
         h.set_time(50);
@@ -866,7 +996,7 @@ mod tests {
         h.unpark(main);
         assert_eq!(h.park(Timeout::Never), Outcome::Done(Wake::Unparked));
         assert_eq!(h.park(Timeout::At(100)), Outcome::Blocked);
-        assert_eq!(h.next(), Next::Idle(100));
+        assert_eq!(h.next(), Next::Idle(Some(100)));
         h.set_time(100);
         h.resume(main, Wake::TimedOut);
     }
@@ -907,7 +1037,7 @@ mod tests {
         h.unpark(a);
         assert_eq!(h.join(a, Timeout::Never), Outcome::Blocked);
         h.unpark(main);
-        assert_eq!(h.next(), Next::Idle(100));
+        assert_eq!(h.next(), Next::Idle(Some(100)));
         h.set_time(100);
         h.resume(a, Wake::TimedOut);
         assert_eq!(h.park(Timeout::Never), Outcome::Done(Wake::Unparked));
@@ -1001,7 +1131,7 @@ mod tests {
         let mut h = Harness::new();
         let main = h.me();
         assert_eq!(h.join(main, Timeout::At(10)), Outcome::Blocked);
-        assert_eq!(h.next(), Next::Idle(10));
+        assert_eq!(h.next(), Next::Idle(Some(10)));
         h.set_time(10);
         h.resume(main, Wake::TimedOut);
         assert_eq!(h.join(main, Timeout::Never), Outcome::Blocked);
@@ -1243,7 +1373,7 @@ mod tests {
         }
         h.run(main);
         assert_eq!(h.park(Timeout::Never), Outcome::Blocked);
-        assert_eq!(h.next(), Next::Idle(50));
+        assert_eq!(h.next(), Next::Idle(Some(50)));
         h.set_time(50);
         h.resume(late, Wake::TimedOut);
         h.terminate();
@@ -1700,7 +1830,8 @@ mod tests {
                             )),
                         }
                     }
-                    Next::Idle(deadline) => h.set_time(deadline),
+                    Next::Idle(Some(deadline)) => h.set_time(deadline),
+                    Next::Idle(None) | Next::Poll => panic!("no task is in I/O"),
                     Next::BeginShutdown => {
                         let started = h.begin_shutdown(ShutdownCause::Natural);
                         for (_, task) in started.expect("the coordinator begins it") {

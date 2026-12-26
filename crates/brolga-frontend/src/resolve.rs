@@ -531,6 +531,7 @@ mod tests {
             descriptor: "I".to_owned(),
             jvm_type: JvmType::Int,
             visibility: Visibility::Public,
+            is_final: false,
         }
     }
 

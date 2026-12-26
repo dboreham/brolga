@@ -35,11 +35,10 @@ public final class Monitors {
         if (nanos < 0 || nanos > 999_999) {
             throw new IllegalArgumentException("nanosecond timeout value out of range");
         }
-        // A part of a millisecond still bounds the wait.
-        if (nanos > 0 && timeoutMillis < Long.MAX_VALUE) {
-            timeoutMillis++;
-        }
-        waitMillis(monitor, timeoutMillis, false);
+        // The runtime waits in whole milliseconds, so a part of one counts as one.
+        long roundedUp = timeoutMillis + (nanos > 0 ? 1 : 0);
+        // The sum turns negative past the largest long, which then stands for it.
+        waitMillis(monitor, roundedUp < 0 ? Long.MAX_VALUE : roundedUp, false);
     }
 
     /**

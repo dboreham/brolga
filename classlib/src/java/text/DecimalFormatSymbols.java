@@ -296,25 +296,32 @@ public class DecimalFormatSymbols implements Cloneable, java.io.Serializable {
 
     @Override
     public boolean equals(Object obj) {
-        if (this == obj) {
+        if (obj == this) {
             return true;
         }
-        if (!(obj instanceof DecimalFormatSymbols other)) {
+        if (obj == null || obj.getClass() != getClass()) {
             return false;
         }
-        return zeroDigit == other.zeroDigit && groupingSeparator == other.groupingSeparator
-                && decimalSeparator == other.decimalSeparator && perMill == other.perMill
-                && percent == other.percent && digit == other.digit && patternSeparator == other.patternSeparator
-                && nan.equals(other.nan) && infinity.equals(other.infinity) && minusSign == other.minusSign
-                && monetaryDecimalSeparator == other.monetaryDecimalSeparator
-                && monetaryGroupingSeparator == other.monetaryGroupingSeparator
-                && exponentSeparator.equals(other.exponentSeparator) && locale.equals(other.locale)
-                && Objects.equals(currencySymbol, other.currencySymbol)
-                && Objects.equals(internationalCurrencySymbol, other.internationalCurrencySymbol)
-                && currency == other.currency && currencyKnown == other.currencyKnown
-                && Objects.equals(selectedCurrencyCode, other.selectedCurrencyCode)
-                && currencySymbolKnown == other.currencySymbolKnown
-                && currencyCodeKnown == other.currencyCodeKnown;
+        DecimalFormatSymbols that = (DecimalFormatSymbols) obj;
+        // A currency without data here has no Currency object, so its code stands for it.
+        return locale.equals(that.locale)
+                && zeroDigit == that.zeroDigit
+                && groupingSeparator == that.groupingSeparator
+                && decimalSeparator == that.decimalSeparator
+                && perMill == that.perMill
+                && percent == that.percent
+                && digit == that.digit
+                && patternSeparator == that.patternSeparator
+                && Objects.equals(nan, that.nan)
+                && Objects.equals(infinity, that.infinity)
+                && minusSign == that.minusSign
+                && monetaryDecimalSeparator == that.monetaryDecimalSeparator
+                && exponentSeparator.equals(that.exponentSeparator)
+                && monetaryGroupingSeparator == that.monetaryGroupingSeparator
+                && Objects.equals(currencySymbol, that.currencySymbol)
+                && Objects.equals(internationalCurrencySymbol, that.internationalCurrencySymbol)
+                && currency == that.currency
+                && Objects.equals(selectedCurrencyCode, that.selectedCurrencyCode);
     }
 
     @Override

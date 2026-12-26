@@ -11,8 +11,8 @@ use std::{
 };
 
 use super::super::{
-    Block, IdsExhausted, InitKey, InitStart, ListId, LockWord, Nanos, Next, NotOwner, Outcome,
-    ShutdownCause, State, Stop, TaskRef, Timeout, Wake,
+    Block, IdsExhausted, InitKey, InitStart, IoWait, ListId, LockWord, Nanos, Next, NotOwner,
+    Outcome, ShutdownCause, State, Stop, TaskRef, Timeout, Wake,
     harness::Harness,
     shutdown::{HookId, HookStart, ShutdownStarted},
 };
@@ -25,6 +25,7 @@ pub(super) enum On {
     Wait { obj: usize, saved: u32 },
     Enter { obj: usize, saved: u32 },
     Init(usize),
+    Io(IoWait),
     Stopped(Stop),
 }
 
@@ -80,6 +81,10 @@ pub(super) struct Expected {
     pub(super) exited: BTreeSet<u32>,
     pub(super) next_generation: u64,
     pub(super) next_order: u64,
+    /// How many ready tasks run before the next poll.
+    round: usize,
+    /// The last answer was [`Next::Idle`].
+    slept: bool,
 }
 
 impl Expected {
@@ -104,6 +109,8 @@ impl Expected {
             exited: BTreeSet::new(),
             next_generation: 0,
             next_order: 0,
+            round: 0,
+            slept: false,
         };
         expected.spawn(false).expect("main has an id");
         assert_eq!(expected.schedule(0), Next::Run(expected.main));
@@ -239,17 +246,62 @@ impl Expected {
         if self.began.is_none() && self.actors.values().all(|a| a.daemon) {
             return Next::BeginShutdown;
         }
+        let in_io = self.actors.values().any(|a| {
+            a.pending
+                .is_some_and(|p| p.wake.is_none() && matches!(p.on, On::Io(_)))
+        });
+        let slept = std::mem::take(&mut self.slept);
+        if !in_io {
+            self.round = 0;
+        } else if slept {
+            self.round = self.ready.len();
+        } else if self.round == 0 && !self.ready.is_empty() {
+            self.round = self.ready.len();
+            return Next::Poll;
+        }
         if !self.ready.is_empty() {
+            self.round = self.round.saturating_sub(1);
             let id = self.ready.remove(0);
             self.running = Some(id);
             self.actor(id).ran = true;
             return Next::Run(self.task_ref(id));
         }
-        self.actors
+        let deadline = self
+            .actors
             .values()
             .filter_map(|a| a.pending?.deadline)
-            .min()
-            .map_or(Next::Deadlock, Next::Idle)
+            .min();
+        self.slept = deadline.is_some() || in_io;
+        match deadline {
+            Some(deadline) => Next::Idle(Some(deadline)),
+            None if in_io => Next::Idle(None),
+            None => Next::Deadlock,
+        }
+    }
+
+    pub(super) fn io_block(&mut self, wait: IoWait, timeout: Timeout, now: Nanos) -> Outcome {
+        let id = self.me();
+        if wait == IoWait::Virtual && self.actor(id).interrupted {
+            Outcome::Done(Wake::Interrupted)
+        } else if expired(timeout, now) {
+            Outcome::Done(Wake::TimedOut)
+        } else {
+            self.block(On::Io(wait), None, timeout)
+        }
+    }
+
+    pub(super) fn io_ready(&mut self, task: TaskRef) {
+        let Some(id) = self.live(task) else {
+            return;
+        };
+        if let Some(Pending {
+            on: On::Io(_),
+            wake: None,
+            ..
+        }) = self.actor(id).pending
+        {
+            self.wake(id, Wake::Io);
+        }
     }
 
     /// The running task returns from the block it was woken from, if it was in one.
@@ -260,6 +312,8 @@ impl Expected {
         let wake = pending.wake.expect("a task that runs was woken");
         match pending.on {
             On::Park => actor.permit = false,
+            // The library closes the socket of an interrupted wait and leaves the status.
+            On::Io(_) => {}
             _ if wake == Wake::Interrupted => actor.interrupted = false,
             _ => {}
         }
@@ -269,7 +323,11 @@ impl Expected {
     pub(super) fn yield_now(&mut self, now: Nanos) -> bool {
         let id = self.me();
         self.expire(now);
-        if self.ready.is_empty() {
+        let in_io = self.actors.values().any(|a| {
+            a.pending
+                .is_some_and(|p| p.wake.is_none() && matches!(p.on, On::Io(_)))
+        });
+        if self.ready.is_empty() && !in_io {
             return false;
         }
         self.ready.push(id);
@@ -377,7 +435,10 @@ impl Expected {
             return;
         };
         match (pending.on, pending.wake) {
-            (On::Park | On::Sleep | On::Join(_) | On::Wait { .. }, None) => {
+            (
+                On::Park | On::Sleep | On::Join(_) | On::Wait { .. } | On::Io(IoWait::Virtual),
+                None,
+            ) => {
                 self.wake(id, Wake::Interrupted);
             }
             (On::Sleep | On::Join(_), Some(_)) => pending.wake = Some(Wake::Interrupted),
@@ -696,6 +757,7 @@ impl Expected {
                 },
             ) => saved == held && pending.wake == Some(cause),
             (On::Init(a), Block::ClassInit(b)) => InitKey(a) == b,
+            (On::Io(a), Block::Io(b)) => a == b,
             (On::Stopped(a), Block::Stopped(b)) => a == b,
             _ => false,
         };

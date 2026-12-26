@@ -23,10 +23,11 @@
 use std::{mem::offset_of, slice};
 
 use crate::gc::{
-    ClassMeta, JrtObjectHeader, RuntimeClassMetas, THROWABLE_BACKTRACE_OFFSET,
-    THROWABLE_CAUSE_OFFSET, THROWABLE_CAUSE_SET_OFFSET, THROWABLE_DETAIL_MSG_OFFSET,
-    THROWABLE_STACK_TRACE_DISABLED_OFFSET, THROWABLE_STACK_TRACE_OFFSET,
-    THROWABLE_SUPPRESSED_OFFSET, THROWABLE_SUPPRESSION_DISABLED_OFFSET, runtime_class_meta,
+    ClassMeta, JrtObjectHeader, REFERENCE_REFERENT_OFFSET, RuntimeClassMetas,
+    THROWABLE_BACKTRACE_OFFSET, THROWABLE_CAUSE_OFFSET, THROWABLE_CAUSE_SET_OFFSET,
+    THROWABLE_DETAIL_MSG_OFFSET, THROWABLE_STACK_TRACE_DISABLED_OFFSET,
+    THROWABLE_STACK_TRACE_OFFSET, THROWABLE_SUPPRESSED_OFFSET,
+    THROWABLE_SUPPRESSION_DISABLED_OFFSET, runtime_class_meta,
 };
 
 /// The types whose objects the runtime creates, each with the `RuntimeClassMetas` field that
@@ -143,6 +144,12 @@ pub const RUNTIME_WRITTEN_FIELDS: &[RuntimeField] = &[
         THROWABLE_STACK_TRACE_DISABLED_OFFSET,
     ),
     throwable("causeSet", "I", THROWABLE_CAUSE_SET_OFFSET),
+    RuntimeField {
+        class: "java/lang/ref/Reference",
+        name: "referent",
+        descriptor: "Ljava/lang/Object;",
+        offset: REFERENCE_REFERENT_OFFSET,
+    },
 ];
 
 const fn throwable(name: &'static str, descriptor: &'static str, offset: usize) -> RuntimeField {

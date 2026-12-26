@@ -63,6 +63,7 @@ public interface LongStream extends BaseStream<Long, LongStream> {
     LongStream flatMap(LongFunction<? extends LongStream> mapper);
 
     default LongStream mapMulti(LongMapMultiConsumer mapper) {
+        Objects.requireNonNull(mapper);
         return flatMap(e -> {
             Builder builder = builder();
             mapper.accept(e, builder);

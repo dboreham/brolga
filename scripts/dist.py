@@ -137,7 +137,8 @@ def main():
 
     licences = licence_files(args.test_licences)
     commit = commit_id(args.commit)
-    host = next(l.split(": ", 1)[1] for l in output(["rustc", "-vV"]).splitlines() if l.startswith("host: "))
+    rustc = dict(l.split(": ", 1) for l in output(["rustc", "-vV"]).splitlines() if ": " in l)
+    host = rustc["host"]
     meta = json.loads(output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"]))
     version = next(p["version"] for p in meta["packages"] if p["name"] == "brolgac")
     target_dir = pathlib.Path(meta["target_directory"]).resolve()
@@ -145,9 +146,13 @@ def main():
     out = pathlib.Path(args.out).resolve() if args.out else dist_target
     cargo_home = pathlib.Path(os.environ.get("CARGO_HOME", pathlib.Path.home() / ".cargo")).resolve()
 
+    # With the rust-src component installed, rustc names the standard library's files by their place
+    # on this machine. The name it gets here is the one rustc uses without the component.
+    std = pathlib.Path(output(["rustc", "--print", "sysroot"]).strip()) / "lib/rustlib/src/rust"
+
     # Longer prefixes last: when several match, rustc applies the last.
-    remaps = sorted({str(ROOT): "/brolgac", str(cargo_home): "/cargo", str(dist_target): "/build"}.items(),
-                    key=lambda kv: len(kv[0]))
+    remaps = sorted({str(ROOT): "/brolgac", str(cargo_home): "/cargo", str(dist_target): "/build",
+                     str(std): f"/rustc/{rustc['commit-hash']}"}.items(), key=lambda kv: len(kv[0]))
     flags = [f"--remap-path-prefix={path}={to}" for path, to in remaps]
     config = f"target.{host}.rustflags={json.dumps(flags)}"
 

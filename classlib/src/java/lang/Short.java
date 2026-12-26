@@ -148,7 +148,7 @@ public final class Short extends Number implements Comparable<Short> {
     }
 
     public static Short decode(String s) throws NumberFormatException {
-        int value = Integer.decode(s).intValue();
+        int value = Integer.decode(s);
         if (value < MIN_VALUE || value > MAX_VALUE) {
             throw new NumberFormatException("Value " + value + " out of range from input " + s);
         }

@@ -139,7 +139,7 @@ public final class DateTimePrintContext {
         }
         final Chronology effectiveChrono = overrideChrono != null ? overrideChrono : temporalChrono;
         final ZoneId effectiveZone = overrideZone != null ? overrideZone : temporalZone;
-        
+
         // use overrides
         if (overrideZone != null) {
             // handle instant
@@ -212,7 +212,6 @@ public final class DateTimePrintContext {
                 }
                 return query.queryFrom(this);
             }
-            // Exception messages print this object.
             @Override
             public String toString() {
                 return temporal + (effectiveChrono != null ? " with chronology " + effectiveChrono : "")

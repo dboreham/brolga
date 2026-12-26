@@ -1,4 +1,5 @@
 import java.io.IOException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -15,6 +16,17 @@ import java.util.TreeSet;
 
 /** Permissions, access checks, and creating files and folders with initial attributes. */
 public class FilesPermissions {
+    /**
+     * A file of root's on Linux and macOS. macOS refuses to change or link it, as Linux does. For a
+     * file such as {@code /etc/passwd} it asks the person at the screen first, and the call waits.
+     */
+    static final Path OF_ROOT = Path.of("/usr/bin/env");
+
+    /** Whether root runs this, for whom a change to {@link #OF_ROOT} could succeed. */
+    static boolean isRoot() throws IOException {
+        return Files.getOwner(Path.of("f")).equals(Files.getOwner(Path.of("/")));
+    }
+
     interface Call {
         Object run() throws Exception;
     }
@@ -47,7 +59,59 @@ public class FilesPermissions {
         access();
         creating();
         initialAttributes();
+        createDirectoriesCases();
         temporaries();
+    }
+
+    /** createDirectories: what is made and what a failure names. */
+    static void createDirectoriesCases() throws IOException {
+        Files.createDirectory(Path.of("cd"));
+        Files.createFile(Path.of("cd/f"));
+        Files.createSymbolicLink(Path.of("cd/dangling"), Path.of("nowhere"));
+        Files.createSymbolicLink(Path.of("cd/loop"), Path.of("loop"));
+        Files.createDirectory(Path.of("cd/real"));
+        Files.createSymbolicLink(Path.of("cd/link"), Path.of("real"));
+        Files.createSymbolicLink(Path.of("cd/filelink"), Path.of("f"));
+        String here = Path.of("").toAbsolutePath().toString();
+        for (String path : new String[] {"", ".", "..", "/", "cd", "cd/", "cd/f", "cd/link", "cd/filelink",
+            "cd/dangling", "cd/loop", "cd/f/a", "cd/f/a/b/c", "cd/filelink/a/b", "cd/dangling/a", "cd/dangling/a/b",
+            "cd/loop/a", "cd/loop/a/b", "cd/link/x", "cd/link/y/z", "cd/a/b/c", "cd/new/..", "cd/n2/.",
+            "cd/n3/../n4", "cd/n5/n6/../n7", "cd/f/..", "cd/f/../g", "cd/f/x/..", "cd/f/x/../y", "cd/f/x/../..",
+            "cd/a1/../a2/..", "cd/b1/b2/../..", "cd/../cd/h/i", "cd//j///k/", "/proc/version/a", "/proc/nope/a",
+            "cd/" + "x".repeat(300), "cd/m/" + "x".repeat(300) + "/z", "cd/a2/./..", "cd/b3/c3/./..",
+            "cd/u/./v", "cd/f/.", "cd/f/./g", "cd/f/x/y/../z", "cd/real/x/../../a3", "cd/m2/../f",
+            "cd/m3/../dangling", "cd/m4/../dangling/a", "cd/real/../dangling", "cd/real/../f", "cd/./dangling",
+            "cd/dangling/.", "cd/dangling/..", "cd/loop/.", "cd/loop/..", "cd/real/" + "x".repeat(300) + "/y",
+            "cd/" + "x".repeat(300) + "/..", "cd/n4/" + "x".repeat(300) + "/..",
+            "cd/o/" + "x".repeat(300) + "/../k",
+            Path.of("cd/dangling").toAbsolutePath().toString()}) {
+            String label = "createDirectories [" + path + "] ";
+            try {
+                Path given = Path.of(path);
+                Path made = Files.createDirectories(given, perms("rwxr-x---"));
+                System.out.println((label + (made == given) + " " + Files.isDirectory(made)).replace(here, "HERE"));
+            } catch (FileSystemException e) {
+                System.out.println((label + e.getClass().getSimpleName() + " " + e.getFile() + " " + e.getReason())
+                        .replace(here, "HERE"));
+            }
+        }
+        for (String path : new String[] {"cd", "cd/f", "cd/f/a", "cd/e/a"}) {
+            check("createDirectories refused attribute [" + path + "]",
+                    () -> Files.createDirectories(Path.of(path), new Custom("x:y", 1)));
+        }
+        check("createDirectories second attribute refused",
+                () -> Files.createDirectories(Path.of("cd/e/a"), perms("rwx------"), new Custom("x:y", 1)));
+        check("createDirectories nothing made", () -> Files.exists(Path.of("cd/e")));
+        check("createDirectories without owner write", () -> {
+            try {
+                return Files.createDirectories(Path.of("cd/w/a"), perms("r-x------"));
+            } catch (FileSystemException e) {
+                return e.getClass().getSimpleName() + " " + e.getFile().replace(here, "HERE") + " " + mode(Path.of("cd/w"));
+            }
+        });
+        try (var tree = Files.walk(Path.of("cd"))) {
+            System.out.println(tree.map(Path::toString).sorted().toList());
+        }
     }
 
     static void reading() {
@@ -85,7 +149,7 @@ public class FilesPermissions {
         return sets;
     }
 
-    static void setting() {
+    static void setting() throws IOException {
         Path p = Path.of("setting");
         Path d = Path.of("setdir");
         check("make", () -> Files.writeString(p, "x") + " " + Files.createDirectory(d));
@@ -139,8 +203,10 @@ public class FilesPermissions {
                 PosixFilePermissions.fromString("rw-------")));
         check("set in a locked directory", () -> Files.setPosixFilePermissions(Path.of("locked/f"),
                 PosixFilePermissions.fromString("rw-------")));
-        check("set on another user's file", () -> Files.setPosixFilePermissions(Path.of("/etc/passwd"),
-                PosixFilePermissions.fromString("rw-r--r--")));
+        if (!isRoot()) {
+            check("set on another user's file", () -> Files.setPosixFilePermissions(OF_ROOT,
+                    PosixFilePermissions.fromString("rwxr-xr-x")));
+        }
         check("set on the root", () -> Files.setPosixFilePermissions(Path.of("/"),
                 PosixFilePermissions.fromString("rwxr-xr-x")));
         check("set null path", () -> Files.setPosixFilePermissions(null, PosixFilePermissions.fromString("rw-------")));
@@ -256,7 +322,40 @@ public class FilesPermissions {
     record Custom(String name, Object value) implements FileAttribute<Object> {
     }
 
+    /** An attribute that says when it is asked for its name and for its value. */
+    static FileAttribute<Object> logged(StringBuilder calls, String id, String name, Object value) {
+        return new FileAttribute<Object>() {
+            @Override
+            public String name() {
+                calls.append(id).append(".name ");
+                return name;
+            }
+
+            @Override
+            public Object value() {
+                calls.append(id).append(".value ");
+                return value;
+            }
+        };
+    }
+
+    static void attributeCalls() {
+        StringBuilder calls = new StringBuilder();
+        FileAttribute<Object> read = logged(calls, "read", "unix:permissions", Set.of(PosixFilePermission.OWNER_READ));
+        FileAttribute<Object> write = logged(calls, "write", "posix:permissions", Set.of(PosixFilePermission.OWNER_WRITE));
+        check("a repeated attribute", () -> mode(Files.createFile(Path.of("logged1"), read, write, read)));
+        System.out.println(calls);
+        calls.setLength(0);
+        check("a refused attribute after a good one",
+                () -> Files.createDirectory(Path.of("logged2"), read, logged(calls, "owner", "posix:owner", "x"), write));
+        System.out.println(calls);
+        calls.setLength(0);
+        check("an attribute without a name", () -> Files.createFile(Path.of("logged3"), logged(calls, "none", null, "x")));
+        System.out.println(calls);
+    }
+
     static void initialAttributes() {
+        attributeCalls();
         String[] texts = { "rwxrwxrwx", "rwx------", "rw-r-----", "---------", "r--r--r--", "rwxr-xr-x", "-w--w--w-",
             "rwxrwx---", "--x------" };
         int n = 0;

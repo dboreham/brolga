@@ -1,0 +1,85 @@
+name: Stress suite
+
+# Runs the differential tests with a collection at every allocation, and again with a runtime that
+# AddressSanitizer checks, divided over several machines. `just verify` runs these two parts in full
+# only for a change to the runtime, the collector or code generation. For other changes a failure
+# shows here first.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A run in progress finishes. Of the commits that arrive meanwhile only the newest gets a run.
+concurrency:
+  group: stress-suite
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.part }} ${{ matrix.shard }}
+    if: ${{ github.event.repository.private == false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [gc-stress, asan]
+        shard: [0, 1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      FEATURES: --features brolgac/test-jit-cache
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use JDK 25
+        run: |
+          set -euo pipefail
+          test -n "$JAVA_HOME_25_X64"
+          echo "JAVA_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_25_X64/bin" >> "$GITHUB_PATH"
+
+      - name: Machine
+        run: |
+          lscpu
+          free -h
+          df -h .
+
+      - name: Build the tests
+        run: |
+          cargo test --locked -p brolgac $FEATURES --test differential --no-run
+          cargo build --locked --profile test-runtime -p brolga-rt
+
+      # The channel and the flags are those of `just verify`.
+      - name: Build the runtime with AddressSanitizer
+        if: ${{ matrix.part == 'asan' }}
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' nightly-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          export RUSTFLAGS="-Z sanitizer=address -C force-frame-pointers=yes --cfg jrt_frame_pointers --cfg jrt_asan"
+          target=x86_64-unknown-linux-gnu
+          cargo "+$channel" build --locked -p brolga-rt --target $target --target-dir target/asan
+          cargo "+$channel" build --locked -p brolga-rt --target $target --target-dir target/asan-macos-waits --features test-macos-waits
+          echo "JRT_RUNTIME_LIB=$PWD/target/asan/$target/debug/libbrolga_rt.a" >> "$GITHUB_ENV"
+          echo "JRT_MACOS_WAITS_LIB=$PWD/target/asan-macos-waits/$target/debug/libbrolga_rt.a" >> "$GITHUB_ENV"
+          echo "JRT_LINK_ASAN=1" >> "$GITHUB_ENV"
+
+      - name: Collect at every allocation
+        if: ${{ matrix.part == 'gc-stress' }}
+        run: echo "JRT_GC_STRESS=1" >> "$GITHUB_ENV"
+
+      - name: Tests of this shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          cargo test --locked -p brolgac $FEATURES --test differential -- --list --format terse > listed
+          sed -n 's/: test$//p' listed | sort | awk -v shard="$SHARD" 'NR % 6 == shard' > chosen
+          test -s chosen
+          echo "$(wc -l < chosen) of $(grep -c ': test$' listed) tests"
+          xargs -d '\n' cargo test --locked -p brolgac $FEATURES --test differential -- --exact < chosen

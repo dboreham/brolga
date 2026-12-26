@@ -9,6 +9,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalDouble;
 import java.util.PrimitiveIterator;
 import java.util.Spliterator;
+import java.util.function.Consumer;
 import java.util.function.DoubleToLongFunction;
 import java.util.function.DoubleToIntFunction;
 import java.util.function.BiConsumer;
@@ -88,6 +89,13 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
         Objects.requireNonNull(mapper);
         link();
         return new DoubleStages.FlatMap(this, mapper);
+    }
+
+    @Override
+    public DoubleStream mapMulti(DoubleMapMultiConsumer mapper) {
+        Objects.requireNonNull(mapper);
+        link();
+        return new DoubleStages.MapMulti(this, mapper);
     }
 
     /** Passes each value the first time it is seen, so it is not a barrier. */
@@ -171,9 +179,11 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
         Cursor cursor = cursor(queue);
         return new PrimitiveIterator.OfDouble() {
             private boolean exhausted;
+            private boolean used;
 
             @Override
             public boolean hasNext() {
+                used = true;
                 while (queue.isEmpty() && !exhausted) {
                     exhausted = !cursor.step();
                 }
@@ -186,6 +196,39 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
                     throw new NoSuchElementException();
                 }
                 return queue.poll();
+            }
+
+            @Override
+            public void forEachRemaining(DoubleConsumer action) {
+                // The two cases are described at ObjPipe's iterator.
+                Objects.requireNonNull(action);
+                if (used) {
+                    while (hasNext()) {
+                        action.accept(nextDouble());
+                    }
+                    return;
+                }
+                used = true;
+                exhausted = true;
+                queue.direct = action;
+                state.draining = !state.shortCircuit;
+                boolean completed = false;
+                try {
+                    while (cursor.step()) {
+                    }
+                    completed = true;
+                } finally {
+                    queue.direct = null;
+                    state.draining = false;
+                    used = completed;
+                    exhausted = completed;
+                }
+            }
+
+            @Override
+            public void forEachRemaining(Consumer<? super Double> action) {
+                Objects.requireNonNull(action);
+                forEachRemaining((DoubleConsumer) action::accept);
             }
         };
     }
@@ -205,6 +248,22 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
                 report.taken();
                 action.accept(it.nextDouble());
                 return true;
+            }
+
+            @Override
+            public void forEachRemaining(DoubleConsumer action) {
+                Objects.requireNonNull(action);
+                report.start();
+                it.forEachRemaining((DoubleConsumer) item -> {
+                    report.taken();
+                    action.accept(item);
+                });
+            }
+
+            @Override
+            public void forEachRemaining(Consumer<? super Double> action) {
+                Objects.requireNonNull(action);
+                forEachRemaining((DoubleConsumer) action::accept);
             }
 
             @Override
@@ -235,7 +294,10 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
     @Override
     public void forEach(DoubleConsumer action) {
         link();
-        Objects.requireNonNull(action);
+        if (action == null) {
+            forEachNull();
+            return;
+        }
         requireSourceOpen();
         push(new DoubleReceiver() {
             @Override
@@ -358,29 +420,33 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
         return stats;
     }
 
+    /**
+     * Whether the predicate gives {@code outcome} for some element, which all three matches can be
+     * put as. A null predicate is refused before the stage is looked at or used, and the source
+     * runs as for any pipeline that stops early (probe StreamMatch).
+     */
+    private boolean exists(DoublePredicate predicate, boolean outcome) {
+        Objects.requireNonNull(predicate);
+        linkTerminal();
+        state.shortCircuit = true;
+        Search search = new Search(predicate, outcome);
+        push(search);
+        return search.found;
+    }
+
     @Override
     public boolean anyMatch(DoublePredicate predicate) {
-        return match(predicate, true, true);
+        return exists(predicate, true);
     }
 
     @Override
     public boolean allMatch(DoublePredicate predicate) {
-        return match(predicate, false, false);
+        return !exists(predicate, false);
     }
 
     @Override
     public boolean noneMatch(DoublePredicate predicate) {
-        return !match(predicate, true, true);
-    }
-
-    /** Stops at the first value whose test is {@code stopOn}, and returns {@code result} then. */
-    private boolean match(DoublePredicate predicate, boolean stopOn, boolean result) {
-        Objects.requireNonNull(predicate);
-        linkTerminal();
-        state.shortCircuit = true;
-        Match m = new Match(predicate, stopOn);
-        push(m);
-        return m.stopped == result;
+        return !exists(predicate, true);
     }
 
     @Override
@@ -474,11 +540,12 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
 
         @Override
         public boolean take(double item) {
+            plainSum += item;
+            // Kahan's step, as DoubleSummaryStatistics takes it.
             double corrected = item - overshoot;
             double next = sum + corrected;
             overshoot = (next - sum) - corrected;
             sum = next;
-            plainSum += item;
             return true;
         }
 
@@ -505,23 +572,26 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
         }
     }
 
-    private static final class Match implements DoubleReceiver {
+    private static final class Search implements DoubleReceiver {
         private final DoublePredicate predicate;
-        private final boolean stopOn;
-        boolean stopped;
+        private final boolean outcome;
+        boolean found;
 
-        Match(DoublePredicate predicate, boolean stopOn) {
+        Search(DoublePredicate predicate, boolean outcome) {
             this.predicate = predicate;
-            this.stopOn = stopOn;
+            this.outcome = outcome;
         }
 
         @Override
         public boolean take(double item) {
-            if (predicate.test(item) == stopOn) {
-                stopped = true;
-                return false;
-            }
-            return true;
+            found = predicate.test(item) == outcome;
+            return !found;
+        }
+
+        /** A mapMulti mapper can emit after the answer is known; the predicate is then left alone. */
+        @Override
+        public boolean offer(double item) {
+            return !found && take(item);
         }
 
         @Override
@@ -541,20 +611,35 @@ abstract class DoublePipe extends Pipe implements DoubleStream {
         }
 
         @Override
+        public boolean offer(double item) {
+            if (!found) {
+                take(item);
+            }
+            return false;
+        }
+
+        @Override
         public void done() {
         }
     }
 
     /** Holds the values one cursor step produced, for the iterator to hand out. */
     private static final class Queue implements DoubleReceiver {
-        private double[] items = new double[4];
+        /** Where the values go instead of being held, during a forEachRemaining. */
+        DoubleConsumer direct;
+
+        private double[] items = new double[0];
         private int head;
         private int size;
 
         @Override
         public boolean take(double item) {
+            if (direct != null) {
+                direct.accept(item);
+                return true;
+            }
             if (size == items.length) {
-                double[] grown = new double[items.length * 2];
+                double[] grown = new double[Math.max(4, items.length * 2)];
                 for (int i = 0; i < size; i++) {
                     grown[i] = items[(head + i) % items.length];
                 }

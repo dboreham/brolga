@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "guards"))
 import corpus_lib  # noqa: E402
 import corpus_check  # noqa: E402
 
@@ -166,7 +167,7 @@ def main():
     manifest = corpus_lib.load_manifest()
     apps = [source for source in manifest["source"] if source["tier"] == "apps"]
     if not args.cache.is_dir():
-        raise SystemExit(f"apps cache missing at {args.cache}; run scripts/corpus_fetch.py --tier apps --cache {args.cache}")
+        raise SystemExit(f"apps cache missing at {args.cache}; run scripts/guards/corpus_fetch.py --tier apps --cache {args.cache}")
     corpus_lib.verify_inputs(args.cache, apps, corpus_lib.jars_by_name(manifest))
     cmd = [sys.executable, str(corpus_lib.REPO / "scripts" / "corpus_check.py"),
            "--cache", str(args.cache), "--out", str(args.out), "--tier", "apps",

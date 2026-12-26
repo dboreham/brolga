@@ -45,20 +45,23 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
         this(initialCapacity, null);
     }
 
+    @SuppressWarnings("unchecked")
     public PriorityQueue(Collection<? extends E> c) {
-        if (c instanceof SortedSet) {
-            initFromSortedSet((SortedSet<? extends E>) c);
-        } else if (c instanceof PriorityQueue) {
+        // The instanceof spares other sources getClass(), which costs a lookup here.
+        if (c instanceof PriorityQueue && c.getClass() == PriorityQueue.class) {
             initFromPriorityQueue((PriorityQueue<? extends E>) c);
+        } else if (c instanceof PriorityQueue) {
+            // A subclass's toArray() may give any order, so only its comparator is taken on trust.
+            initUnordered(c, ((PriorityQueue<E>) c).comparator());
+        } else if (c instanceof SortedSet) {
+            initFromSortedSet((SortedSet<? extends E>) c);
         } else {
-            setComparator(null);
-            fillFromCollection(c);
-            restoreHeap();
+            initUnordered(c, null);
         }
     }
 
     public PriorityQueue(PriorityQueue<? extends E> c) {
-        initFromPriorityQueue(c);
+        this((Collection<? extends E>) c);
     }
 
     public PriorityQueue(SortedSet<? extends E> c) {
@@ -72,20 +75,33 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
     }
 
     @SuppressWarnings("unchecked")
-    private void initFromPriorityQueue(PriorityQueue<? extends E> prirityQueue) {
-        data = Arrays.copyOf(prirityQueue.data, Math.max(prirityQueue.size, 1));
-        size = prirityQueue.size;
-        setComparator((Comparator<? super E>) prirityQueue.comparator());
+    private void initFromPriorityQueue(PriorityQueue<? extends E> source) {
+        // The source is of this very class, so its array is a heap in its comparator's order.
+        setComparator((Comparator<? super E>) source.comparator());
+        size = source.size;
+        data = new Object[size];
+        System.arraycopy(source.data, 0, data, 0, size);
     }
 
-    // Copies the elements in the collection's order. The caller restores the heap if needed.
+    private void initUnordered(Collection<? extends E> c, Comparator<? super E> order) {
+        setComparator(order);
+        fillFromCollection(c);
+        restoreHeap();
+    }
+
+    // Copies the elements of toArray() and refuses a null. The caller restores the heap if needed.
     private void fillFromCollection(Collection<? extends E> c) {
         Object[] elements = c.toArray();
-        for (Object e : elements) {
-            Objects.requireNonNull(e);
+        Object[] slots = new Object[elements.length];
+        for (int i = 0; i < slots.length; i++) {
+            Object element = elements[i];
+            if (element == null) {
+                throw new NullPointerException();
+            }
+            slots[i] = element;
         }
-        data = elements.length == 0 ? new Object[1] : Arrays.copyOf(elements, elements.length, Object[].class);
-        size = elements.length;
+        data = slots;
+        size = slots.length;
     }
 
     public PriorityQueue(Comparator<? super E> comparator) {
@@ -98,6 +114,24 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
         }
         data = new Object[initialCapacity];
         setComparator(comparator);
+    }
+
+    // Both forms copy the array the queue keeps and, as by probe, ask neither iterator() nor size()
+    // (fixture PriorityQueueAfterThrow).
+    @Override
+    public Object[] toArray() {
+        return Arrays.copyOf(data, size);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T> T[] toArray(T[] a) {
+        T[] result = a.length >= size ? a : (T[]) Arrays.newArray(a.getClass(), size);
+        System.arraycopy(data, 0, result, 0, size);
+        if (result.length > size) {
+            result[size] = null;
+        }
+        return result;
     }
 
     @SuppressWarnings("unchecked")
@@ -119,12 +153,12 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
         if (e == null) {
             throw new NullPointerException();
         }
-        if (originalComparator == null) {
-            // Natural order rejects an element that is not Comparable, even in an empty queue.
-            Comparable<? super E> comparable = (Comparable<? super E>) e;
+        if (size == 0 && originalComparator == null) {
+            // The first element is compared with nothing, so the cast is what refuses its type.
+            Comparable<?> comparable = (Comparable<?>) e;
         }
-        ++version;
         ensureCapacity(size + 1);
+        ++version;
         moveUp(size, e);
         ++size;
         return true;
@@ -132,39 +166,41 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
 
     // Moves item up from index until its parent is not greater, and stores it there.
     private int moveUp(int current, Object item) {
+        Object[] heap = data;
+        Comparator<Object> order = comparator;
         while (current > 0) {
             int parent = (current - 1) / 2;
-            if (comparator.compare(item, data[parent]) < 0) {
-                data[current] = data[parent];
-                current = parent;
-            } else {
+            if (order.compare(item, heap[parent]) >= 0) {
                 break;
             }
+            heap[current] = heap[parent];
+            current = parent;
         }
-        data[current] = item;
+        heap[current] = item;
         return current;
     }
 
     // Moves item down from index past smaller children, preferring the left child on ties.
     private int moveDown(int index, Object item) {
-        // Only an index below size / 2 has a child, and for it index * 2 + 1 cannot overflow.
-        while (index < size >>> 1) {
-            int left = index * 2 + 1;
-            int right = left + 1;
-            int next;
-            if (right >= size || comparator.compare(data[left], data[right]) <= 0) {
-                next = left;
-            } else {
-                next = right;
-            }
-            if (comparator.compare(item, data[next]) <= 0) {
-                break;
-            }
-            data[index] = data[next];
-            index = next;
+        int child;
+        while ((child = firstChild(index)) >= 0 && comparator.compare(item, data[child]) > 0) {
+            data[index] = data[child];
+            index = child;
         }
         data[index] = item;
         return index;
+    }
+
+    // The child of index that goes first, the left one on a tie, or -1 where index has no child.
+    private int firstChild(int index) {
+        if (index >= size / 2) {
+            return -1;
+        }
+        int child = index * 2 + 1;
+        if (child + 1 < size && comparator.compare(data[child], data[child + 1]) > 0) {
+            child++;
+        }
+        return child;
     }
 
     // Rebuilds the heap property over data[0, size), bottom-up.
@@ -206,61 +242,78 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
 
     private Iterator<E> walk() {
         return new Iterator<E>() {
-            private int index;
-            private int knownVersion = version;
-            private int removeIndex = -1;
+            private static final int NONE = Integer.MIN_VALUE;
 
-            // Elements that a removal moved from beyond the cursor to before it.
-            private ArrayDeque<E> skipped;
-            private E removeSkipped;
+            private int expected = version;
 
-            @Override public boolean hasNext() {
-                return index < size || skipped != null && !skipped.isEmpty();
+            // The elements come from the slots of data in turn, and then from the records of those
+            // that a removal moved to a slot already passed.
+            private int next;
+            private Object[] displaced;
+            private int recorded;
+            private int given;
+
+            // What remove() would take: a slot of data, ~i for displaced[i], or NONE.
+            private int handle = NONE;
+
+            @Override
+            public boolean hasNext() {
+                return next < size || given < recorded;
             }
-            @SuppressWarnings("unchecked")@Override public E next() {
-                if (version != knownVersion) {
-                    throw new ConcurrentModificationException();
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public E next() {
+                checkModification();
+                if (next < size) {
+                    handle = next;
+                    return (E) data[next++];
                 }
-                if (index < size) {
-                    removeIndex = index;
-                    return (E) data[index++];
+                return nextDisplaced();
+            }
+
+            @SuppressWarnings("unchecked")
+            private E nextDisplaced() {
+                if (given < recorded) {
+                    handle = ~given;
+                    return (E) displaced[given++];
                 }
-                if (skipped != null) {
-                    removeIndex = -1;
-                    removeSkipped = skipped.poll();
-                    if (removeSkipped != null) {
-                        return removeSkipped;
-                    }
+
+                // A displaced element can no longer be removed once the iterator has run out.
+                if (handle < 0) {
+                    handle = NONE;
                 }
                 throw new NoSuchElementException();
             }
-            @SuppressWarnings("unchecked")@Override public void remove() {
-                if (version != knownVersion) {
-                    throw new ConcurrentModificationException();
-                }
-                if (removeIndex >= 0) {
-                    Object moved = removeAt(removeIndex);
-                    removeIndex = -1;
-                    if (moved == null) {
-                        --index;
-                    } else {
-                        if (skipped == null) {
-                            skipped = new ArrayDeque<>();
-                        }
-                        skipped.add((E) moved);
-                    }
-                } else if (removeSkipped != null) {
-                    for (int i = 0; i < size; i++) {
-                        if (data[i] == removeSkipped) {
-                            removeAt(i);
-                            break;
-                        }
-                    }
-                    removeSkipped = null;
-                } else {
+
+            @Override
+            public void remove() {
+                checkModification();
+                if (handle == NONE) {
                     throw new IllegalStateException();
                 }
-                knownVersion = version;
+                if (handle < 0) {
+                    removeIdentical(displaced[~handle]);
+                } else {
+                    int landed = removeAt(handle);
+                    if (landed >= 0 && landed < handle) {
+                        if (displaced == null) {
+                            displaced = new Object[size + 1];
+                        }
+                        displaced[recorded++] = data[landed];
+                    } else {
+                        // The slot now holds an element that has not been given out.
+                        next--;
+                    }
+                }
+                handle = NONE;
+                expected = version;
+            }
+
+            private void checkModification() {
+                if (version != expected) {
+                    throw new ConcurrentModificationException();
+                }
             }
         };
     }
@@ -275,22 +328,31 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
     }
 
     /**
-     * Removes the element at index and refills the hole with the last element. Returns that
-     * element when it moved up to before index, where an iterator has already been, and null
-     * otherwise.
+     * Removes the element at index and refills the hole with the last element. Returns the slot
+     * that element ends up in, or -1 if it was the one removed.
      */
-    private Object removeAt(int index) {
+    private int removeAt(int index) {
         ++version;
         int last = --size;
         Object item = data[last];
         data[last] = null;
-        if (index == last) {
-            return null;
+        return index == last ? -1 : repair(index, item);
+    }
+
+    // Stores item in the hole at index, moves it to where the heap wants it, and returns that slot.
+    // It can belong above the hole when the two come from different subtrees.
+    private int repair(int index, Object item) {
+        int slot = moveDown(index, item);
+        return slot == index ? moveUp(index, item) : slot;
+    }
+
+    // The element is one that the queue holds.
+    private void removeIdentical(Object element) {
+        int index = 0;
+        while (data[index] != element) {
+            index++;
         }
-        if (moveDown(index, item) == index && moveUp(index, item) != index) {
-            return item;
-        }
-        return null;
+        removeAt(index);
     }
 
     @Override
@@ -317,30 +379,18 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
      */
     @SuppressWarnings("unchecked")
     private boolean removeMatching(Predicate<? super E> filter) {
-        int knownVersion = ++version;
-        int end = size;
-        boolean[] matched = new boolean[end];
-        boolean any = false;
-        for (int i = 0; i < end; i++) {
-            if (filter.test((E) data[i])) {
-                matched[i] = true;
-                any = true;
-            }
-        }
-        if (version != knownVersion) {
+        int expected = version;
+        int count = size;
+        int[] rejected = Arrays.matchingIndexes(data, count, filter);
+        if (version != expected) {
             throw new ConcurrentModificationException();
         }
-        if (!any) {
+        ++version;
+        // An unchanged queue is a heap already, and the comparator is not called for it.
+        if (rejected == null) {
             return false;
         }
-        int kept = 0;
-        for (int i = 0; i < end; i++) {
-            if (!matched[i]) {
-                data[kept++] = data[i];
-            }
-        }
-        Arrays.fill(data, kept, end, null);
-        size = kept;
+        size = Arrays.closeGaps(data, count, rejected);
         restoreHeap();
         return true;
     }
@@ -349,13 +399,17 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
     @SuppressWarnings("unchecked")
     public void forEach(Consumer<? super E> action) {
         Objects.requireNonNull(action);
-        int knownVersion = version;
-        Object[] elements = data;
-        int end = size;
-        for (int i = 0; i < end; i++) {
-            action.accept((E) elements[i]);
+        int expected = version;
+        int left = size;
+        // The loop keeps the array and the count it starts with, so the calls all happen whatever
+        // the action does to the queue, and a change is reported after the last one.
+        for (Object element : data) {
+            if (left-- == 0) {
+                break;
+            }
+            action.accept((E) element);
         }
-        if (version != knownVersion) {
+        if (version != expected) {
             throw new ConcurrentModificationException();
         }
     }
@@ -382,6 +436,11 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
             }
 
             @Override
+            public boolean checksBeforeAdvance() {
+                return true;
+            }
+
+            @Override
             @SuppressWarnings("unchecked")
             public E get(int index) {
                 return (E) data[index];
@@ -397,7 +456,7 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
     // brolgac: the stream reads the fields, as spliterator() does.
     @Override
     public Stream<E> __jrtStream() {
-        return Stream.__jrtFromCollection(new StreamElements<E>(this) {
+        StreamElements<E> elements = new StreamElements<E>(this) {
             @Override
             public int size() {
                 return PriorityQueue.this.size;
@@ -407,6 +466,8 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements Serializable {
             public Iterator<E> iterator() {
                 return walk();
             }
-        });
+        };
+        // The whole traversal is the spliterator's, which checks for a change once, at the end.
+        return Stream.__jrtFromTraversal(elements, action -> spliterator().forEachRemaining(action));
     }
 }

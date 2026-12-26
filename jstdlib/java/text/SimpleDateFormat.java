@@ -21,16 +21,6 @@ import brolga.internal.ZoneTextNames;
  */
 public class SimpleDateFormat extends DateFormat {
 
-    /** The pattern letters. The first 18 are at their DateFormat field id. */
-    private static final String LETTERS = "GyMdkHmsSEDFwWahKzZYuXL";
-    private static final int[] FIELD_IDS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 17, 1, 9, 17, 2};
-    private static final DateFormat.Field[] FIELDS = {
-        Field.ERA, Field.YEAR, Field.MONTH, Field.DAY_OF_MONTH, Field.HOUR_OF_DAY1, Field.HOUR_OF_DAY0,
-        Field.MINUTE, Field.SECOND, Field.MILLISECOND, Field.DAY_OF_WEEK, Field.DAY_OF_YEAR,
-        Field.DAY_OF_WEEK_IN_MONTH, Field.WEEK_OF_YEAR, Field.WEEK_OF_MONTH, Field.AM_PM, Field.HOUR1,
-        Field.HOUR0, Field.TIME_ZONE,
-    };
-
     // BEGIN generated: long-eras
     // Written by scripts/text_tables.py; do not edit.
     // CLDR 47 (Unicode License v3): main/root.xml, main/en.xml, main/en_001.xml, main/en_GB.xml,
@@ -201,8 +191,14 @@ public class SimpleDateFormat extends DateFormat {
         } catch (UnsupportedOperationException e) {
             // No date data for the locale: no named style can equal this format.
         }
+        // No pattern element names the empty pattern: an empty style reads back as the default one,
+        // so type and style are left out, as MessageFormat.toPattern documents.
+        if (pattern.isEmpty()) {
+            return null;
+        }
         buffer.append(",date,");
-        return pattern;
+        // A pattern of blanks alone would read back as the default style, so it is quoted.
+        return pattern.trim().isEmpty() ? "'" + pattern + "'" : pattern;
     }
 
     /**
@@ -230,7 +226,7 @@ public class SimpleDateFormat extends DateFormat {
         for (int i = 0; i < elements.length; i++) {
             char letter = elements[i].letter;
             if (letter != 0 && ends[i] < ends[i + 1]) {
-                DateFormat.Field field = FIELDS[FIELD_IDS[LETTERS.indexOf(letter)]];
+                DateFormat.Field field = attributeOf(letter);
                 result.addAttribute(field, field, ends[i], ends[i + 1]);
             }
         }
@@ -298,7 +294,7 @@ public class SimpleDateFormat extends DateFormat {
                 }
                 i = end + 1;
             } else if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
-                if (LETTERS.indexOf(c) < 0) {
+                if (attributeOf(c) == null) {
                     throw new IllegalArgumentException("Illegal pattern character '" + c + "'");
                 }
                 int count = 1;
@@ -331,6 +327,59 @@ public class SimpleDateFormat extends DateFormat {
         return elements;
     }
 
+    /**
+     * The attribute of the pattern letter {@code letter}, or null when no pattern has that letter.
+     * What Y, L, u, Z and X stand for is as fixture TextDateFieldLetters shows on the JVM.
+     */
+    private static DateFormat.Field attributeOf(char letter) {
+        return switch (letter) {
+            case 'G' -> DateFormat.Field.ERA;
+            case 'y', 'Y' -> DateFormat.Field.YEAR;
+            case 'M', 'L' -> DateFormat.Field.MONTH;
+            case 'w' -> DateFormat.Field.WEEK_OF_YEAR;
+            case 'W' -> DateFormat.Field.WEEK_OF_MONTH;
+            case 'D' -> DateFormat.Field.DAY_OF_YEAR;
+            case 'd' -> DateFormat.Field.DAY_OF_MONTH;
+            case 'F' -> DateFormat.Field.DAY_OF_WEEK_IN_MONTH;
+            case 'E', 'u' -> DateFormat.Field.DAY_OF_WEEK;
+            case 'a' -> DateFormat.Field.AM_PM;
+            case 'H' -> DateFormat.Field.HOUR_OF_DAY0;
+            case 'k' -> DateFormat.Field.HOUR_OF_DAY1;
+            case 'K' -> DateFormat.Field.HOUR0;
+            case 'h' -> DateFormat.Field.HOUR1;
+            case 'm' -> DateFormat.Field.MINUTE;
+            case 's' -> DateFormat.Field.SECOND;
+            case 'S' -> DateFormat.Field.MILLISECOND;
+            case 'z', 'Z', 'X' -> DateFormat.Field.TIME_ZONE;
+            default -> null;
+        };
+    }
+
+    /** The field constant of {@code DateFormat} for the pattern letter {@code letter}. */
+    private static int fieldOf(char letter) {
+        return switch (letter) {
+            case 'G' -> ERA_FIELD;
+            case 'y', 'Y' -> YEAR_FIELD;
+            case 'M', 'L' -> MONTH_FIELD;
+            case 'w' -> WEEK_OF_YEAR_FIELD;
+            case 'W' -> WEEK_OF_MONTH_FIELD;
+            case 'D' -> DAY_OF_YEAR_FIELD;
+            case 'd' -> DATE_FIELD;
+            case 'F' -> DAY_OF_WEEK_IN_MONTH_FIELD;
+            case 'E', 'u' -> DAY_OF_WEEK_FIELD;
+            case 'a' -> AM_PM_FIELD;
+            case 'H' -> HOUR_OF_DAY0_FIELD;
+            case 'k' -> HOUR_OF_DAY1_FIELD;
+            case 'K' -> HOUR0_FIELD;
+            case 'h' -> HOUR1_FIELD;
+            case 'm' -> MINUTE_FIELD;
+            case 's' -> SECOND_FIELD;
+            case 'S' -> MILLISECOND_FIELD;
+            case 'z', 'Z', 'X' -> TIMEZONE_FIELD;
+            default -> throw new IllegalStateException("not a pattern letter: " + letter);
+        };
+    }
+
     // --- Formatting ---
 
     @Override
@@ -344,8 +393,8 @@ public class SimpleDateFormat extends DateFormat {
                 continue;
             }
             formatField(e.letter, e.count, toAppendTo);
-            int id = FIELD_IDS[LETTERS.indexOf(e.letter)];
-            boolean match = pos.getFieldAttribute() != null ? pos.getFieldAttribute() == FIELDS[id] : pos.getField() == id;
+            boolean match = pos.getFieldAttribute() != null
+                ? pos.getFieldAttribute() == attributeOf(e.letter) : pos.getField() == fieldOf(e.letter);
             if (match && !found) {
                 pos.setBeginIndex(begin);
                 pos.setEndIndex(toAppendTo.length());
@@ -799,84 +848,114 @@ public class SimpleDateFormat extends DateFormat {
      * zone, and is looked up in the formatter's zone, the default zone, then the JDK's table order.
      */
     private int parseGeneralZone(String text, int start, ParseState state) {
+        // "GMT" starts the GMT form only where the field starts. After blanks it is a zone name,
+        // which sets the zone (LibZoneParseProbe, "  GMT+1:00"). A sign may follow blanks.
         if (text.regionMatches(true, start, "GMT", 0, 3)) {
-            int at = start + 3;
-            if (at < text.length() && (text.charAt(at) == '+' || text.charAt(at) == '-')) {
-                int sign = text.charAt(at) == '-' ? -1 : 1;
-                at++;
-                if (at >= text.length() || !isDigit(text.charAt(at))) {
-                    return fail(at);
-                }
-                int hours = digit(text, at++);
-                if (at < text.length() && isDigit(text.charAt(at))) {
-                    hours = hours * 10 + digit(text, at);
-                    if (hours > 23) {
-                        return fail(at);
-                    }
-                    at++;
-                }
-                if (at >= text.length() || text.charAt(at) != ':') {
-                    return fail(at);
-                }
-                int minutes = twoDigits(text, at + 1, 59);
-                if (minutes < 0) {
-                    return minutes;
-                }
-                setOffset(sign * (hours * 60 + minutes) * 60_000, state);
-                return at + 3;
-            }
+            return parseGmtZone(text, start + 3, state);
+        }
+        int at = skipBlanks(text, start);
+        char c = text.charAt(at);
+        if (c == '+' || c == '-') {
+            return parseOffset(text, at, true, false, state);
+        }
+        return parseZoneName(text, at, state);
+    }
+
+    /**
+     * What follows {@code GMT}: {@code Sign Hours : Minutes} as the class documentation gives it.
+     * Without a sign it is offset zero, and the text after it is left (LibZoneParseProbe, "GMTx").
+     */
+    private static int parseGmtZone(String text, int at, ParseState state) {
+        if (at >= text.length() || text.charAt(at) != '+' && text.charAt(at) != '-') {
             setOffset(0, state);
             return at;
         }
-        int at = skipBlanks(text, start);
-        boolean rootNames = symbols.usesRootZoneNames();
-        if (text.charAt(at) == '+' || text.charAt(at) == '-') {
-            return parseOffset(text, at, true, false, state);
+        int sign = text.charAt(at) == '-' ? -1 : 1;
+        int i = at + 1;
+        if (i >= text.length() || !isDigit(text.charAt(i))) {
+            return fail(i);
         }
+        int hours = digit(text, i++);
+        if (i < text.length() && isDigit(text.charAt(i))) {
+            hours = 10 * hours + digit(text, i);
+            // The error index is the digit that leaves the range (LibZoneParseProbe, "GMT+24:00").
+            if (hours > 23) {
+                return fail(i);
+            }
+            i++;
+        }
+        if (i >= text.length() || text.charAt(i) != ':') {
+            return fail(i);
+        }
+        int minutes = twoDigits(text, i + 1, 59);
+        if (minutes < 0) {
+            return minutes;
+        }
+        setOffset(sign * (hours * 60 + minutes) * 60_000, state);
+        return i + 3;
+    }
+
+    /**
+     * A zone name, ignoring case. The row of the format's zone is searched first, then the default
+     * zone's, then every row in order. In a row the long and short standard names and the long and
+     * short daylight names are tried in that order, and the first that fits is taken, even if a
+     * later one is longer (LibZoneParseProbe, "dup", "across", "prefix").
+     */
+    private int parseZoneName(String text, int at, ParseState state) {
         symbols.requireZoneNames(locale);
-        if (rootNames) {
-            throw new UnsupportedOperationException("time zone names for the root locale");
+        String[][] rows = symbols.zoneStrings;
+        if (rows == null) {
+            if (symbols.usesRootZoneNames()) {
+                throw new UnsupportedOperationException("time zone names for the root locale");
+            }
+            rows = ZoneStrings.rows();
         }
-        String[][] rows = symbols.zoneStrings != null ? symbols.zoneStrings : ZoneStrings.rows();
-        String[] own = row(rows, calendar.getTimeZone().getID());
-        String[] fallback = row(rows, TimeZone.getDefault().getID());
-        for (int r = -2; r < rows.length; r++) {
-            String[] row = r == -2 ? own : r == -1 ? fallback : rows[r];
+        TimeZone current = calendar.getTimeZone();
+        String[] own = row(rows, current.getID());
+        String[] ofDefault = row(rows, TimeZone.getDefault().getID());
+        // The two preferred rows come before index 0.
+        for (int i = -2; i < rows.length; i++) {
+            String[] row = i == -2 ? own : i == -1 ? ofDefault : rows[i];
             if (row == null) {
                 continue;
             }
-            for (int col = 1; col <= 4; col++) {
-                String name = row[col];
-                if (symbols.zoneStrings != null) {
-                    requireCallerZoneName(name);
+            for (int column = 1; column <= 4; column++) {
+                String name = row[column];
+                requireCallerZoneName(name);
+                if (!text.regionMatches(true, at, name, 0, name.length())) {
+                    continue;
                 }
-                if (text.regionMatches(true, at, name, 0, name.length())) {
-                    boolean sharedName = false;
-                    if (col < 3) {
-                        String pairedName = row[col + 2];
-                        if (symbols.zoneStrings != null) {
-                            requireCallerZoneName(pairedName);
-                        }
-                        sharedName = name.equalsIgnoreCase(pairedName);
-                    }
-                    TimeZone zone = TimeZone.getTimeZone(row[0]);
-                    if (!zone.equals(calendar.getTimeZone())) {
-                        calendar.setTimeZone(zone);
-                    }
-
-                    // A name that says whether saving applies replaces an offset an earlier field
-                    // set. One shared by both columns, or of a zone without saving, leaves that
-                    // offset, and the date's own saving holds where none was set.
-                    int saving = col < 3 ? 0 : zone.getDSTSavings();
-                    if (col < 3 ? !sharedName : saving != 0) {
-                        state.remove(Calendar.ZONE_OFFSET);
-                        state.set(Calendar.DST_OFFSET, saving);
-                    }
-                    return at + name.length();
+                boolean daylight = column > 2;
+                // The name of the same length style for the other half of the year.
+                String counterpart = row[daylight ? column - 2 : column + 2];
+                requireCallerZoneName(counterpart);
+                // The calendar gets the zone at once, even if the parse fails later, and keeps its
+                // own object when that equals the named zone (LibZoneDetailProbe, "object").
+                TimeZone named = TimeZone.getTimeZone(row[0]);
+                if (!named.equals(current)) {
+                    calendar.setTimeZone(named);
                 }
+                // A name used for both halves says nothing about the offset.
+                if (!name.equalsIgnoreCase(counterpart)) {
+                    applySeason(daylight, named.getDSTSavings(), state);
+                }
+                return at + name.length();
             }
         }
         return fail(at);
+    }
+
+    /**
+     * A standard or daylight name replaces an offset read before it: the zone's offset at the date
+     * applies, without saving or with the zone's. A daylight name of a zone that has no saving now
+     * changes nothing (LibZoneParseProbe, "Z z"; LibZoneDetailProbe, "history").
+     */
+    private static void applySeason(boolean daylight, int zoneSaving, ParseState state) {
+        if (daylight && zoneSaving == 0) {
+            return;
+        }
+        state.remove(Calendar.ZONE_OFFSET);
+        state.set(Calendar.DST_OFFSET, daylight ? zoneSaving : 0);
     }
 
     private static void requireCallerZoneName(String name) {

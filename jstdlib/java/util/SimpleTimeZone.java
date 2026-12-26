@@ -27,7 +27,8 @@ public class SimpleTimeZone extends TimeZone {
 
     private int rawOffset;
     private int startYear;
-    private int dstSavings = DEFAULT_SAVINGS;
+    /** Set by the constructors after {@code setID}: by probe, a subclass sees 0 there. */
+    private int dstSavings;
     private boolean useDaylight;
 
     private int startMonth;
@@ -48,6 +49,7 @@ public class SimpleTimeZone extends TimeZone {
     public SimpleTimeZone(int rawOffset, String ID) {
         this.rawOffset = rawOffset;
         setID(ID);
+        dstSavings = DEFAULT_SAVINGS;
     }
 
     public SimpleTimeZone(int rawOffset, String ID, int startMonth, int startDay, int startDayOfWeek, int startTime,
@@ -66,8 +68,11 @@ public class SimpleTimeZone extends TimeZone {
     public SimpleTimeZone(int rawOffset, String ID, int startMonth, int startDay, int startDayOfWeek, int startTime,
             int startTimeMode, int endMonth, int endDay, int endDayOfWeek, int endTime, int endTimeMode,
             int dstSavings) {
-        this.rawOffset = rawOffset;
+        // The order is that of ZonePartialProbe, a subclass that keeps itself in setID and looks
+        // after the constructor threw (cases in tests/fixtures/SimpleTimeZones.java): the name
+        // before any field, then every value as given, and only then the checks.
         setID(ID);
+        this.rawOffset = rawOffset;
         this.startMonth = startMonth;
         this.startDay = startDay;
         this.startDayOfWeek = startDayOfWeek;
@@ -79,11 +84,15 @@ public class SimpleTimeZone extends TimeZone {
         this.endTime = endTime;
         this.endTimeMode = endTimeMode;
         this.dstSavings = dstSavings;
-        decodeStart("SimpleTimeZone constructor");
-        decodeEnd("SimpleTimeZone constructor");
+        // The start rule, the end rule and the saving are checked in that order. The time modes
+        // are not: by probe a value that names no mode is kept, whatever the Javadoc says.
+        decodeStart();
+        decodeEnd();
         if (dstSavings <= 0) {
             throw new IllegalArgumentException("Illegal daylight saving value: " + dstSavings);
         }
+        refuseStartAtYearEnd("SimpleTimeZone constructor");
+        refuseEndAtYearEnd("SimpleTimeZone constructor");
     }
 
     public void setStartYear(int year) {
@@ -96,7 +105,8 @@ public class SimpleTimeZone extends TimeZone {
         this.startDayOfWeek = startDayOfWeek;
         this.startTime = startTime;
         startTimeMode = WALL_TIME;
-        decodeStart("SimpleTimeZone.setStartRule");
+        decodeStart();
+        refuseStartAtYearEnd("SimpleTimeZone.setStartRule");
     }
 
     public void setStartRule(int startMonth, int startDay, int startTime) {
@@ -113,7 +123,8 @@ public class SimpleTimeZone extends TimeZone {
         this.endDayOfWeek = endDayOfWeek;
         this.endTime = endTime;
         endTimeMode = WALL_TIME;
-        decodeEnd("SimpleTimeZone.setEndRule");
+        decodeEnd();
+        refuseEndAtYearEnd("SimpleTimeZone.setEndRule");
     }
 
     public void setEndRule(int endMonth, int endDay, int endTime) {
@@ -184,22 +195,23 @@ public class SimpleTimeZone extends TimeZone {
         return getOffset(date.getTime()) != rawOffset;
     }
 
+    /** By probe, two rules that always pick the same days in other terms are not the same rules. */
     @Override
     public boolean hasSameRules(TimeZone other) {
-        if (this == other) {
-            return true;
+        return other instanceof SimpleTimeZone that && Arrays.equals(offsetRules(), that.offsetRules());
+    }
+
+    /**
+     * What sets this zone's offsets, as numbers. Without daylight saving time that is the raw offset
+     * alone, and by probe whatever is left of a rule, a saving or a start year does not count.
+     */
+    private int[] offsetRules() {
+        if (!useDaylight) {
+            return new int[] {rawOffset};
         }
-        if (!(other instanceof SimpleTimeZone that)) {
-            return false;
-        }
-        if (rawOffset != that.rawOffset || useDaylight != that.useDaylight) {
-            return false;
-        }
-        return !useDaylight || dstSavings == that.dstSavings && startYear == that.startYear
-                && startMonth == that.startMonth && startDay == that.startDay
-                && startDayOfWeek == that.startDayOfWeek && startTime == that.startTime
-                && startTimeMode == that.startTimeMode && endMonth == that.endMonth && endDay == that.endDay
-                && endDayOfWeek == that.endDayOfWeek && endTime == that.endTime && endTimeMode == that.endTimeMode;
+        return new int[] {rawOffset, dstSavings, startYear,
+                startMode, startMonth, startDay, startDayOfWeek, startTime, startTimeMode,
+                endMode, endMonth, endDay, endDayOfWeek, endTime, endTimeMode};
     }
 
     @Override
@@ -207,20 +219,29 @@ public class SimpleTimeZone extends TimeZone {
         return obj instanceof SimpleTimeZone that && getID().equals(that.getID()) && hasSameRules(that);
     }
 
+    /**
+     * A base-31 polynomial over the ID, the raw offset, whether there is daylight saving time and,
+     * if there is, the days and times of the two rules: the JDK's numbers, by probe. The modes, the
+     * saving and the start year are left out, and equal zones still hash alike.
+     */
     @Override
     public int hashCode() {
-        return startMonth ^ startDay ^ startDayOfWeek ^ startTime ^ endMonth ^ endDay ^ endDayOfWeek ^ endTime
-                ^ rawOffset;
+        int hash = 31 * (31 * getID().hashCode() + rawOffset) + Boolean.hashCode(useDaylight);
+        if (useDaylight) {
+            hash = 31 * (31 * (31 * (31 * hash + startMonth) + startDay) + startDayOfWeek) + startTime;
+            hash = 31 * (31 * (31 * (31 * hash + endMonth) + endDay) + endDayOfWeek) + endTime;
+        }
+        return hash;
     }
 
     @Override
     public String toString() {
         return getClass().getName() + "[id=" + getID() + ",offset=" + rawOffset + ",dstSavings=" + dstSavings
-                + ",useDaylight=" + useDaylight + ",startYear=" + startYear + ",startMode=" + startMode
-                + ",startMonth=" + startMonth + ",startDay=" + startDay + ",startDayOfWeek=" + startDayOfWeek
-                + ",startTime=" + startTime + ",startTimeMode=" + startTimeMode + ",endMode=" + endMode
-                + ",endMonth=" + endMonth + ",endDay=" + endDay + ",endDayOfWeek=" + endDayOfWeek
-                + ",endTime=" + endTime + ",endTimeMode=" + endTimeMode + ']';
+                + ",useDaylight=" + useDaylight + ",startYear=" + startYear
+                + ",startMode=" + startMode + ",startMonth=" + startMonth + ",startDay=" + startDay
+                + ",startDayOfWeek=" + startDayOfWeek + ",startTime=" + startTime + ",startTimeMode=" + startTimeMode
+                + ",endMode=" + endMode + ",endMonth=" + endMonth + ",endDay=" + endDay
+                + ",endDayOfWeek=" + endDayOfWeek + ",endTime=" + endTime + ",endTimeMode=" + endTimeMode + "]";
     }
 
     /**
@@ -257,6 +278,10 @@ public class SimpleTimeZone extends TimeZone {
     private static long ruleDay(long year, int month, int day, int dayOfWeek, int mode) {
         long first = LegacyCalendar.gregorianDay(year, month + 1);
         switch (mode) {
+            // A rule refused before its form was read has none, and getOffset still answers. By probe
+            // the JVM then takes the month's first day for a start rule (fixture SimpleTimeZones).
+            case 0:
+                return first;
             case DAY_OF_MONTH:
                 return first + day - 1;
             case DAY_OF_WEEK_IN_MONTH:
@@ -281,51 +306,57 @@ public class SimpleTimeZone extends TimeZone {
     }
 
     /**
-     * Checks the start rule and turns its day and weekday into a mode and a positive day. A rule
-     * whose day is 0 is not checked, and turns daylight saving time off.
+     * Checks the start rule and turns its day and weekday into a mode, a positive weekday and, for a
+     * weekday on or before a day, a positive day. A rule whose day is 0 is not checked, and turns
+     * daylight saving time off. By probe, a rule that fails a check stays as far decoded as it got.
      */
-    private void decodeStart(String call) {
+    private void decodeStart() {
         useDaylight = startDay != 0 && endDay != 0;
-        if (startDay == 0) {
-            return;
-        }
-        checkRule("start", startMonth, startDay, startDayOfWeek, startTime);
-        refuseYearEnd(call, "start", startMonth, startDay, startDayOfWeek);
-        if (startDayOfWeek == 0) {
-            startMode = DAY_OF_MONTH;
-        } else if (startDayOfWeek > 0) {
-            startMode = DAY_OF_WEEK_IN_MONTH;
-        } else {
-            startDayOfWeek = -startDayOfWeek;
-            if (startDay > 0) {
-                startMode = DAY_OF_WEEK_GE_DAY_OF_MONTH;
-            } else {
-                startDay = -startDay;
-                startMode = DAY_OF_WEEK_LE_DAY_OF_MONTH;
-            }
+        if (startDay != 0) {
+            checkClock("start", startMonth, startTime);
+            startMode = modeOf(startDay, startDayOfWeek);
+            startDay = startMode == DAY_OF_WEEK_LE_DAY_OF_MONTH ? -startDay : startDay;
+            startDayOfWeek = Math.abs(startDayOfWeek);
+            checkDay("start", startMode, startMonth, startDay, startDayOfWeek);
         }
     }
 
     /** Checks the end rule as {@link #decodeStart} does the start rule. */
-    private void decodeEnd(String call) {
+    private void decodeEnd() {
         useDaylight = startDay != 0 && endDay != 0;
-        if (endDay == 0) {
-            return;
+        if (endDay != 0) {
+            checkClock("end", endMonth, endTime);
+            endMode = modeOf(endDay, endDayOfWeek);
+            endDay = endMode == DAY_OF_WEEK_LE_DAY_OF_MONTH ? -endDay : endDay;
+            endDayOfWeek = Math.abs(endDayOfWeek);
+            checkDay("end", endMode, endMonth, endDay, endDayOfWeek);
         }
-        checkRule("end", endMonth, endDay, endDayOfWeek, endTime);
-        refuseYearEnd(call, "end", endMonth, endDay, endDayOfWeek);
-        if (endDayOfWeek == 0) {
-            endMode = DAY_OF_MONTH;
-        } else if (endDayOfWeek > 0) {
-            endMode = DAY_OF_WEEK_IN_MONTH;
-        } else {
-            endDayOfWeek = -endDayOfWeek;
-            if (endDay > 0) {
-                endMode = DAY_OF_WEEK_GE_DAY_OF_MONTH;
-            } else {
-                endDay = -endDay;
-                endMode = DAY_OF_WEEK_LE_DAY_OF_MONTH;
-            }
+    }
+
+    /**
+     * Which of the four forms in the class description the signs of a rule's day and weekday
+     * name. Once it is known, the weekday's sign is dropped, and so is the day's for a weekday
+     * on or before a day; any other negative day is left for the range check.
+     */
+    private static int modeOf(int day, int dayOfWeek) {
+        if (dayOfWeek == 0) {
+            return DAY_OF_MONTH;
+        }
+        if (dayOfWeek > 0) {
+            return DAY_OF_WEEK_IN_MONTH;
+        }
+        return day > 0 ? DAY_OF_WEEK_GE_DAY_OF_MONTH : DAY_OF_WEEK_LE_DAY_OF_MONTH;
+    }
+
+    private void refuseStartAtYearEnd(String call) {
+        if (startDay != 0) {
+            refuseYearEnd(call, "start", startMode, startMonth, startDay);
+        }
+    }
+
+    private void refuseEndAtYearEnd(String call) {
+        if (endDay != 0) {
+            refuseYearEnd(call, "end", endMode, endMonth, endDay);
         }
     }
 
@@ -335,15 +366,13 @@ public class SimpleTimeZone extends TimeZone {
      * January, or the fifth weekday from the end of January. OpenJDK's daylight saving period for
      * such a rule follows no documented rule.
      */
-    private static void refuseYearEnd(String call, String which, int month, int day, int dayOfWeek) {
-        boolean crosses;
-        if (dayOfWeek > 0) {
-            crosses = day == 5 && month == 11 || day == -5 && month == 0;
-        } else if (dayOfWeek < 0) {
-            crosses = day > 0 ? month == 11 && day > 25 : month == 0 && -day < 7;
-        } else {
-            crosses = false;
-        }
+    private static void refuseYearEnd(String call, String which, int mode, int month, int day) {
+        boolean crosses = switch (mode) {
+            case DAY_OF_WEEK_IN_MONTH -> day == 5 && month == 11 || day == -5 && month == 0;
+            case DAY_OF_WEEK_GE_DAY_OF_MONTH -> month == 11 && day > 25;
+            case DAY_OF_WEEK_LE_DAY_OF_MONTH -> month == 0 && day < 7;
+            default -> false;
+        };
         if (crosses) {
             throw new UnsupportedOperationException(call + ": a " + which + " rule that can fall in the next or the "
                     + "previous year is not in this build, because OpenJDK's daylight saving period for it follows "
@@ -351,27 +380,31 @@ public class SimpleTimeZone extends TimeZone {
         }
     }
 
-    /** Throws for a rule that names no real day, with the JDK's messages. */
-    private static void checkRule(String which, int month, int day, int dayOfWeek, int time) {
-        if (month < 0 || month > 11) {
+    /** Throws for a month or a time of day out of range, with the JDK's messages. */
+    private static void checkClock(String which, int month, int time) {
+        if (month < Calendar.JANUARY || month > Calendar.DECEMBER) {
             throw new IllegalArgumentException("Illegal " + which + " month " + month);
         }
         if (time < 0 || time > DAY) {
             throw new IllegalArgumentException("Illegal " + which + " time " + time);
         }
-        if (dayOfWeek > 7 || dayOfWeek < -7) {
-            throw new IllegalArgumentException("Illegal " + which + " day of week " + Math.abs(dayOfWeek));
+    }
+
+    /**
+     * Throws for a weekday or a day that the mode does not allow, with the JDK's messages. By probe,
+     * a weekday is refused only above {@code SATURDAY}: the one negative value that has no positive
+     * counterpart passes.
+     */
+    private static void checkDay(String which, int mode, int month, int day, int dayOfWeek) {
+        if (dayOfWeek > Calendar.SATURDAY) {
+            throw new IllegalArgumentException("Illegal " + which + " day of week " + dayOfWeek);
         }
-        if (dayOfWeek == 0) {
-            if (day < 1 || day > MONTH_LENGTHS[month]) {
-                throw new IllegalArgumentException("Illegal " + which + " day " + day);
-            }
-        } else if (dayOfWeek > 0) {
+        if (mode == DAY_OF_WEEK_IN_MONTH) {
             if (day < -5 || day > 5) {
                 throw new IllegalArgumentException("Illegal " + which + " day of week in month " + day);
             }
-        } else if (Math.abs(day) > MONTH_LENGTHS[month]) {
-            throw new IllegalArgumentException("Illegal " + which + " day " + Math.abs(day));
+        } else if (day < 1 || day > MONTH_LENGTHS[month]) {
+            throw new IllegalArgumentException("Illegal " + which + " day " + day);
         }
     }
 }

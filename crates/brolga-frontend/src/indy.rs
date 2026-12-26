@@ -1357,7 +1357,7 @@ fn emit_box(
 }
 
 /// Casts `val` to `class` and calls its `<prim>Value` method, as unboxing does.
-fn emit_unbox(
+pub(crate) fn emit_unbox(
     ctx: &mut Context,
     bb: pliron::context::Ptr<pliron::basic_block::BasicBlock>,
     val: Value,

@@ -62,6 +62,7 @@ public interface DoubleStream extends BaseStream<Double, DoubleStream> {
     DoubleStream flatMap(DoubleFunction<? extends DoubleStream> mapper);
 
     default DoubleStream mapMulti(DoubleMapMultiConsumer mapper) {
+        Objects.requireNonNull(mapper);
         return flatMap(e -> {
             Builder builder = builder();
             mapper.accept(e, builder);

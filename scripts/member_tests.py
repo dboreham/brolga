@@ -34,6 +34,7 @@ import zipfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "guards"))
 import changed_tests  # noqa: E402
 import corpus_lib  # noqa: E402
 import demand_coverage  # noqa: E402

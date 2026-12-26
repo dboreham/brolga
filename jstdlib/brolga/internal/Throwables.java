@@ -68,11 +68,14 @@ public final class Throwables {
 
     public static void setStackTrace(Throwable t, StackTraceElement[] stackTrace) {
         StackTraceElement[] copy = stackTrace.clone();
-        for (int i = 0; i < copy.length; i++) {
-            if (copy[i] == null) {
-                throw new NullPointerException("stackTrace[" + i + "]");
-            }
+        int filled = 0;
+        while (filled < copy.length && copy[filled] != null) {
+            filled++;
         }
+        if (filled < copy.length) {
+            throw new NullPointerException("stackTrace[" + decimal(filled) + "]");
+        }
+        // The elements are checked even where the trace cannot be written.
         if (writable(t)) {
             assignTrace(t, copy);
         }
@@ -185,33 +188,33 @@ public final class Throwables {
     }
 
     /**
-     * The throwables printed so far, compared by identity. A plain array, because a trace has
-     * few causes and a set would add a hash map to every program that can print one.
+     * The throwables printed so far, compared by identity. A chain, because a trace has few
+     * causes and a set would add a hash map to every program that can print one.
      */
     private static final class Seen {
-        private Throwable[] items = new Throwable[4];
-        private int size;
+        private final Throwable printed;
+        private Seen next;
+
+        Seen(Throwable first) {
+            printed = first;
+        }
 
         /** Adds {@code t}, or returns false when it is already present. */
         boolean add(Throwable t) {
-            for (int i = 0; i < size; i++) {
-                if (items[i] == t) {
-                    return false;
+            Seen last = this;
+            while (last.printed != t) {
+                if (last.next == null) {
+                    last.next = new Seen(t);
+                    return true;
                 }
+                last = last.next;
             }
-            if (size == items.length) {
-                Throwable[] grown = new Throwable[size * 2];
-                System.arraycopy(items, 0, grown, 0, size);
-                items = grown;
-            }
-            items[size++] = t;
-            return true;
+            return false;
         }
     }
 
     private static void print(Throwable t, Sink s) {
-        Seen seen = new Seen();
-        seen.add(t);
+        Seen seen = new Seen(t);
         s.println(t);
         Trace trace = new Trace(t);
         for (int i = 0; i < trace.length(); i++) {
@@ -244,19 +247,19 @@ public final class Throwables {
             return;
         }
         Trace trace = new Trace(t);
-        int last = trace.length() - 1;
-        int enclosingLast = enclosing.length() - 1;
-        while (last >= 0 && enclosingLast >= 0 && trace.same(last, enclosing, enclosingLast)) {
-            last--;
-            enclosingLast--;
+        int length = trace.length();
+        int outer = enclosing.length();
+        int common = 0;
+        while (common < length && common < outer
+                && trace.same(length - 1 - common, enclosing, outer - 1 - common)) {
+            common++;
         }
-        int inCommon = trace.length() - 1 - last;
         s.println(prefix + caption + t);
-        for (int i = 0; i <= last; i++) {
+        for (int i = 0; i < length - common; i++) {
             s.println(prefix + "\tat " + trace.line(i));
         }
-        if (inCommon != 0) {
-            s.println(prefix + "\t... " + decimal(inCommon) + " more");
+        if (common > 0) {
+            s.println(prefix + "\t... " + decimal(common) + " more");
         }
         printEnclosedOf(t, s, trace, prefix, seen);
     }

@@ -1,10 +1,23 @@
 # Verification reference
 
-How the suites work. The rules, the four suites and the change tier are in [`AGENTS.md`](../../AGENTS.md), under Verification. Numbered principles are the design principles there.
+How the suites work. The rules are in [`AGENTS.md`](../../AGENTS.md), under Verification. Numbered principles are the design principles there.
+
+## The suites and the change tier
+
+A merge runs the full `just verify`, which covers the four suites below together with the `unopt` and `notrap` samples, corpus checks, the compile-time budget, table checks, evidence checks, `dist` and a `TMPDIR` leak check. An implementer runs `just verify-change` (below) before reporting:
+
+| Command | What it covers |
+| --- | --- |
+| `just check` | `cargo fmt --check`, `clippy -D warnings` (with `brolgac/test-jit-cache`), `classlib_import.py lint`, the script selftests, all tests, including differential tests against OpenJDK 25 |
+| `just gc-stress` | Every test with a collection on every allocation and swept-slot poisoning |
+| `just asan` | Runtime tests and all differential binaries under AddressSanitizer and LeakSanitizer |
+| `just miri` | Runtime unit tests under Stacked Borrows and Tree Borrows |
+
+- **The change tier.** `just verify-change` runs only the parts a change needs, chosen from the paths it touches by the table `RULES` in `scripts/guards/verify_tier.py` (`--base REV`; `--changed FILE` where there is no `.git`, with the file written by `python3 scripts/guards/verify_tier.py paths`). An implementer runs the change tier before reporting. The merge still runs the full `just verify`, given the same `--changed` or `--base`, and its last line compares the two tiers; a `MISSED` line is reported to the owner and its part goes back into the table. One exception (decision 0108): when every path in a merge needs only the parts that run for any change, which is the case for records such as `docs/`, `AGENTS.md` and `COSTS.md`, the merge runs the change tier and not the full run. Whoever decides that a merge qualifies reads `RULES` on `main`, not on the branch being merged.
 
 ## The full run
 
-- `just verify` runs all four suites and both corpus tools side by side and prints a result and wall time per part (`scripts/verify.py`; `--cache DIR` for the corpus cache, `--out DIR` for logs). On the 32-thread reference machine (i9-13900HX, nothing else running) it took 463 s on 2026-12-08; the total is the slowest part. Run in a scope of its own with a memory limit (`systemd-run --user --scope -p MemoryMax=…`), it also prints the peak of its processes' memory, sampled each second and without file pages. Per part: gc-stress 463 s, asan 422 s, check 420 s, miri 304 s, notrap 252 s, corpus-run 201 s, unopt 120 s, dist 102 s, the rest under 40 s each. Its plain, stress and ASan runs share one compile cache that lives for that run only (decision 0024). Under stress it runs only the test binaries that execute compiled Java code; `just gc-stress` alone still runs everything.
+- `just verify` runs all four suites and both corpus tools side by side and prints a result and wall time per part (`scripts/guards/verify.py`; `--cache DIR` for the corpus cache, `--out DIR` for logs). On the 32-thread reference machine (i9-13900HX, nothing else running) it took 463 s on 2026-12-08; the total is the slowest part. Run in a scope of its own with a memory limit (`systemd-run --user --scope -p MemoryMax=…`), it also prints the peak of its processes' memory, sampled each second and without file pages. Per part: gc-stress 463 s, asan 422 s, check 420 s, miri 304 s, notrap 252 s, corpus-run 201 s, unopt 120 s, dist 102 s, the rest under 40 s each. Its plain, stress and ASan runs share one compile cache that lives for that run only (decision 0024). Under stress it runs only the test binaries that execute compiled Java code; `just gc-stress` alone still runs everything.
 - `verify.py` gives each run its own temporary folder, `brolgac-verify-*` under the system temp folder, and points `TMPDIR` at it. The run fails if it leaves anything there. The folder is removed at the end, and on SIGINT, SIGTERM or SIGHUP after the run's processes are stopped, along with every corpus container the run started (labelled `brolgac.owner=<run folder>`); only SIGKILL leaves them behind. The test library is built once into the build folder's `tmp` (`CARGO_TARGET_TMPDIR`) and reused.
 - `just verify`'s corpus run compiles every program with `--trap-proofs`, so a check the optimizer removed aborts when its fact was wrong (decision 0100). It is the only corpus pass; proofs trusted are covered by the `notrap` sample and `just build-configs`.
 - A release compiler does not run Cranelift's IR verifier. The corpus run, the fuzzer, `jtreg`, the status page's run probes, the release probes (all but `DefaultBuild`) and `scripts/random_run.py` pass `--verify-codegen`. A compiler built with debug assertions, which every test build is, verifies without it. Compile-time measurements leave it off.
@@ -19,7 +32,8 @@ How the suites work. The rules, the four suites and the change tier are in [`AGE
 
 ## Which parts the change tier runs
 
-- A change to the compiler, the runtime, the frontend, the build files, a library source with a `native` method or a class the runtime names, or any path the table does not list, runs everything. Other library changes skip gc-stress, asan, miri and notrap; test-only changes run check and unopt; records run the static checks.
+- **gc-stress and asan** run in full only for a change to the runtime, the collector or code generation, in the change tier and in the full run (`NOT_IN_MACHINE_CODE` in `scripts/guards/verify_tier.py`, decision 0214). GitHub runs both on `main` after each merge (`.github/workflows/stress-suite.yml`). Whoever merges reads that run's result. A run without changed paths keeps both in full.
+- A change to the compiler, the runtime, the frontend, the build files, a library source with a `native` method or a class the runtime names, or any path the table does not list, runs everything else. Other library changes skip gc-stress, asan, miri and notrap; test-only changes run check and unopt; records run the static checks.
 - Where gc-stress and asan are left out, they still run the differential tests the change adds or edits and the ones that name a fixture it adds or edits (`scripts/changed_tests.py`). asan then builds the runtime and skips the runtime's own tests. So a test-only change needs the pinned nightly too.
   - A test names a fixture by a string literal, its own or one in a helper or const it refers to. A fixture one folder down or less goes by its stem, file name or path. A deeper one goes by its folders, as in `staged/<name>` or `tasks/lib`.
   - A changed helper or const selects the tests of its own module that refer to it. One in `common.rs` selects nothing.

@@ -88,34 +88,44 @@ public final class StackTraceElement implements java.io.Serializable {
         return lineNumber == -2;
     }
 
+    /**
+     * {@code loader/module@version/class.method(file:line)}, without the parts an element lacks.
+     * The loader of a frame the runtime made is a built-in one, which is not shown.
+     */
     @Override
     public String toString() {
-        StringBuilder s = new StringBuilder();
-        boolean loaderShown = !fromRuntime && classLoaderName != null && !classLoaderName.isEmpty();
-        if (loaderShown) {
-            s.append(classLoaderName).append('/');
+        StringBuilder text = new StringBuilder();
+        boolean loader = !fromRuntime && present(classLoaderName);
+        boolean module = present(moduleName);
+        if (loader) {
+            text.append(classLoaderName).append('/');
         }
-        if (moduleName != null && !moduleName.isEmpty()) {
-            s.append(moduleName);
-            if (moduleVersion != null && !moduleVersion.isEmpty()) {
-                s.append('@').append(moduleVersion);
+        if (module) {
+            text.append(moduleName);
+            if (present(moduleVersion)) {
+                text.append('@').append(moduleVersion);
             }
-            s.append('/');
-        } else if (loaderShown) {
-            s.append('/');
         }
-        s.append(declaringClass).append('.').append(methodName).append('(');
+        // With a loader and no module, the module's place stays empty: "loader//".
+        if (loader || module) {
+            text.append('/');
+        }
+        text.append(declaringClass).append('.').append(methodName).append('(');
         if (isNativeMethod()) {
-            s.append("Native Method");
+            text.append("Native Method");
         } else if (fileName == null) {
-            s.append("Unknown Source");
+            text.append("Unknown Source");
         } else {
-            s.append(fileName);
+            text.append(fileName);
             if (lineNumber >= 0) {
-                s.append(':').append(Throwables.decimal(lineNumber));
+                text.append(':').append(Throwables.decimal(lineNumber));
             }
         }
-        return s.append(')').toString();
+        return text.append(')').toString();
+    }
+
+    private static boolean present(String part) {
+        return part != null && !part.isEmpty();
     }
 
     @Override

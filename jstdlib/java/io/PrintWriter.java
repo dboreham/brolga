@@ -18,6 +18,8 @@ public class PrintWriter extends Writer {
     protected Writer out;
     private final boolean autoFlush;
     private boolean failed;
+    /** The stream a constructor was given, if it was a {@code PrintStream}. */
+    private PrintStream stream;
 
     public PrintWriter(Writer out) {
         this(out, false);
@@ -34,12 +36,13 @@ public class PrintWriter extends Writer {
     }
 
     public PrintWriter(OutputStream out, boolean autoFlush) {
-        this(buffered(out, out instanceof PrintStream ps ? ps.charset() : Charset.defaultCharset()),
-                autoFlush);
+        this(out, autoFlush,
+                out instanceof PrintStream ps ? ps.charset() : Charset.defaultCharset());
     }
 
     public PrintWriter(OutputStream out, boolean autoFlush, Charset charset) {
         this(buffered(out, charset), autoFlush);
+        stream = out instanceof PrintStream ps ? ps : null;
     }
 
     public PrintWriter(String fileName) throws FileNotFoundException {
@@ -83,19 +86,41 @@ public class PrintWriter extends Writer {
         return buffered(new FileOutputStream(file), charset);
     }
 
-    private void ensureOpen() throws IOException {
+    /*
+     * flush, close, println() and the three writes each hold lock for all they do, record an
+     * IOException and do not throw it, and let anything else pass. The probe PrintWriterCallsProbe
+     * shows that the JVM does not call setError() to record it. Each method takes the lock and
+     * catches for itself: a helper that did both for all of them would cost a call on every write.
+     */
+
+    /** Whether {@code close} has happened, which makes this call an error. */
+    private boolean useAfterClose() {
         if (out == null) {
-            throw new IOException("Stream closed");
+            failed = true;
+            return true;
+        }
+        return false;
+    }
+
+    /** PrintWriterCallsProbe: an interrupted write leaves the thread interrupted and no error. */
+    private void writeFailed(IOException e) {
+        if (e instanceof InterruptedIOException) {
+            Thread.currentThread().interrupt();
+        } else {
+            failed = true;
         }
     }
 
     @Override
     public void flush() {
         synchronized (lock) {
+            if (useAfterClose()) {
+                return;
+            }
             try {
-                ensureOpen();
                 out.flush();
             } catch (IOException e) {
+                // PrintWriterCallsProbe: an InterruptedIOException too is an error here.
                 failed = true;
             }
         }
@@ -104,11 +129,14 @@ public class PrintWriter extends Writer {
     @Override
     public void close() {
         synchronized (lock) {
+            // Closing again has no effect, so it is not the error that other calls record.
+            if (out == null) {
+                return;
+            }
             try {
-                if (out != null) {
-                    out.close();
-                    out = null;
-                }
+                out.close();
+                // PrintWriterCallsProbe: a close that threw leaves the writer open.
+                out = null;
             } catch (IOException e) {
                 failed = true;
             }
@@ -119,7 +147,11 @@ public class PrintWriter extends Writer {
         if (out != null) {
             flush();
         }
-        return failed;
+        // PrintWriterErrors: a writer or print stream that can be asked answers alone, without
+        // this writer's own flag, and a wrapped PrintWriter is asked before the stream.
+        return out instanceof PrintWriter writer ? writer.checkError()
+                : stream != null ? stream.checkError()
+                : failed;
     }
 
     protected void setError() {
@@ -133,11 +165,13 @@ public class PrintWriter extends Writer {
     @Override
     public void write(int c) {
         synchronized (lock) {
+            if (useAfterClose()) {
+                return;
+            }
             try {
-                ensureOpen();
                 out.write(c);
             } catch (IOException e) {
-                failed = true;
+                writeFailed(e);
             }
         }
     }
@@ -145,11 +179,13 @@ public class PrintWriter extends Writer {
     @Override
     public void write(char[] buf, int off, int len) {
         synchronized (lock) {
+            if (useAfterClose()) {
+                return;
+            }
             try {
-                ensureOpen();
                 out.write(buf, off, len);
             } catch (IOException e) {
-                failed = true;
+                writeFailed(e);
             }
         }
     }
@@ -162,11 +198,13 @@ public class PrintWriter extends Writer {
     @Override
     public void write(String s, int off, int len) {
         synchronized (lock) {
+            if (useAfterClose()) {
+                return;
+            }
             try {
-                ensureOpen();
                 out.write(s, off, len);
             } catch (IOException e) {
-                failed = true;
+                writeFailed(e);
             }
         }
     }
@@ -174,20 +212,6 @@ public class PrintWriter extends Writer {
     @Override
     public void write(String s) {
         write(s, 0, s.length());
-    }
-
-    private void endLine() {
-        synchronized (lock) {
-            try {
-                ensureOpen();
-                out.write(System.lineSeparator());
-                if (autoFlush) {
-                    out.flush();
-                }
-            } catch (IOException e) {
-                failed = true;
-            }
-        }
     }
 
     public void print(boolean b) {
@@ -227,7 +251,21 @@ public class PrintWriter extends Writer {
     }
 
     public void println() {
-        endLine();
+        // PrintWriterCallsProbe: the separator goes to out, past this.write, and the flush goes to
+        // out, past this.flush. A write that failed is not flushed.
+        synchronized (lock) {
+            if (useAfterClose()) {
+                return;
+            }
+            try {
+                out.write(System.lineSeparator());
+                if (autoFlush) {
+                    out.flush();
+                }
+            } catch (IOException e) {
+                writeFailed(e);
+            }
+        }
     }
 
     public void println(boolean x) {
@@ -287,9 +325,11 @@ public class PrintWriter extends Writer {
     }
 
     public void println(Object x) {
-        String s = String.valueOf(x);
+        // toString runs before the lock is read and taken. Then print(String) and println() run
+        // under one hold of it, on a closed writer too (probe PrintWriterPrintlnObject).
+        String text = String.valueOf(x);
         synchronized (lock) {
-            print(s);
+            print(text);
             println();
         }
     }

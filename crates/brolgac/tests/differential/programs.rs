@@ -145,7 +145,7 @@ fn jit_cache_keeps_one_entry_per_verifier_setting() {
 /// empty one and from a warm one print the same bytes as each other and as the JVM. A GC stress
 /// run takes the plain run's entry. A damaged entry is a miss that the compile replaces, and two
 /// runs racing on one key both succeed. The cache is compiled in only with the `test-jit-cache`
-/// feature, which `scripts/verify.py` passes, so a plain `cargo test` does not run this.
+/// feature, which `scripts/guards/verify.py` passes, so a plain `cargo test` does not run this.
 #[cfg(feature = "test-jit-cache")]
 #[test]
 fn jit_cache_runs_print_what_uncached_runs_print() {

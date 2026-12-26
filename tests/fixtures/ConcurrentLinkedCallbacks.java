@@ -572,7 +572,49 @@ public class ConcurrentLinkedCallbacks {
         show("a reversed view's contains while equals clears", () -> d.reversed().contains(key(1)));
     }
 
+    /** Runs its action the first time its text is asked for. */
+    static Object actor(Runnable action) {
+        return new Object() {
+            boolean done;
+
+            @Override
+            public String toString() {
+                if (!done) {
+                    done = true;
+                    action.run();
+                }
+                return "actor";
+            }
+        };
+    }
+
+    /**
+     * The walk of toString goes on from where it stands, not from what it saw ahead. The element
+     * that acts is never the first one, where OpenJDK differs.
+     */
+    static void textsOfAChangingCollection(String name, java.util.Collection<Object> c) {
+        Object[] actor = new Object[1];
+        actor[0] = actor(() -> c.remove("next"));
+        c.add("first");
+        c.add(actor[0]);
+        c.add("next");
+        c.add("last");
+        System.out.println(name + " toString while the next element is removed: " + c);
+        c.clear();
+        actor[0] = actor(() -> {
+            c.remove(actor[0]);
+            c.remove("next");
+        });
+        c.add("first");
+        c.add(actor[0]);
+        c.add("next");
+        c.add("last");
+        System.out.println(name + " toString while it and the next are removed: " + c);
+    }
+
     public static void main(String[] args) {
+        textsOfAChangingCollection("queue", new ConcurrentLinkedQueue<>());
+        textsOfAChangingCollection("deque", new ConcurrentLinkedDeque<>());
         cases("ConcurrentLinkedQueue", new ConcurrentLinkedQueue<>());
         cases("ConcurrentLinkedDeque", new ConcurrentLinkedDeque<>());
         ends(new ConcurrentLinkedDeque<>());

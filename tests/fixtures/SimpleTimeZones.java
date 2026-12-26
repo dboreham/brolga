@@ -1,6 +1,8 @@
 import java.util.Calendar;
 import java.util.Date;
 import java.util.GregorianCalendar;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.SimpleTimeZone;
 import java.util.TimeZone;
 
@@ -69,7 +71,176 @@ public class SimpleTimeZones {
                 2 * HOUR, SimpleTimeZone.STANDARD_TIME, HOUR);
     }
 
+    /** raw, then month, day, weekday, time and mode of the start and of the end, then the saving. */
+    static final int[] RULES = {1234, 2, -8, -3, 100, 1, 10, -5, -4, 200, 2, 1_800_000};
+
+    static int[] rules(int... changes) {
+        int[] a = RULES.clone();
+        for (int i = 0; i < changes.length; i += 2) {
+            a[changes[i]] = changes[i + 1];
+        }
+        return a;
+    }
+
+    static SimpleTimeZone kept;
+
+    /** A zone that keeps itself when its constructor first calls it. */
+    static final class Kept extends SimpleTimeZone {
+        Kept(int[] a) {
+            super(a[0], "kept", a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+        }
+
+        Kept(int raw) {
+            super(raw, "two");
+        }
+
+        @Override
+        public void setID(String id) {
+            kept = this;
+            System.out.println("  at setID " + state(this));
+            super.setID(id);
+        }
+    }
+
+    static String state(SimpleTimeZone zone) {
+        String s = zone.toString();
+        return s.substring(s.indexOf('['));
+    }
+
+    static void constructed(String label, int... changes) {
+        kept = null;
+        show(label, () -> {
+            new Kept(rules(changes));
+            return "ok";
+        });
+        System.out.println("  left " + state(kept));
+    }
+
+    static void constructorOrder() {
+        constructed("good");
+        constructed("start month", 1, 12);
+        constructed("start month and time", 1, -1, 4, -1);
+        constructed("start time and weekday", 4, -1, 3, -9);
+        constructed("start weekday and day", 3, -9, 2, -40);
+        constructed("start day", 2, -40);
+        constructed("start and end", 2, 40, 6, 12);
+        constructed("end month", 6, -1);
+        constructed("end time", 9, 86_400_001);
+        constructed("end weekday", 8, -9);
+        constructed("end day", 7, -40);
+        constructed("end and saving", 7, -40, 11, 0);
+        constructed("saving", 11, -7);
+        constructed("start day 0", 1, 20, 2, 0, 4, -1, 5, 7);
+        constructed("end day 0", 6, 20, 7, 0, 8, -9, 9, -1, 10, 9);
+        constructed("both days 0 and no saving", 2, 0, 7, 0, 11, 0);
+        constructed("modes that name none", 5, 7, 10, -1);
+        constructed("weekday of the smallest int", 3, Integer.MIN_VALUE, 8, Integer.MIN_VALUE);
+        constructed("start day of the smallest int", 2, Integer.MIN_VALUE, 3, -1);
+        constructed("start week of the smallest int", 2, Integer.MIN_VALUE, 3, 1);
+        show("two arguments", () -> state(new Kept(1234)));
+
+        // What a setter that throws leaves behind, on a zone with both rules.
+        int[][] bad = {{12, 1, 1, 0}, {3, 8, -1, -1}, {3, 8, 9, 0}, {3, 8, -9, 0}, {3, -8, -9, 0}, {3, 99, 0, 0},
+                {3, -99, -1, 0}, {3, 9, 1, 0}, {3, 0, 9, -1}, {3, 8, Integer.MIN_VALUE, 0}};
+        for (int[] r : bad) {
+            for (int zone = 0; zone < 2; zone++) {
+                SimpleTimeZone start = zone == 0 ? new SimpleTimeZone(0, "f") : la();
+                SimpleTimeZone end = zone == 0 ? new SimpleTimeZone(0, "f") : la();
+                show("set start " + r[0] + " " + r[1] + " " + r[2] + " " + r[3], () -> {
+                    start.setStartRule(r[0], r[1], r[2], r[3]);
+                    return "ok";
+                });
+                System.out.println("  " + state(start));
+                show("set end " + r[0] + " " + r[1] + " " + r[2] + " " + r[3], () -> {
+                    end.setEndRule(r[0], r[1], r[2], r[3]);
+                    return "ok";
+                });
+                System.out.println("  " + state(end));
+            }
+        }
+    }
+
+    static SimpleTimeZone plain() {
+        return new SimpleTimeZone(HOUR, "Plain");
+    }
+
+    static SimpleTimeZone daylight() {
+        return new SimpleTimeZone(HOUR, "Plain", Calendar.MARCH, -1, Calendar.SUNDAY, 2 * HOUR,
+                Calendar.OCTOBER, -1, Calendar.SUNDAY, 2 * HOUR);
+    }
+
+    static void hashed(String label, SimpleTimeZone a, SimpleTimeZone b) {
+        System.out.println(label + ": equals " + a.equals(b) + " same hash " + (a.hashCode() == b.hashCode())
+                + " found " + new HashMap<>(Map.of(b, "it")).containsKey(a));
+    }
+
+    /**
+     * Equal zones have the same hash code, whatever is left of a rule in one without daylight
+     * saving time. The number itself is not printed, and of unequal zones only those are
+     * compared whose numbers differ on the JVM too (tests/probes/rewrite/ZoneHashProbe.java).
+     */
+    static void hashCodes() {
+        hashed("two zones alike", daylight(), daylight());
+        hashed("a clone", daylight(), (SimpleTimeZone) daylight().clone());
+
+        SimpleTimeZone zone = plain();
+        zone.setStartRule(Calendar.MARCH, 1, 0, 0);
+        hashed("a start rule alone", zone, plain());
+
+        zone = daylight();
+        zone.setEndRule(Calendar.OCTOBER, 0, 0, 0);
+        hashed("a cleared end rule", zone, plain());
+
+        zone = daylight();
+        zone.setStartRule(Calendar.MARCH, 0, 0, 0);
+        hashed("a cleared start rule", zone, plain());
+
+        zone = plain();
+        zone.setEndRule(Calendar.OCTOBER, 1, 0, 0);
+        hashed("an end rule alone", zone, plain());
+
+        zone = plain();
+        zone.setDSTSavings(1000);
+        hashed("a saving without rules", zone, plain());
+
+        zone = plain();
+        zone.setStartYear(1990);
+        hashed("a start year without rules", zone, plain());
+
+        SimpleTimeZone march = new SimpleTimeZone(0, "Z", Calendar.MARCH, 1, 0, 0, Calendar.OCTOBER, 1, 0, 0);
+        SimpleTimeZone october = new SimpleTimeZone(0, "Z", Calendar.OCTOBER, 1, 0, 0, Calendar.MARCH, 1, 0, 0);
+        hashed("rules swapped", march, october);
+        zone = plain();
+        zone.setID("Other");
+        hashed("another ID", zone, plain());
+        zone = plain();
+        zone.setRawOffset(0);
+        hashed("another raw offset", zone, plain());
+    }
+
+    // A start rule refused before its form is read leaves the zone with daylight saving time and a start
+    // that has none. getOffset still answers, and takes the month's first day.
+    static void refusedStarts() {
+        for (int month : new int[] {Calendar.APRIL, Calendar.JULY}) {
+            SimpleTimeZone zone = new SimpleTimeZone(0, "Refused");
+            show("refused start " + month, () -> {
+                zone.setStartRule(month, 15, -1);
+                return "set";
+            });
+            zone.setEndRule(Calendar.OCTOBER, 10, HOUR);
+            for (int at = Calendar.JANUARY; at <= Calendar.DECEMBER; at++) {
+                int m = at;
+                show("refused start " + month + " month " + at, () -> zone.getOffset(1, 2020, m, 1, 1, 2 * HOUR)
+                        + " " + zone.getOffset(1, 2021, m, 28, 1, 2 * HOUR));
+            }
+            show("refused start " + month + " instant", () -> zone.getOffset(1_595_000_000_000L));
+        }
+    }
+
     public static void main(String[] args) {
+        refusedStarts();
+        hashCodes();
+        constructorOrder();
         SimpleTimeZone la = la();
         SimpleTimeZone paris = paris();
         SimpleTimeZone sydney = sydney();

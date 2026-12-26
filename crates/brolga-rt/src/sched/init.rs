@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(h.sleep(10), Outcome::Blocked);
         h.run(a);
         assert_eq!(h.init_begin(7), InitStart::Blocked);
-        assert_eq!(h.next(), Next::Idle(10));
+        assert_eq!(h.next(), Next::Idle(Some(10)));
         h.set_time(10);
         h.resume(main, Wake::TimedOut);
         h.init_end(7);

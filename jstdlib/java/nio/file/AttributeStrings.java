@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import brolga.internal.NativeFiles;
+import brolga.internal.Pieces;
 
 /**
  * Attributes named by text, {@code "view:name,name"}. The views are {@code basic}, {@code posix},
@@ -89,7 +90,7 @@ final class AttributeStrings {
         Objects.requireNonNull(attributes);
         String view = viewOf(attributes);
         String[] known = viewNames(view);
-        String[] wanted = namesOf(attributes).split(",");
+        String[] wanted = Pieces.of(namesOf(attributes), ',');
         boolean all = false;
         for (String name : wanted) {
             if (name.equals("*")) {
@@ -134,16 +135,26 @@ final class AttributeStrings {
         };
     }
 
+    /** One attribute. The checks are in the order the JVM's failures show (probe FilesCreateProbe). */
     static Object get(Path path, String attribute, LinkOption[] options) throws IOException {
         UnixPath.of(path);
-        Objects.requireNonNull(attribute);
+        // A list or "*" asks for more than one. The JVM refuses either with the whole text, before
+        // it looks at the view or the options.
         if (attribute.indexOf('*') >= 0 || attribute.indexOf(',') >= 0) {
             throw new IllegalArgumentException(attribute);
         }
-        Map<String, Object> map = read(path, attribute, options);
-        return map.get(namesOf(attribute));
+        String view = viewOf(attribute);
+        boolean follow = follows(options);
+        String[] known = viewNames(view);
+        String name = namesOf(attribute);
+        if (!contains(known, name)) {
+            throw new IllegalArgumentException("'" + (view.equals("owner") ? view + ":" + name : name)
+                    + "' not recognized");
+        }
+        return value(StatAttributes.read(path, follow), name);
     }
 
+    @SuppressWarnings("unchecked")
     static void set(Path path, String attribute, Object value, LinkOption[] options) throws IOException {
         UnixPath.of(path);
         Objects.requireNonNull(attribute);
@@ -162,13 +173,11 @@ final class AttributeStrings {
             throw new IllegalArgumentException("'" + view + ":" + name + "' not recognized");
         }
         switch (name) {
-            case "lastModifiedTime" -> AttributeViews.setTimes(path, follow, (FileTime) value, null);
-            case "lastAccessTime" -> AttributeViews.setTimes(path, follow, null, (FileTime) value);
-            case "creationTime" -> {
-                // The file system takes no creation time to set.
-                FileTime ignored = (FileTime) value;
-            }
-            case "permissions" -> AttributeViews.setPermissions(path, follow, permissions(value));
+            case "lastModifiedTime" -> AttributeViews.setTimes(path, follow, (FileTime) value, null, null);
+            case "lastAccessTime" -> AttributeViews.setTimes(path, follow, null, (FileTime) value, null);
+            case "creationTime" -> AttributeViews.setTimes(path, follow, null, null, (FileTime) value);
+            // Each element is checked as the mode is made, before the file changes.
+            case "permissions" -> AttributeViews.setPermissions(path, follow, (Set<PosixFilePermission>) value);
             case "owner" -> AttributeViews.setOwner(path, follow, (UserPrincipal) value);
             case "group" -> AttributeViews.setGroup(path, follow, (GroupPrincipal) value);
             case "mode" -> AttributeViews.setMode(path, follow, (Integer) value);
@@ -176,14 +185,5 @@ final class AttributeStrings {
             case "gid" -> AttributeViews.setOwnerAndGroup(path, follow, -1, (Integer) value);
             default -> throw new AssertionError(name);
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Set<PosixFilePermission> permissions(Object value) {
-        Set<PosixFilePermission> set = (Set<PosixFilePermission>) value;
-        for (Object element : set) {
-            PosixFilePermission checked = (PosixFilePermission) element;
-        }
-        return set;
     }
 }

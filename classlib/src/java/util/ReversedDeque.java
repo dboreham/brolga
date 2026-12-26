@@ -68,18 +68,18 @@ class ReversedDeque<E> implements Deque<E> {
     @SuppressWarnings("unchecked")
     @Override
     public <T> T[] toArray(T[] a) {
-        Object[] arr = base.toArray();
-        int size = arr.length;
-        if (a.length < size) {
-            a = (T[]) Arrays.newArray(a.getClass(), size);
-        } else if (a.length > size) {
-            a[size] = null;
+        Object[] elements = toArray();
+        int length = elements.length;
+        T[] target = a.length < length ? (T[]) Arrays.newArray(a.getClass(), length) : a;
+        // Stored one at a time, so that a wrong element type is refused as an array store is.
+        Object[] slots = target;
+        for (int i = 0; i < length; i++) {
+            slots[i] = elements[i];
         }
-        Object[] stored = a;
-        for (int i = 0; i < size; i++) {
-            stored[i] = arr[size - 1 - i];
+        if (slots.length > length) {
+            slots[length] = null;
         }
-        return a;
+        return target;
     }
 
     @Override

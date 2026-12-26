@@ -201,6 +201,10 @@ pub struct DecisionLog {
     pub store: FxHashMap<Ptr<Operation>, StoreBlocker>,
     pub cast: FxHashMap<Ptr<Operation>, CastBlocker>,
     pub load: FxHashMap<Ptr<Operation>, LoadRecord>,
+    /// The operations of peeled first iterations. Each runs once when its loop is entered and is
+    /// no place of its own, so none is a finding. So are the operations of a loop's copy
+    /// without bounds checks.
+    pub peeled: FxHashSet<Ptr<Operation>>,
     /// `java.dispatch_check`s that scalar replacement erased with the allocation of their
     /// receiver, each with that allocation's class. Their calls go unchecked in a test build.
     pub dispatch_checks_dropped: FxHashMap<Ptr<Operation>, String>,
@@ -239,6 +243,11 @@ impl DecisionLog {
 
     pub(crate) fn begin_inline(&mut self) {
         self.inline.clear();
+    }
+
+    /// Drops what was recorded about a call that has since been inlined.
+    pub(crate) fn forget_inline(&mut self, op: Ptr<Operation>) {
+        self.inline.remove(&op);
     }
 
     pub(crate) fn begin_load(&mut self) {

@@ -1,4 +1,4 @@
-# Corpus sources, read by scripts/corpus_fetch.py, scripts/corpus_check.py and scripts/corpus_run.py.
+# Corpus sources, read by scripts/guards/corpus_fetch.py, scripts/corpus_check.py and scripts/corpus_run.py.
 candidate_names = [
   "craftinginterpreters",
   "projog",

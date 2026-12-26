@@ -7,8 +7,8 @@
 
 `tests/public-surface.toml` lists what a user can name: options and their fixed values, project file keys, environment variables, the names in JSON reports, and the library classes and members that JDK 25 lacks. Each group says which decision or issue adopted it. `just verify` fails on an item that is not listed, and on an entry that matches nothing.
 
-- `scripts/public_surface.py` reads each item from where the code defines it. What it cannot follow is an error that names the place.
-- The owner agrees to each addition (decision 0150), so the list is a protected path of `scripts/weaker_check.py`.
+- `scripts/guards/public_surface.py` reads each item from where the code defines it. What it cannot follow is an error that names the place.
+- The owner agrees to each addition (decision 0150), so the list is a protected path of `scripts/guards/weaker_check.py`.
 - A name that nobody is on record as agreeing to is `pending`. It passes `just verify` and stops a release.
 - For a name older than decision 0150, the record that adopted the feature counts as agreement.
 - An extra member of the library becomes private where it can. One that another library package needs stays and is listed.

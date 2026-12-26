@@ -38,24 +38,36 @@ public interface ExecutorService extends Executor, AutoCloseable {
      */
     @Override
     default void close() {
+        // "If already terminated, invoking this method has no effect."
         if (isTerminated()) {
             return;
         }
         shutdown();
-        boolean interrupted = false;
-        boolean terminated = false;
-        while (!terminated) {
-            try {
-                terminated = awaitTermination(1, TimeUnit.DAYS);
-            } catch (InterruptedException e) {
-                if (!interrupted) {
-                    shutdownNow();
-                    interrupted = true;
-                }
+        if (!awaitedTermination()) {
+            // "It then continues to wait": a further interrupt stops nothing again.
+            shutdownNow();
+            while (!awaitedTermination()) {
+                // Interrupted once more.
             }
-        }
-        if (interrupted) {
+            // Only a return sets the status again: by probe, an exception leaves it clear.
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Waits for this executor to terminate, and returns false when an interrupt ends the wait
+     * first. By probe of {@code close} (tests/fixtures/ExecutorClose.java), each wait is for one
+     * day and its answer alone says whether another follows; {@link #isTerminated} is not asked
+     * again.
+     */
+    private boolean awaitedTermination() {
+        try {
+            while (!awaitTermination(1, TimeUnit.DAYS)) {
+                // Not yet.
+            }
+            return true;
+        } catch (InterruptedException e) {
+            return false;
         }
     }
 }

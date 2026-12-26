@@ -1,12 +1,12 @@
 // Every gap in this program sits in code that cannot execute, so it compiles and runs.
 
 class NeverInitialized {
-    // `System.mapLibraryName` is unsupported. The JVM never initializes this class, so this
+    // `Character.getName` is unsupported. The JVM never initializes this class, so this
     // initializer never runs and is never compiled.
-    static final long STARTED = System.mapLibraryName("HOME").length();
+    static final long STARTED = Character.getName(65).length();
 
     static long elapsed() {
-        return System.mapLibraryName("HOME").length() - STARTED;
+        return Character.getName(65).length() - STARTED;
     }
 }
 
@@ -27,13 +27,13 @@ class FixedClock extends Clock {
 // Never instantiated, so its override cannot be selected by any dispatch.
 class SystemClock extends Clock {
     long now() {
-        return System.mapLibraryName("HOME").length();
+        return Character.getName(65).length();
     }
 }
 
 public class UnreachableGaps {
     static long clock() {
-        return System.mapLibraryName("HOME").length();
+        return Character.getName(65).length();
     }
 
     // Lifting stops at a guarded switch over an enum the library does not have.

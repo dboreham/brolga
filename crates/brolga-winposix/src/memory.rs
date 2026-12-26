@@ -10,9 +10,9 @@ use libc::{c_int, c_void, size_t};
 use crate::c_long;
 use windows_sys::Win32::System::{
     Memory::{
-        MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_GUARD,
-        PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
-        VirtualQuery,
+        MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION,
+        PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
+        PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
     },
     SystemInformation::{GetSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO},
 };
@@ -22,6 +22,7 @@ use crate::{errno::fail, off_t};
 pub const PROT_NONE: c_int = 0;
 pub const PROT_READ: c_int = 1;
 pub const PROT_WRITE: c_int = 2;
+pub const PROT_EXEC: c_int = 4;
 pub const MAP_PRIVATE: c_int = 0x02;
 pub const MAP_ANONYMOUS: c_int = 0x20;
 pub const MAP_NORESERVE: c_int = 0x4000;
@@ -33,7 +34,13 @@ pub const _SC_PHYS_PAGES: c_int = 85;
 pub const _SC_NPROCESSORS_ONLN: c_int = 84;
 
 fn protection(prot: c_int) -> u32 {
-    if prot & PROT_WRITE != 0 {
+    if prot & PROT_EXEC != 0 {
+        if prot & PROT_WRITE != 0 {
+            PAGE_EXECUTE_READWRITE
+        } else {
+            PAGE_EXECUTE_READ
+        }
+    } else if prot & PROT_WRITE != 0 {
         PAGE_READWRITE
     } else if prot & PROT_READ != 0 {
         PAGE_READONLY

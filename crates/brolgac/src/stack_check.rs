@@ -221,6 +221,7 @@ impl<'a> Targets<'a> {
             CallTarget::Inline(_)
             | CallTarget::Erased
             | CallTarget::Runtime(_)
+            | CallTarget::CurrentThread
             | CallTarget::ExceptionInit(_)
             | CallTarget::Unresolved(_) => Vec::new(),
         }

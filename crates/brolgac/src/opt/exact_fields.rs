@@ -16,7 +16,8 @@
 //!
 //! An object the runtime creates without a constructor holds null in every field the runtime
 //! does not write. A class initializer that runs early, or a read before the first store, sees
-//! null. The program has no `VarHandle`, field updater or reflective write.
+//! null. A `VarHandle` writes with the same ops, in a class generated for it. The program has
+//! no field updater or reflective write.
 //!
 //! The stores are read once, after local promotion and before the first pass that uses a fact.
 //! Later passes copy stores with their values and erase them, and add none of their own, which
@@ -283,6 +284,7 @@ mod tests {
             descriptor: descriptor.to_owned(),
             jvm_type: JvmType::Reference(descriptor.to_owned()),
             visibility: Visibility::Public,
+            is_final: false,
         }
     }
 

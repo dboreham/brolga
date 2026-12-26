@@ -30,7 +30,7 @@ The check sits in `ClassFacts::from_class_file`, the one place every class file 
 
 ## What is given up
 
-- `TestHooks` can still be named by a program whose author writes a stub for it on purpose. Closing that needs a build feature that only test builds switch on, passed by `scripts/verify.py` and the `justfile` as decision 0072 describes, for one entry.
+- `TestHooks` can still be named by a program whose author writes a stub for it on purpose. Closing that needs a build feature that only test builds switch on, passed by `scripts/guards/verify.py` and the `justfile` as decision 0072 describes, for one entry.
 - A reference that is only declared and never executed is refused, though a JVM would run that program. The promise of principle 11 runs one way.
 - Only the first reference is reported, at the class and not at the instruction.
 

@@ -291,15 +291,8 @@ public final class Matcher implements MatchResult {
         if (s.indexOf('\\') < 0 && s.indexOf('$') < 0) {
             return s;
         }
-        StringBuilder sb = new StringBuilder(s.length() + 8);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' || c == '$') {
-                sb.append('\\');
-            }
-            sb.append(c);
-        }
-        return sb.toString();
+        // The backslashes are doubled first, so that those put before a $ stay single.
+        return s.replace("\\", "\\\\").replace("$", "\\$");
     }
 
     public Matcher appendReplacement(StringBuffer sb, String replacement) {
@@ -329,76 +322,73 @@ public final class Matcher implements MatchResult {
 
     /** Appends `replacement` with $n, ${name} and backslash escapes resolved against the current match. */
     private void expand(String replacement, StringBuilder out) {
-        int i = 0;
-        int n = replacement.length();
-        while (i < n) {
+        int length = replacement.length();
+        for (int i = 0; i < length; i++) {
             char c = replacement.charAt(i);
+            if (c == '$') {
+                i = appendReferenced(replacement, i + 1, out) - 1;
+                continue;
+            }
             if (c == '\\') {
-                i++;
-                if (i == n) {
+                if (++i == length) {
                     throw new IllegalArgumentException("character to be escaped is missing");
                 }
-                out.append(replacement.charAt(i++));
-                continue;
+                c = replacement.charAt(i);
             }
-            if (c != '$') {
-                out.append(c);
-                i++;
-                continue;
-            }
-            i++;
-            if (i == n) {
-                throw new IllegalArgumentException("Illegal group reference: group index is missing");
-            }
-            int group;
-            char next = replacement.charAt(i);
-            if (next == '{') {
-                i++;
-                int nameStart = i;
-                while (i < n && isNameChar(replacement.charAt(i))) {
-                    i++;
-                }
-                String name = replacement.substring(nameStart, i);
-                if (name.isEmpty()) {
-                    throw new IllegalArgumentException("named capturing group has 0 length name");
-                }
-                if (i == n || replacement.charAt(i) != '}') {
-                    throw new IllegalArgumentException("named capturing group is missing trailing '}'");
-                }
-                i++;
-                if (name.charAt(0) >= '0' && name.charAt(0) <= '9') {
-                    throw new IllegalArgumentException("capturing group name {" + name
-                            + "} starts with digit character");
-                }
-                Integer index = pattern.names().get(name);
-                if (index == null) {
-                    throw new IllegalArgumentException("No group with name {" + name + "}");
-                }
-                group = index;
-            } else {
-                if (next < '0' || next > '9') {
-                    throw new IllegalArgumentException("Illegal group reference");
-                }
-                group = next - '0';
-                i++;
-                while (i < n) {
-                    char d = replacement.charAt(i);
-                    if (d < '0' || d > '9') {
-                        break;
-                    }
-                    int longer = group * 10 + (d - '0');
-                    if (longer > groupCount()) {
-                        break;
-                    }
-                    group = longer;
-                    i++;
-                }
-            }
-            String value = group(group);
-            if (value != null) {
-                out.append(value);
-            }
+            out.append(c);
         }
+    }
+
+    /**
+     * Appends what the group referenced at {@code at}, just after a $, captured, and returns the
+     * index after the reference.
+     */
+    private int appendReferenced(String replacement, int at, StringBuilder out) {
+        int length = replacement.length();
+        if (at == length) {
+            throw new IllegalArgumentException("Illegal group reference: group index is missing");
+        }
+        String captured;
+        int end = at + 1;
+        if (replacement.charAt(at) == '{') {
+            while (end < length && isNameChar(replacement.charAt(end))) {
+                end++;
+            }
+            if (end == at + 1) {
+                throw new IllegalArgumentException("named capturing group has 0 length name");
+            }
+            if (end == length || replacement.charAt(end) != '}') {
+                throw new IllegalArgumentException("named capturing group is missing trailing '}'");
+            }
+            String name = replacement.substring(at + 1, end++);
+            if (name.charAt(0) <= '9') {
+                throw new IllegalArgumentException(
+                        "capturing group name {" + name + "} starts with digit character");
+            }
+            if (!pattern.names().containsKey(name)) {
+                // In braces, as it is written in a replacement; group(String) uses angle brackets.
+                throw new IllegalArgumentException("No group with name {" + name + "}");
+            }
+            captured = group(name);
+        } else {
+            int number = replacement.charAt(at) - '0';
+            if (number < 0 || number > 9) {
+                throw new IllegalArgumentException("Illegal group reference");
+            }
+            // Further digits belong to the number while it still names a group.
+            for (; end < length; end++) {
+                int digit = replacement.charAt(end) - '0';
+                if (digit < 0 || digit > 9 || 10 * number + digit > groupCount()) {
+                    break;
+                }
+                number = 10 * number + digit;
+            }
+            captured = group(number);
+        }
+        if (captured != null) {
+            out.append(captured);
+        }
+        return end;
     }
 
     private static boolean isNameChar(char c) {

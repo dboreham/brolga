@@ -1,5 +1,6 @@
 package java.lang;
 
+import brolga.internal.StandardDescriptors;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.Console;
@@ -9,12 +10,16 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import brolga.internal.LocaleSupport;
+import brolga.internal.NativeLibraries;
+import brolga.internal.NativeFiles;
 import brolga.internal.StartDirectory;
 import brolga.internal.StartupProperties;
 import brolga.internal.Threads;
@@ -43,7 +48,7 @@ public final class System {
     private static final int HOST_PROPERTIES = 1;
 
     static {
-        Charset charset = localeCharset();
+        Charset charset = charset(localeEncoding());
         in = new BufferedInputStream(new DescriptorInputStream(0));
         // A 128-byte buffer: write(int) bytes reach the descriptor when 128 accumulate, at a
         // newline, or at the next print, write(byte[]) or flush. They are lost at exit.
@@ -118,9 +123,7 @@ public final class System {
     }
 
     private static void checkKey(String key) {
-        if (key == null) {
-            throw new NullPointerException("key can't be null");
-        }
+        Objects.requireNonNull(key, "key can't be null");
         if (key.isEmpty()) {
             throw new IllegalArgumentException("key can't be empty");
         }
@@ -128,19 +131,15 @@ public final class System {
 
     private static Properties props() {
         if (props == null) {
-            // Making them can wait for a class initialization and so switch threads.
-            Properties initial = initialProperties();
-            if (props == null) {
-                props = initial;
-            }
+            props = initialProperties();
         }
         return props;
     }
 
     /**
      * The properties the JVM defines on every platform, where this runtime can give them a
-     * truthful value. {@code java.home} and {@code java.library.path} are absent, because a
-     * compiled program has no JDK installation and loads no native libraries.
+     * truthful value. {@code java.home} is absent, because a compiled program has no JDK
+     * installation. {@code java.library.path} is not set, although {@code loadLibrary} searches it.
      */
     private static Properties initialProperties() {
         Properties p = new Properties();
@@ -216,38 +215,29 @@ public final class System {
         return environment;
     }
 
-    /** A runtime block of NUL-terminated strings, decoded in the locale's charset. */
+    /** A runtime block of NUL-terminated strings, decoded in the charset of the host's text. */
     private static String[] hostStrings(int which) {
-        byte[] buf = new byte[4096];
-        int length;
-        while ((length = fillHost(which, buf)) > buf.length) {
-            buf = new byte[length];
-        }
-        Charset charset = localeCharset();
-        int count = 0;
-        for (int i = 0; i < length; i++) {
-            if (buf[i] == 0) {
-                count++;
-            }
-        }
-        String[] strings = new String[count];
+        // A call with no room returns the length to ask for.
+        byte[] block = new byte[fillHost(which, new byte[0])];
+        fillHost(which, block);
+        Charset charset = charset(hostEncoding());
+        List<String> strings = new ArrayList<>();
         int start = 0;
-        int n = 0;
-        for (int i = 0; i < length; i++) {
-            if (buf[i] == 0) {
-                strings[n++] = new String(buf, start, i - start, charset);
+        for (int i = 0; i < block.length; i++) {
+            if (block[i] == 0) {
+                strings.add(new String(block, start, i - start, charset));
                 start = i + 1;
             }
         }
-        return strings;
+        return strings.toArray(new String[0]);
     }
 
     private static int fillHost(int which, byte[] buf) {
         return which == ENVIRONMENT ? environmentBlock(buf) : hostPropertiesBlock(buf);
     }
 
-    private static Charset localeCharset() {
-        return switch (localeEncoding()) {
+    private static Charset charset(int encoding) {
+        return switch (encoding) {
             case 0 -> StandardCharsets.UTF_8;
             case 1 -> StandardCharsets.US_ASCII;
             case 2 -> StandardCharsets.ISO_8859_1;
@@ -258,18 +248,34 @@ public final class System {
 
     public static native void exit(int status);
 
+    public static void load(String filename) {
+        NativeLibraries.load(filename);
+    }
+
+    public static void loadLibrary(String libname) {
+        NativeLibraries.loadLibrary(libname);
+    }
+
+    public static String mapLibraryName(String libname) {
+        return NativeLibraries.mapName(libname);
+    }
+
     public static native void gc();
 
     /** Writes {@code len} bytes to a descriptor; returns 0, or -1 when the write fails. */
     private static native int writeBytes(int fd, byte[] b, int off, int len);
 
-    /** Reads into {@code b}; returns the count, -1 at end of input, or -2 when the read fails. */
+    /** Reads into {@code b}; returns the count, -1 at end of input, or -1 - errno on failure. */
     private static native int readBytes(int fd, byte[] b, int off, int len);
-
-    private static native int availableBytes(int fd);
 
     /** The charset the locale selects: 0 for UTF-8, 1 for US-ASCII, 2 for ISO-8859-1, 3 for ISO-8859-15. */
     private static native int localeEncoding();
+
+    /**
+     * The charset of the environment and the host's properties, by the same numbers: the locale's,
+     * and UTF-8 on macOS, where the JVM reads both so in every locale (fixture HostText547).
+     */
+    private static native int hostEncoding();
 
     /** Copies the environment block into {@code buf}; returns the block's full length. */
     private static native int environmentBlock(byte[] buf);
@@ -319,10 +325,22 @@ public final class System {
 
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
-            Objects.checkFromIndexSize(off, len, b.length);
+            // Plain, as FileOutputStream's: by probe this is what a large bad range throws.
+            if (off < 0 || len < 0 || len > b.length - off) {
+                throw new IndexOutOfBoundsException();
+            }
+            if (len > 0 && StandardDescriptors.isClosed(fd)) {
+                throw new IOException("Stream Closed");
+            }
             if (writeBytes(fd, b, off, len) < 0) {
                 throw new IOException("Write error");
             }
+        }
+
+        /** Closes the descriptor for every stream on it, so that they fail as on the JVM. */
+        @Override
+        public void close() throws IOException {
+            StandardDescriptors.close(fd);
         }
     }
 
@@ -344,15 +362,15 @@ public final class System {
         public int read(byte[] b, int off, int len) throws IOException {
             Objects.checkFromIndexSize(off, len, b.length);
             int n = readBytes(fd, b, off, len);
-            if (n == -2) {
-                throw new IOException("Read error");
+            if (n < -1) {
+                throw new IOException(NativeFiles.message(-1 - n));
             }
             return n;
         }
 
         @Override
         public int available() {
-            return availableBytes(fd);
+            return NativeFiles.available(fd);
         }
     }
 
@@ -401,15 +419,17 @@ public final class System {
         }
 
         default void log(Level level, java.util.function.Supplier<String> msgSupplier) {
-            Objects.requireNonNull(msgSupplier);
-            if (isLoggable(Objects.requireNonNull(level))) {
+            java.util.Objects.requireNonNull(level);
+            java.util.Objects.requireNonNull(msgSupplier);
+            if (isLoggable(level)) {
                 log(level, null, msgSupplier.get(), (Object[]) null);
             }
         }
 
         default void log(Level level, Object obj) {
-            Objects.requireNonNull(obj);
-            if (isLoggable(Objects.requireNonNull(level))) {
+            java.util.Objects.requireNonNull(level);
+            java.util.Objects.requireNonNull(obj);
+            if (isLoggable(level)) {
                 log(level, null, obj.toString(), (Object[]) null);
             }
         }
@@ -420,8 +440,9 @@ public final class System {
 
         default void log(Level level, java.util.function.Supplier<String> msgSupplier,
                 Throwable thrown) {
-            Objects.requireNonNull(msgSupplier);
-            if (isLoggable(Objects.requireNonNull(level))) {
+            java.util.Objects.requireNonNull(level);
+            java.util.Objects.requireNonNull(msgSupplier);
+            if (isLoggable(level)) {
                 log(level, null, msgSupplier.get(), thrown);
             }
         }

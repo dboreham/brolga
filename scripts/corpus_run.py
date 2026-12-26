@@ -58,6 +58,7 @@ from collections import Counter
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "guards"))
 import corpus_lib  # noqa: E402
 
 REPO = corpus_lib.REPO
@@ -952,7 +953,7 @@ def main():
     ctx.cache = args.cache.resolve()
     for source in sources:
         if not corpus_lib.source_dir(ctx.cache, source).is_dir():
-            raise SystemExit(f"{source['name']} is not fetched; run scripts/corpus_fetch.py first")
+            raise SystemExit(f"{source['name']} is not fetched; run scripts/guards/corpus_fetch.py first")
         for unit in source["unit"]:
             if unit.get("runs") and (unit.get("jars") or unit.get("sourcepath")):
                 raise SystemExit(f"{source['name']}/{unit['name']}: runs with jars or sourcepath are not supported")

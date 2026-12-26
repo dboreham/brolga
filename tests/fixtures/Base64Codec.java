@@ -189,6 +189,60 @@ public class Base64Codec {
         });
         show("mime short line bad separator", () -> Base64.getMimeEncoder(2, bytes("A")));
         show("encode empty into empty", () -> enc.encode(new byte[0], new byte[0]));
+        // tests/probes/Base64Decode.java: what reaches the destination before an error, and the index
+        // when other bytes stand between the padding and what follows it.
+        for (String s : new String[] {"QUI=**x", "QQ==**x", "QQ==\r\n\r\nQQ", "QQ====", "QQ=\r\n=", "QUJD=x", "QUJDQ=", "QUJDQQ=x",
+                "QUJDQUI=x", "QUJDQUJD*", "QU*JD", "Q\r\nU\r\nJ\r\nD", "Q*=", "*="}) {
+            for (Base64.Decoder d : new Base64.Decoder[] {dec, Base64.getMimeDecoder()}) {
+                byte[] dst = bytes("............");
+                show("decode kept " + visible(s), () -> d.decode(bytes(s), dst));
+                System.out.println("  " + text(dst));
+            }
+        }
+        // A byte that is no digit at each place in a long input, in and between units.
+        String unbroken = enc.encodeToString(range(31));
+        for (String extra : new String[] {"", "\n", "\r\n", "*", "=", "==", "\u00e9"}) {
+            for (Base64.Decoder d : new Base64.Decoder[] {dec, Base64.getMimeDecoder()}) {
+                StringBuilder outcomes = new StringBuilder();
+                for (int at = 0; at <= unbroken.length(); at++) {
+                    String s = unbroken.substring(0, at) + extra + unbroken.substring(at);
+                    byte[] dst = new byte[40];
+                    try {
+                        int n = d.decode(bytes(s), dst);
+                        outcomes.append(n).append(' ').append(Arrays.hashCode(dst));
+                    } catch (IllegalArgumentException e) {
+                        outcomes.append(e.getMessage()).append(' ').append(Arrays.hashCode(dst));
+                    }
+                    outcomes.append("; ");
+                }
+                System.out.println("decode with " + visible(extra) + " anywhere: " + outcomes);
+            }
+        }
+        // Pad counts after each unit length, the bits left over, and the URL decoder's ending.
+        Base64.Decoder[] all = {dec, Base64.getUrlDecoder(), Base64.getMimeDecoder()};
+        for (String s : new String[] {"Q==", "Q===", "QQ===", "QQ===x", "QUI=\r\n=", "=x", "=QUJD", "QUJD=QUJD", "QR", "QR==",
+                "Qf", "QUJ", "QUJ=", "-_8=", "-_8=x", "-_+=", "QU J=", "QUJD QQ== "}) {
+            for (Base64.Decoder d : all) {
+                byte[] dst = bytes("............");
+                show("decode ending " + visible(s), () -> d.decode(bytes(s), dst));
+                System.out.println("  " + Arrays.toString(dst));
+            }
+        }
+        // What lies in the array beyond the buffer's limit is not read.
+        for (String[] c : new String[][] {{"QQ=", "="}, {"QQ", "=="}, {"QUJ", "D"}, {"QUI", "="}, {"Q", "UJD"}, {"QQ==", "x"}}) {
+            byte[] array = bytes(c[0] + c[1]);
+            for (Base64.Decoder d : all) {
+                show("decode limit " + c[0] + "|" + c[1], () -> d.decode(ByteBuffer.wrap(array, 0, c[0].length())).remaining());
+            }
+        }
+        // The destination is the source array.
+        for (String s : new String[] {"QUJDREVGR0hJSktM", "QUJD\r\nREVG\r\nRw==", "QUJDREVGRw==x", "QUJDREVG*"}) {
+            for (Base64.Decoder d : all) {
+                byte[] array = bytes(s);
+                show("decode in place " + visible(s), () -> d.decode(array, array));
+                System.out.println("  " + visible(text(array)));
+            }
+        }
         show("same instances", () -> (Base64.getEncoder() == Base64.getEncoder()) + " " + (Base64.getDecoder() == Base64.getDecoder()));
     }
 }

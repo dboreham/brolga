@@ -9,7 +9,7 @@
 
 ## Context
 
-The library starts from TeaVM's classes (decision 0001). TeaVM's `TCRC32` and `TAdler32` only wrap JZlib, and TeaVM has no `CRC32C`. Importing the two would bring in JZlib, a second source with a licence header that `scripts/classlib_import.py` doesn't recognize. Which code does the compression is still open (issue 398).
+The library starts from TeaVM's classes (decision 0001). TeaVM's `TCRC32` and `TAdler32` only wrap JZlib, and TeaVM has no `CRC32C`. Importing the two would bring in JZlib, a second source with a licence header that `scripts/guards/classlib_import.py` doesn't recognize. Which code does the compression is still open (issue 398).
 
 ## Evidence
 

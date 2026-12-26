@@ -34,6 +34,7 @@ mod tasks;
 pub mod throws;
 mod uncalled;
 pub mod unthrown;
+mod upcalls;
 pub mod why;
 
 use std::{
@@ -618,6 +619,7 @@ fn prune_to_reachable(
     proof_checks: ProofChecks,
     wrong_analysis: WrongAnalysis<'_>,
     record_edges: bool,
+    platform: &dyn platform::Platform,
 ) -> Result<(ProgramLayout, Reachability), CompilerError> {
     opt::domtree::clear_cache();
     lowering::bind_runtime_natives(&mut lifted.metadata);
@@ -640,12 +642,14 @@ fn prune_to_reachable(
             "`{class}` is not instantiated, so removing it tests nothing"
         );
     }
+    reach.unchecked_tables = wrong_analysis.unchecked_tables;
     reach::prune(ctx, lifted, &reach);
     findings.extend(lowering::gaps::find(
         ctx,
         lifted,
         layout.view(&lifted.metadata),
         &reach.methods,
+        platform,
     ));
     if !findings.is_empty() {
         return Err(CompilerError::Unsupported(check::in_listing_order(
@@ -678,7 +682,11 @@ fn prune_to_reachable(
         &lifted.metadata,
         &layout::array_types_in(ctx, lifted.module),
     );
-    layout.retarget_uninstantiated(&reach.instantiated, &reach.methods);
+    layout.retarget_uninstantiated(
+        &reach.instantiated,
+        &reach.methods,
+        &reach.dispatched_natives,
+    );
     lay_out_emitted_classes(&layout, lifted, &reach);
     verify_spliterator_streams(layout.view(&lifted.metadata), &lifted.metadata, &reach);
     Ok((layout, reach))
@@ -764,6 +772,7 @@ fn prepare<'a>(
     opt_config: &OptConfig,
     contents: Contents<'a>,
     times: &mut PhaseTimes,
+    platform: &dyn platform::Platform,
 ) -> Result<Prepared<'a>, CompilerError> {
     let Contents {
         wrong_analysis,
@@ -788,6 +797,7 @@ fn prepare<'a>(
             opt_config.proof_checks,
             wrong_analysis,
             opt_config.why.is_some(),
+            platform,
         )
     })?;
     // Constants are read before optimization moves them between methods.
@@ -857,6 +867,10 @@ fn prepare<'a>(
                 unpolled_entries: wrong_analysis.unpolled_entries,
                 unpolled_adapters: wrong_analysis.unpolled_adapters,
                 exact_fields: wrong_analysis.exact_fields,
+                guards_erased_by_order: wrong_analysis.guards_erased_by_order,
+                loop_writes_ignored: wrong_analysis.loop_writes_ignored,
+                loop_bounds_widened: wrong_analysis.loop_bounds_widened,
+                field_writes_unwatched: wrong_analysis.field_writes_unwatched,
             },
         )
     })?;
@@ -931,6 +945,7 @@ pub(crate) fn exception_findings_report(
         ProofChecks::Trust,
         WrongAnalysis::default(),
         false,
+        platform::host(),
     )?;
     let snapshot = unthrown::LocalSnapshot::build(ctx, &lifted);
     let throws_analysis = if scope == ExceptionCheckScope::WholeProgram {
@@ -998,6 +1013,7 @@ pub fn check_throws_with_stdlib(
         ProofChecks::Trust,
         WrongAnalysis::default(),
         false,
+        platform::host(),
     )?;
     let mut log = DecisionLog::off();
     let mut provenance = OpProvenance {
@@ -1036,6 +1052,7 @@ fn optimize_logged<'c>(
         ProofChecks::Trust,
         WrongAnalysis::default(),
         false,
+        platform::host(),
     )?;
     let mut sites = perf::written_features(ctx, &lifted);
     let mut log = DecisionLog::on();
@@ -1095,7 +1112,14 @@ pub(crate) fn run_lifted_jit_with(
     ) -> Result<FuncId, CompilerError>,
 ) -> Result<(i32, CompileArtifacts), CompilerError> {
     let mut times = PhaseTimes::default();
-    let prepared = prepare(ctx, &mut lifted, opt_config, contents, &mut times)?;
+    let prepared = prepare(
+        ctx,
+        &mut lifted,
+        opt_config,
+        contents,
+        &mut times,
+        platform::host(),
+    )?;
     let java_ir = ir_text(ctx, lifted.module, opt_config.keep_ir_text, &mut times);
     let lowered = lower_java_to_jrt(
         ctx,
@@ -1105,13 +1129,17 @@ pub(crate) fn run_lifted_jit_with(
         settings,
         prepared.uncalled,
     )?;
+    let mut opt_stats = prepared.opt_stats;
+    if opt_config.opt_java {
+        opt_stats.class_switches = opt::class_switch::run_class_switch(ctx, lowered.module)?;
+    }
     let jrt_ir = ir_text(ctx, lowered.module, opt_config.keep_ir_text, &mut times);
     let artifacts = CompileArtifacts {
         warnings: lifted.finalizer_warnings(&prepared.reach.instantiated),
         java_ir_before_opt: prepared.java_ir_before_opt,
         java_ir,
         jrt_ir,
-        opt_stats: prepared.opt_stats,
+        opt_stats,
         phase_times: times,
         resources: prepared.resource_plan,
         why: why::WhyReport::default(),
@@ -1127,6 +1155,7 @@ pub(crate) fn run_lifted_jit_with(
         resources: &prepared.resources,
         proof_checks: opt_config.proof_checks,
         verify_codegen: opt_config.verify_codegen,
+        jobs: opt_config.jobs,
         metadata: &lifted.metadata,
     };
     let exit_code = jit_execute_module(emission, program_args, |emission, module| {
@@ -1157,6 +1186,7 @@ fn compile_lifted_to_executable<'c>(
         ObjectOutput {
             path: object.path(),
             target: ObjectTarget::selected,
+            platform: platform::target(),
         },
         opt_config,
         settings,
@@ -1213,6 +1243,8 @@ fn text_bytes(path: &Path) -> Result<u64, CompilerError> {
 struct ObjectOutput<'a> {
     path: &'a Path,
     target: fn(TargetCpu, VerifyCodegen) -> Result<ObjectTarget, CompilerError>,
+    /// The system `target` builds for.
+    platform: &'static dyn platform::Platform,
 }
 
 /// Compiles a lifted program to the object file `object`, which `link_executable` links.
@@ -1226,7 +1258,14 @@ fn compile_lifted_to_object<'c>(
     mut times: PhaseTimes,
 ) -> Result<(CompileArtifacts, Leftovers<'c>), CompilerError> {
     let settings_record = contents.settings_record;
-    let mut prepared = prepare(ctx, &mut lifted, opt_config, contents, &mut times)?;
+    let mut prepared = prepare(
+        ctx,
+        &mut lifted,
+        opt_config,
+        contents,
+        &mut times,
+        object.platform,
+    )?;
     let java_ir = ir_text(ctx, lifted.module, opt_config.keep_ir_text, &mut times);
     let lowered = times.time(Phase::Lower, || {
         lower_java_to_jrt(
@@ -1238,6 +1277,12 @@ fn compile_lifted_to_object<'c>(
             prepared.uncalled,
         )
     })?;
+    let mut opt_stats = prepared.opt_stats;
+    if opt_config.opt_java {
+        opt_stats.class_switches = times.time(Phase::Optimize, || {
+            opt::class_switch::run_class_switch(ctx, lowered.module)
+        })?;
+    }
     let jrt_ir = ir_text(ctx, lowered.module, opt_config.keep_ir_text, &mut times);
 
     let mut code_sizes = opt_config
@@ -1257,6 +1302,7 @@ fn compile_lifted_to_object<'c>(
             settings_record,
             opt_config.proof_checks,
             (object.target)(opt_config.target_cpu, opt_config.verify_codegen)?,
+            opt_config.jobs,
             &lifted.metadata,
             object.path,
             code_sizes.as_mut(),
@@ -1295,7 +1341,7 @@ fn compile_lifted_to_object<'c>(
         java_ir_before_opt: prepared.java_ir_before_opt,
         java_ir,
         jrt_ir,
-        opt_stats: prepared.opt_stats,
+        opt_stats,
         phase_times: times,
         resources: prepared.resource_plan,
         why,
@@ -1334,6 +1380,17 @@ pub struct WrongAnalysis<'a> {
     /// Fields, by owner, name and descriptor, that the optimizer treats as holding only objects
     /// of the given class, whether or not they do.
     pub exact_fields: &'a [(&'a str, &'a str, &'a str, &'a str)],
+    /// Functions in which guard erasure after inlining takes a guard in an earlier block for a
+    /// dominating one, so a guard that only one branch leads to stands for the code after the
+    /// branches.
+    pub guards_erased_by_order: &'a [&'a str],
+    /// Functions in which load elimination takes a loop to write nothing, so it keeps a value
+    /// loaded before the loop across a write inside it.
+    pub loop_writes_ignored: &'a [&'a str],
+    /// Functions in which the tests before a versioned loop allow one element past each array.
+    pub loop_bounds_widened: &'a [&'a str],
+    /// Functions whose field writes the constant field facts overlook.
+    pub field_writes_unwatched: &'a [&'a str],
     /// Lazy classes whose initialization guards the compiler erases everywhere, as a wrong
     /// readiness fact would.
     pub ready_classes: &'a [&'a str],
@@ -1356,6 +1413,9 @@ pub struct WrongAnalysis<'a> {
     pub keep_unreached_sync_handlers: bool,
     /// Functions that are not compiled although something refers to them.
     pub left_out: &'a [&'a str],
+    /// The compiler does not check that every call through a dispatch table finds a method, so
+    /// the program meets the entry of a removed one.
+    pub unchecked_tables: bool,
 }
 
 /// Marks the functions named `symbols` as proven non-null-returning, as a wrong null-check pass
@@ -1408,8 +1468,8 @@ fn mark_checks_proven(
     use brolga_frontend::java_dialect::{
         JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaCastProofCheckOp, JavaCheckCastOp,
         JavaConstIntOp, JavaGetFieldOp, JavaInstanceOfFoldCheckOp, JavaInstanceOfOp,
-        JavaInvokeInterfaceOp, JavaInvokeSpecialOp, JavaInvokeVirtualOp, JavaPutFieldOp,
-        JavaUpcastOp,
+        JavaInvokeInterfaceOp, JavaInvokeSpecialOp, JavaInvokeVirtualOp, JavaNullCheckOp,
+        JavaPutFieldOp, JavaUpcastOp,
     };
     use pliron::{
         builtin::{
@@ -1455,6 +1515,8 @@ fn mark_checks_proven(
                 get.set_nonnull(ctx, true);
             } else if let Some(put) = Operation::get_op::<JavaPutFieldOp>(op, ctx) {
                 put.set_nonnull(ctx, true);
+            } else if let Some(check) = Operation::get_op::<JavaNullCheckOp>(op, ctx) {
+                check.set_nonnull(ctx, true);
             } else if let Some(call) = Operation::get_op::<JavaInvokeVirtualOp>(op, ctx) {
                 call.set_nonnull(ctx, true);
             } else if let Some(call) = Operation::get_op::<JavaInvokeInterfaceOp>(op, ctx) {
@@ -1547,6 +1609,7 @@ pub mod testing {
             ObjectOutput {
                 path: obj_path,
                 target: ObjectTarget::apple_silicon,
+                platform: &crate::platform::MacOs,
             },
             &opt_config,
             ProgramSettings::default(),
@@ -1580,6 +1643,7 @@ pub mod testing {
             ObjectOutput {
                 path: obj_path,
                 target: ObjectTarget::host,
+                platform: crate::platform::host(),
             },
             &opt_config,
             settings,
@@ -1614,8 +1678,14 @@ pub mod testing {
     ) -> Result<ClassInitOutcome, CompilerError> {
         let ctx = &mut Context::new();
         let mut lifted = lift_program_bytes(ctx, class_binaries, entry_class)?;
-        let (_, reach) =
-            super::prune_to_reachable(ctx, &mut lifted, ProofChecks::Trust, wrong_analysis, false)?;
+        let (_, reach) = super::prune_to_reachable(
+            ctx,
+            &mut lifted,
+            ProofChecks::Trust,
+            wrong_analysis,
+            false,
+            crate::platform::host(),
+        )?;
         let mut guards = BTreeMap::new();
         let mut function_guards: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
         for (symbol, func) in crate::class_init::functions_by_symbol(ctx, lifted.module) {
@@ -1702,6 +1772,7 @@ pub mod testing {
             ProofChecks::Trap,
             WrongAnalysis::default(),
             false,
+            crate::platform::host(),
         )?;
         assert_eq!(
             reach.java_threads,

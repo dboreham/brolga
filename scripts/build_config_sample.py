@@ -11,7 +11,7 @@ hash of the program, whether the optimizer ran, and its stats. From that log:
           calls_devirtualized. A release compiler trusts exactly these.
 
 Run by hand, this runs the differential binary once and prints both lists as Python, to paste into
-scripts/verify_samples.py. `scripts/verify.py` derives them again from its `check` part's run, and
+scripts/verify_samples.py. `scripts/guards/verify.py` derives them again from its `check` part's run, and
 holds the pasted lists to looser rules than equality, so that they are pasted rarely:
 
   unopt   fails when a pasted test compiles nothing, or when the list lacks more than 10 tests.

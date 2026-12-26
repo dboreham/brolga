@@ -87,12 +87,13 @@ public abstract class Format implements Serializable, Cloneable {
 
     /**
      * brolgac: appends the type and style that {@code MessageFormat.toPattern} writes for this
-     * subformat in {@code locale}, and returns the pattern to append after them, or null. A
-     * subclass that a message pattern can name overrides it, so its code is linked only where
-     * the subclass is instantiated.
+     * subformat in {@code locale}, and returns the pattern to append after them, or null. A format
+     * that no message pattern can name writes nothing, as the documentation of toPattern says. A
+     * subclass that a pattern can name overrides this, so its code is linked only where the
+     * subclass is instantiated.
      */
     String messageElement(StringBuffer buffer, Locale locale) {
-        throw new IllegalArgumentException("Unknown format");
+        return null;
     }
 
     static boolean upTo(String string, ParsePosition position, StringBuffer buffer, char stop) {

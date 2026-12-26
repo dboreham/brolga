@@ -1,22 +1,20 @@
-import java.net.URI;
+import java.net.URL;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.StringConcatFactory;
 import java.time.chrono.HijrahDate;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
-import java.util.stream.Gatherers;
 import javax.crypto.Mac;
 import javax.xml.crypto.dsig.XMLSignatureFactory;
 
 public class ExplainSelectors {
     public static void main(String[] args) throws Exception {
         System.out.println(HijrahDate.now());
-        System.out.println(URI.class);
-        System.out.println(Gatherers.windowFixed(3));
+        System.out.println(URL.class);
         System.out.println(Executors.newSingleThreadScheduledExecutor());
         System.out.println(CompletableFuture.delayedExecutor(1, java.util.concurrent.TimeUnit.SECONDS));
         System.out.println(Class.forName(args[0]));
-        System.out.println(MethodHandles.lookup().defineHiddenClassWithClassData(new byte[0], "a", false));
+        System.out.println(MethodHandles.publicLookup().defineHiddenClassWithClassData(new byte[0], "a", false));
         System.out.println(StringConcatFactory.class);
         System.out.println(XMLSignatureFactory.getInstance("DOM"));
         System.out.println(Mac.getInstance("HmacSHA256"));

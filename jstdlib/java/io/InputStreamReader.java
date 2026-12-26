@@ -22,7 +22,6 @@ public class InputStreamReader extends Reader {
     private final ByteBuffer bytes = ByteBuffer.allocate(BUFFER_SIZE).flip();
     private final CharBuffer chars = CharBuffer.allocate(BUFFER_SIZE).flip();
     private boolean endOfInput;
-    private boolean flushed;
     private boolean closed;
 
     public InputStreamReader(InputStream in) {
@@ -76,6 +75,7 @@ public class InputStreamReader extends Reader {
                 return 0;
             }
             int n = 0;
+            boolean ended = false;
             while (true) {
                 if (chars.hasRemaining()) {
                     int k = Math.min(len - n, chars.remaining());
@@ -85,43 +85,51 @@ public class InputStreamReader extends Reader {
                         return n;
                     }
                 }
-                decode();
-                if (chars.hasRemaining()) {
-                    continue;
-                }
-                if (flushed) {
+                if (ended) {
                     return n == 0 ? -1 : n;
+                }
+                ended = decode();
+                if (ended || chars.hasRemaining()) {
+                    continue;
                 }
                 if (n > 0 && in.available() <= 0) {
                     return n;
                 }
                 bytes.compact();
-                int k = in.read(bytes.array(), bytes.position(), bytes.remaining());
-                if (k < 0) {
-                    endOfInput = true;
-                } else {
-                    bytes.position(bytes.position() + k);
+                try {
+                    int k = in.read(bytes.array(), bytes.position(), bytes.remaining());
+                    if (k < 0) {
+                        endOfInput = true;
+                    } else {
+                        bytes.position(bytes.position() + k);
+                    }
+                } finally {
+                    // A failed read keeps the bytes of an unfinished char (FailedReadDecoding).
+                    bytes.flip();
                 }
-                bytes.flip();
             }
         }
     }
 
-    /** Decodes what the byte buffer holds into the empty char buffer. */
-    private void decode() throws IOException {
-        if (flushed) {
-            return;
-        }
+    /**
+     * Decodes what the byte buffer holds into the empty char buffer, and returns whether that
+     * finished the input. The next read then asks the stream again, with a reset decoder, as on
+     * the JVM (ReadAfterEnd).
+     */
+    private boolean decode() throws IOException {
         chars.clear();
         CoderResult result = decoder.decode(bytes, chars, endOfInput);
         if (result.isError()) {
             chars.flip();
             result.throwException();
         }
-        if (endOfInput && result.isUnderflow() && decoder.flush(chars).isUnderflow()) {
-            flushed = true;
+        boolean ended = endOfInput && result.isUnderflow() && decoder.flush(chars).isUnderflow();
+        if (ended) {
+            decoder.reset();
+            endOfInput = false;
         }
         chars.flip();
+        return ended;
     }
 
     @Override

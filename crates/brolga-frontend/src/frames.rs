@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use pliron::{context::Ptr, operation::Operation};
 
-use crate::{BytecodeSite, MethodId};
+use crate::{BytecodeSite, MethodId, null_messages::NullMessage};
 
 /// The package of the class library's glue to the runtime. It has no counterpart in the JDK, so
 /// its frames never appear in a trace.
@@ -33,19 +33,6 @@ pub fn is_library_class(class: &str) -> bool {
         .any(|prefix| class.starts_with(prefix))
 }
 
-#[cfg(test)]
-mod package_tests {
-    use super::is_library_class;
-
-    #[test]
-    fn only_the_internal_brolga_package_is_reserved() {
-        assert!(is_library_class("brolga/internal/WaitQueue"));
-        assert!(!is_library_class("brolga/Main"));
-        assert!(!is_library_class("brolga/internalx/Main"));
-        assert!(!is_library_class(concat!("jdk/internal/", "brolga/Main")));
-    }
-}
-
 /// An interned frame chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChainId(pub u32);
@@ -53,6 +40,10 @@ pub struct ChainId(pub u32);
 /// An interned method of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MethodIdx(pub u32);
+
+/// An interned `NullPointerException` message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MessageId(pub u32);
 
 /// One Java frame and the chain of the frame that called it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,6 +53,9 @@ pub struct Frame {
     pub line: Option<u32>,
     /// The caller's chain when this frame was inlined into it.
     pub caller: Option<ChainId>,
+    /// What a `NullPointerException` raised here says. Only the chain of a call that raises one
+    /// for a null reference has a message.
+    pub message: Option<MessageId>,
 }
 
 /// Interned frame chains and their methods. Equal chains share one id. Frames hold method
@@ -72,6 +66,8 @@ pub struct FrameChains {
     index: FxHashMap<Frame, ChainId>,
     methods: Vec<MethodId>,
     method_index: FxHashMap<MethodId, MethodIdx>,
+    messages: Vec<NullMessage>,
+    message_index: FxHashMap<NullMessage, MessageId>,
 }
 
 impl FrameChains {
@@ -93,6 +89,21 @@ impl FrameChains {
         self.methods.push(method.clone());
         self.method_index.insert(method.clone(), idx);
         idx
+    }
+
+    pub fn message_index(&mut self, message: NullMessage) -> MessageId {
+        let next =
+            MessageId(u32::try_from(self.messages.len()).expect("message count fits in u32"));
+        if let Some(&id) = self.message_index.get(&message) {
+            return id;
+        }
+        self.message_index.insert(message.clone(), next);
+        self.messages.push(message);
+        next
+    }
+
+    pub fn message(&self, id: MessageId) -> &NullMessage {
+        &self.messages[id.0 as usize]
     }
 
     pub fn method(&self, idx: MethodIdx) -> &MethodId {
@@ -136,6 +147,12 @@ pub struct OpFrames {
     pub callers: FxHashMap<Ptr<Operation>, ChainId>,
     /// The frame chain of each `java.poll_signal`, which the placement of polls gives it.
     pub polls: FxHashMap<Ptr<Operation>, ChainId>,
+    /// The ops that stand at an instruction that is not theirs: the body of a function with no
+    /// frame, inlined at a call. That instruction's message is not about them.
+    pub borrowed: FxHashSet<Ptr<Operation>>,
+    /// The message of each dereferencing instruction of a program method, by method and bytecode
+    /// offset. The library's instructions have none, since a JVM would describe its own code.
+    pub null_messages: FxHashMap<(MethodIdx, u32), MessageId>,
     /// Functions with no Java method of their own, such as the classes synthesized for lambdas.
     /// The JVM shows no frame for them, so neither does a trace here.
     pub synthesized: FxHashSet<String>,
@@ -147,4 +164,17 @@ pub struct OpFrames {
     pub adapters: FxHashMap<String, BytecodeSite>,
     /// The `SourceFile` attribute of each class that has one.
     pub source_files: FxHashMap<String, String>,
+}
+
+#[cfg(test)]
+mod package_tests {
+    use super::is_library_class;
+
+    #[test]
+    fn only_the_internal_brolga_package_is_reserved() {
+        assert!(is_library_class("brolga/internal/WaitQueue"));
+        assert!(!is_library_class("brolga/Main"));
+        assert!(!is_library_class("brolga/internalx/Main"));
+        assert!(!is_library_class(concat!("jdk/internal/", "brolga/Main")));
+    }
 }

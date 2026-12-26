@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ALL, CLASS_INIT, MONITORS, Op, SCOPES, SHUTDOWN, SLEEPERS, Span, THIN_LIMIT, TIMER_LIMIT,
+    ALL, CLASS_INIT, IO, MONITORS, Op, SCOPES, SHUTDOWN, SLEEPERS, Span, THIN_LIMIT, TIMER_LIMIT,
     Target, WAITERS, WAKES, WORDS, World, key, search, three_tasks,
 };
 use crate::sched::{LockWord, ObjRef, ShutdownCause, State, Wake};
@@ -58,6 +58,12 @@ fn every_sequence_of_class_initialization() {
 #[cfg_attr(miri, ignore = "safe code only, and slow to interpret")]
 fn every_sequence_of_shutdown() {
     search(&SHUTDOWN);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "safe code only, and slow to interpret")]
+fn every_sequence_of_io_waits() {
+    search(&IO);
 }
 
 #[test]
@@ -246,6 +252,9 @@ const PERTURBATIONS: &[(&str, &str, Key, Perturb)] = &[
     ("mod::Scheduler", "inits", Key::Changes, |w| w.h.s.inits.clear()),
     ("mod::Scheduler", "non_daemons", Key::Changes, |w| w.h.s.non_daemons += 1),
     ("mod::Scheduler", "shutdown", Key::Changes, |w| w.h.s.shutdown.hooks.clear()),
+    ("mod::Scheduler", "io_blocked", Key::Changes, |w| w.h.s.io_blocked += 1),
+    ("mod::Scheduler", "round", Key::Changes, |w| w.h.s.round += 1),
+    ("mod::Scheduler", "slept", Key::Changes, |w| w.h.s.slept = true),
 
     ("mod::Task", "generation", Key::Changes, |w| task!(w).generation = 99),
     ("mod::Task", "daemon", Key::Changes, |w| task!(w).daemon = true),

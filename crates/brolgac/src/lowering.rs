@@ -11,9 +11,13 @@ use std::collections::BTreeSet;
 
 use brolga_frontend::{
     BytecodeSite, ChainId, ClassOrigin, Finding, FindingKind, Frame, FrameChains, LiftFailure,
-    LiftedProgram, MethodId, MethodIdx, ProgramMetadata, ResolvedField, is_library_class,
+    LiftedProgram, MessageId, MethodId, MethodIdx, ProgramMetadata, ResolvedField,
+    is_library_class,
     java_dialect::{
-        JavaClassDeclOp, JavaPollSignalOp, JavaProgramEntryOp, JavaRefType, JavaStaticFieldOp,
+        JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaClassDeclOp, JavaGetFieldOp,
+        JavaInvokeInterfaceOp, JavaInvokeSpecialOp, JavaInvokeVirtualOp, JavaPollSignalOp,
+        JavaProgramEntryOp, JavaPutFieldOp, JavaRefType, JavaStaticFieldOp, JavaThrowOp,
+        NATIVE_MEMORY,
     },
     mangle_class_meta_symbol, mangle_method_symbol,
 };
@@ -50,7 +54,7 @@ use crate::{
         JrtGlobalOp, JrtInitClassOp, JrtMainArgsOp, JrtNonnullParamCheckOp, JrtPtrType,
         JrtRegisterGlobalRootOp, JrtRemovedMethodOp, JrtReturnOp, JrtUncalledMethodOp,
     },
-    layout::{ClassLayout, Layouts, ProgramLayout},
+    layout::{ClassLayout, Layouts, ProgramLayout, UNINSTANTIATED_DISPATCH, unused_native_symbol},
     reach::Reachability,
     shutdown,
     stack_check::{self, StackChecks},
@@ -74,6 +78,9 @@ pub struct LoweredProgram {
 pub struct JrtFrames {
     pub chains: FrameChains,
     pub op_chains: FxHashMap<Ptr<Operation>, ChainId>,
+    /// For each op that may find a null reference, the chain of the call that reports it, which
+    /// carries the exception's message.
+    pub null_chains: FxHashMap<Ptr<Operation>, ChainId>,
     /// Functions lowered from a Java method of their own. Every call they make has a chain.
     pub java_funcs: FxHashSet<String>,
     pub source_files: FxHashMap<String, String>,
@@ -207,6 +214,9 @@ fn lower_java_to_jrt_impl(
         LowerMode::Check(scope) => scope,
     };
     let java_threads = scope.map_or(JavaThreads::One, |reach| reach.java_threads);
+    // Without an entry point nothing says that the program opens a socket, and the library's own
+    // code for them is no gap.
+    let no_sockets = scope.and_then(|_| crate::platform::target().without_sockets());
     let java_module = program.module;
     let metadata = &program.metadata;
 
@@ -232,9 +242,11 @@ fn lower_java_to_jrt_impl(
     };
     // Check mode reports what every reached method holds, so it leaves nothing out.
     let mut left_out = BTreeSet::new();
+    let mut stand_ins: FxHashSet<String> = FxHashSet::default();
     if let LowerMode::Compile(reach, _, uncalled) = mode {
         for entry in removed_method_entries(ctx, metadata, &layout, &defined_funcs) {
             defined_funcs.insert(entry.symbol(ctx));
+            stand_ins.insert(entry.symbol(ctx));
             jrt_module.append_operation(ctx, entry.get_operation(), 0);
         }
         if let Uncalled::LeaveOut { also } = uncalled {
@@ -333,6 +345,9 @@ fn lower_java_to_jrt_impl(
                     adapter,
                     chains: &mut frames.chains,
                     op_chains: &mut frames.op_chains,
+                    null_chains: &mut frames.null_chains,
+                    null_messages: &program.op_frames.null_messages,
+                    borrowed: &program.op_frames.borrowed,
                     polls: &program.op_frames.polls,
                 },
                 metadata,
@@ -342,6 +357,7 @@ fn lower_java_to_jrt_impl(
                 &defined_globals,
                 fail_fast,
                 java_threads,
+                no_sockets,
                 &mut findings,
                 &mut continuations,
                 calls,
@@ -507,6 +523,10 @@ fn lower_java_to_jrt_impl(
         let stack_size = size_arg(ctx, limits.stack_size.unwrap_or(0));
         let arm = JrtCallRuntimeOp::new(ctx, "jrt_arm_limits", vec![max_heap, stack_size], None);
         arm.get_operation().insert_at_back(bb, ctx);
+        if reach.calls_c {
+            let room = JrtCallRuntimeOp::new(ctx, ARM_C_STACK, vec![], None);
+            room.get_operation().insert_at_back(bb, ctx);
+        }
         // A limit hit while the runtime's root classes initialize ends startup with the JVM's
         // diagnostic. The entry class is the program's own: its failure is uncaught like any
         // other.
@@ -582,6 +602,17 @@ fn lower_java_to_jrt_impl(
     if fail_fast {
         uncalled::verify(ctx, jrt_module, metadata, layout.view(metadata));
     }
+    if let LowerMode::Compile(reach, ..) = mode
+        && !reach.unchecked_tables
+    {
+        verify_table_calls(
+            &call_graph,
+            metadata,
+            layout.view(metadata),
+            reach,
+            &stand_ins,
+        );
+    }
     // The Java functions' trees are not needed after lowering.
     crate::opt::domtree::clear_cache();
     verify_op(&jrt_module, ctx).map_err(|e| CompilerError::Verification(e.to_string()))?;
@@ -615,6 +646,7 @@ fn lower_function(
     defined_globals: &FxHashSet<String>,
     fail_fast: bool,
     java_threads: JavaThreads,
+    no_sockets: Option<&'static str>,
     findings: &mut Vec<Finding>,
     continuations: &mut FxHashSet<Ptr<Operation>>,
     calls: &mut Vec<CallTarget>,
@@ -627,6 +659,9 @@ fn lower_function(
         adapter,
         chains,
         op_chains,
+        null_chains,
+        null_messages,
+        borrowed,
         polls,
     } = frame_sources;
     let sym_name = java_func.get_symbol_name(ctx);
@@ -729,10 +764,13 @@ fn lower_function(
         emitted: 0,
         calls,
         chain: None,
+        null_chain: None,
         op_chains,
+        null_chains,
         call_targets,
         implementers,
         java_threads,
+        no_sockets,
         class_words,
     };
 
@@ -784,6 +822,20 @@ fn lower_function(
                 Some(&chain) => Some(chain),
                 None => src_chains.get(&src_op).copied(),
             };
+            // A place proven non-null reports nothing, so it stores no message.
+            let reports = !proven_nonnull(cx.ctx, src_op) && !borrowed.contains(&src_op);
+            cx.null_chain = src_chains
+                .get(&src_op)
+                .filter(|_| reports)
+                .and_then(|&chain| {
+                    let frame = *chains.get(chain);
+                    let offset = cx.op_locations.get(&src_op)?.bytecode_offset;
+                    let &message = null_messages.get(&(frame.method, offset))?;
+                    Some(chains.intern(Frame {
+                        message: Some(message),
+                        ..frame
+                    }))
+                });
             // A build has already stopped at every gap, so only a check asks here.
             match (!cx.fail_fast)
                 .then(|| lowerer.gap(cx.ctx, &cx.names()))
@@ -796,6 +848,31 @@ fn lower_function(
     }
 
     Ok(jrt_func)
+}
+
+/// Whether the optimizer proved non-null the reference that the call, field access, array access
+/// or `athrow` of `op` dereferences. Some of these still run a runtime call that would check it.
+fn proven_nonnull(ctx: &Context, op: Ptr<Operation>) -> bool {
+    macro_rules! proven {
+        ($($op_type:ty: $method:ident),+) => {
+            $(if let Some(op) = Operation::get_op::<$op_type>(op, ctx) {
+                return op.$method(ctx);
+            })+
+        };
+    }
+    proven!(
+        JavaInvokeVirtualOp: is_nonnull,
+        JavaInvokeInterfaceOp: is_nonnull,
+        JavaInvokeSpecialOp: receiver_proven_nonnull,
+        JavaGetFieldOp: is_nonnull,
+        JavaPutFieldOp: is_nonnull,
+        JavaArrayLengthOp: is_nonnull,
+        JavaArrayGetOp: is_nonnull,
+        JavaArraySetOp: is_nonnull,
+        JavaThrowOp: is_nonnull
+    );
+    // A receiver that is `this` or under construction is never checked.
+    false
 }
 
 /// The frame chain of each op of `blocks` that has a bytecode site, interned in block order.
@@ -828,6 +905,7 @@ pub(crate) fn chains_of_ops(
                     method,
                     line: site.line,
                     caller: callers.get(&op).copied(),
+                    message: None,
                 });
                 found.insert(op, chain);
             }
@@ -949,6 +1027,9 @@ struct FrameSources<'a> {
     adapter: bool,
     chains: &'a mut FrameChains,
     op_chains: &'a mut FxHashMap<Ptr<Operation>, ChainId>,
+    null_chains: &'a mut FxHashMap<Ptr<Operation>, ChainId>,
+    null_messages: &'a FxHashMap<(MethodIdx, u32), MessageId>,
+    borrowed: &'a FxHashSet<Ptr<Operation>>,
     /// The frame chain of each poll, which placement gave it.
     polls: &'a FxHashMap<Ptr<Operation>, ChainId>,
 }
@@ -967,6 +1048,106 @@ fn helper_methods(metadata: &ProgramMetadata) -> FxHashMap<String, (String, Stri
                 .map(move |m| (m.symbol.clone(), (c.name.clone(), m.name.clone())))
         })
         .collect()
+}
+
+/// Panics unless each call through a table, by compiled code or by a runtime function, finds a
+/// method in the table of every instantiated class it can dispatch on, and no stand-in. The
+/// same goes for each enum's `values()` when a runtime function calls them.
+fn verify_table_calls(
+    call_graph: &FxHashMap<String, Vec<CallTarget>>,
+    metadata: &ProgramMetadata,
+    layouts: Layouts<'_>,
+    reach: &Reachability,
+    stand_ins: &FxHashSet<String>,
+) {
+    // The receiver types of the calls through each slot: of a vtable for `None`, else of the
+    // itable of that interface id.
+    let mut calls: FxHashMap<(Option<u32>, usize), BTreeSet<&str>> = FxHashMap::default();
+    let mut runtime: FxHashSet<&str> = reach
+        .dispatched_natives
+        .iter()
+        .map(String::as_str)
+        .collect();
+    for target in call_graph.values().flatten() {
+        match target {
+            CallTarget::VTable { receiver, slot } => {
+                calls.entry((None, *slot)).or_default().insert(receiver);
+            }
+            CallTarget::ITable {
+                interface,
+                interface_id,
+                slot,
+            } => {
+                let key = (Some(*interface_id), *slot);
+                calls.entry(key).or_default().insert(interface);
+            }
+            CallTarget::Runtime(symbol) => {
+                runtime.insert(symbol);
+            }
+            CallTarget::ExceptionInit(init) => {
+                runtime.insert(init.runtime_sym);
+            }
+            _ => {}
+        }
+    }
+    for callback in brolga_rt::VIRTUAL_CALLBACKS {
+        if runtime.contains(callback.caller) {
+            let key = (None, callback.slot);
+            calls.entry(key).or_default().insert(callback.receiver);
+        }
+    }
+
+    if let Some(caller) = brolga_rt::ENUM_VALUES_CALLERS
+        .iter()
+        .find(|caller| runtime.contains(**caller))
+    {
+        for class in &metadata.classes {
+            let values =
+                mangle_method_symbol(&class.name, "values", &format!("()[L{};", class.name));
+            assert!(
+                !stand_ins.contains(&values),
+                "`{caller}` reaches `{values}`"
+            );
+        }
+    }
+
+    for class in &reach.instantiated {
+        let Some(layout) = layouts.class(class) else {
+            continue;
+        };
+        let builtin_core = metadata
+            .get(class)
+            .is_some_and(|c| c.origin == ClassOrigin::BuiltinCore);
+        let vtable = layout
+            .vtable
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| Some(((None, slot), entry.impl_symbol.as_deref()?)));
+        let itables = layout
+            .itables
+            .iter()
+            .filter(|_| !builtin_core)
+            .flat_map(|table| {
+                let id = Some(table.interface_id);
+                table
+                    .methods
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(slot, entry)| Some(((id, slot), entry.as_ref()?.0.as_str())))
+            });
+        for (key, symbol) in vtable.chain(itables) {
+            if !stand_ins.contains(symbol) && symbol != UNINSTANTIATED_DISPATCH {
+                continue;
+            }
+            for &receiver in calls.get(&key).into_iter().flatten() {
+                let array = class == "java/lang/Object" && receiver.starts_with('[');
+                assert!(
+                    !(array || metadata.is_subtype(class, receiver)),
+                    "a call on {receiver} reaches `{symbol}` in {class}'s table"
+                );
+            }
+        }
+    }
 }
 
 /// Declares every method that a dispatch table or an enum `values()` registration names but that
@@ -1015,6 +1196,16 @@ pub(crate) fn removed_method_entries(
         .collect();
     referenced.extend(enum_values);
 
+    // A runtime function's stand-in is named after the first method that runs the function.
+    let mut natives: FxHashMap<String, String> = FxHashMap::default();
+    for class in &metadata.classes {
+        for m in class.methods.iter().filter(|m| m.is_runtime) {
+            natives
+                .entry(unused_native_symbol(&m.symbol))
+                .or_insert_with(|| format!("{}.{}{}", class.name, m.name, m.descriptor));
+        }
+    }
+
     // A stub no call reaches is named after the method its entry lacks.
     let stubs: FxHashMap<&str, String> = layout
         .laid_out()
@@ -1031,7 +1222,8 @@ pub(crate) fn removed_method_entries(
         .into_iter()
         .filter(|sym| !defined_funcs.contains(*sym))
         .map(|sym| {
-            let name = stubs.get(sym).cloned().unwrap_or_else(|| {
+            let name = stubs.get(sym).or_else(|| natives.get(sym)).cloned();
+            let name = name.unwrap_or_else(|| {
                 let (class, method) = methods[sym];
                 format!("{class}.{}{}", method.name, method.descriptor)
             });
@@ -1208,6 +1400,8 @@ pub(super) enum IntrinsicCallKind {
 enum IntrinsicTarget {
     /// Direct C-ABI runtime call receiving all call operands as-is.
     Runtime(&'static str),
+    /// A load of the running task's `Thread`, `JRT_CURRENT_THREAD`, with no call.
+    CurrentThread,
 }
 
 struct IntrinsicEntry {
@@ -1221,6 +1415,7 @@ struct IntrinsicEntry {
 
 pub(super) enum ResolvedIntrinsic {
     Runtime(&'static str),
+    CurrentThread,
 }
 
 const CLS_OBJECT: &str = "java/lang/Object";
@@ -1230,15 +1425,26 @@ const THREAD_SLOT: &str = "brolga/internal/ThreadSlot";
 const CLS_CHARACTER: &str = "java/lang/Character";
 const CLS_UNICODE_BLOCK: &str = "java/lang/Character$UnicodeBlock";
 const CLS_RUNTIME: &str = "java/lang/Runtime";
+pub(crate) const CLS_REFERENCE: &str = "java/lang/ref/Reference";
+
+/// The runtime functions that take a table after their Java arguments, and the symbol of each.
+/// Naming the table where the call is keeps it, and the code it points to, out of every program
+/// that does not make the call.
+pub(crate) const RUNTIME_TABLE_ARGUMENTS: &[(&str, &str)] =
+    &[("jrt_reference_init", "JRT_REFERENCE_PATHS")];
 const REGEX_PROPERTIES: &str = "java/util/regex/RegexProperties";
 const REGEX_PARSER: &str = "java/util/regex/RegexParser";
 pub(crate) const CLS_SYSTEM: &str = "java/lang/System";
 const CLS_JRT_SB: &str = "__jrt/StringBuilder";
 
+/// Owner of the socket natives in `net.rs`, and of no other member.
+const NATIVE_SOCKETS: &str = "brolga/internal/NativeSockets";
+const NATIVE_NAMES: &str = "brolga/internal/NativeNames";
+
 /// Owner of the file system natives in `fs.rs`.
 const NATIVE_FILES: &str = "brolga/internal/NativeFiles";
-/// The runtime function that names the encoding of file names. A build is for the system it runs
-/// on.
+/// The runtime function that names the encoding of file names, the environment and the host's
+/// properties. A build is for the system it runs on.
 const NAME_ENCODING: &str = if cfg!(target_os = "macos") {
     "jrt_name_encoding"
 } else {
@@ -1253,11 +1459,21 @@ const CONSOLE: &str = "java/io/Console";
 /// Owner of the embedded-resource natives in `resources.rs`.
 const RESOURCES: &str = "brolga/internal/Resources";
 
+/// The runtime function that keeps stack for C. `main` calls it in a program that calls C, which
+/// is how code generation knows one.
+pub(crate) const ARM_C_STACK: &str = "jrt_arm_native_stack";
+
+/// Owner of the shared library natives in `native_libraries.rs`.
+const NATIVE_LIBRARIES: &str = "brolga/internal/NativeLibraries";
+
 /// Owner of the zone table natives in `zone_table.rs`.
 const ZONE_TABLE: &str = "brolga/internal/ZoneTable";
 
 /// Owner of the stack trace natives in `stack_trace.rs`.
 const THROWABLES: &str = "brolga/internal/Throwables";
+
+/// Owner of the walk natives in `stack_trace.rs`.
+const STACK_WALKER: &str = "java/lang/StackWalker";
 
 /// Owner of the natives that find a log record's source in `stack_trace.rs`.
 const PLATFORM_LOGGER: &str = "brolga/internal/PlatformLogger";
@@ -1314,10 +1530,115 @@ const INTRINSICS: &[IntrinsicEntry] = &[
     // Static runtime intrinsics
     static_rt(CLS_SYSTEM, "exit", "(I)V", "jrt_exit"),
     static_rt(CLS_SYSTEM, "gc", "()V", "jrt_gc_collect"),
+    static_rt(NATIVE_MEMORY, "allocate", "(JZ)J", "jrt_native_allocate"),
+    static_rt(NATIVE_MEMORY, "free", "(J)V", "jrt_native_free"),
+    static_rt(NATIVE_MEMORY, "copy", "(JJJI)V", "jrt_native_copy"),
+    static_rt(
+        NATIVE_MEMORY,
+        "copyFromArray",
+        "(Ljava/lang/Object;IJIZ)V",
+        "jrt_native_copy_from_array",
+    ),
+    static_rt(
+        NATIVE_MEMORY,
+        "copyToArray",
+        "(JLjava/lang/Object;IIZ)V",
+        "jrt_native_copy_to_array",
+    ),
+    static_rt(
+        NATIVE_MEMORY,
+        "primitiveElement",
+        "(Ljava/lang/Object;)I",
+        "jrt_native_primitive_element",
+    ),
+    static_rt(
+        NATIVE_MEMORY,
+        "arrayLength",
+        "(Ljava/lang/Object;)I",
+        "jrt_native_array_length",
+    ),
+    static_rt(NATIVE_MEMORY, "fill", "(JJB)V", "jrt_native_fill"),
+    static_rt(NATIVE_MEMORY, "mismatch", "(JJJ)J", "jrt_native_mismatch"),
+    static_rt(NATIVE_LIBRARIES, "open", "([B)J", "jrt_library_open"),
+    static_rt(NATIVE_LIBRARIES, "close", "(J)V", "jrt_library_close"),
+    static_rt(NATIVE_LIBRARIES, "find", "(J[B)J", "jrt_library_find"),
+    static_rt(
+        NATIVE_LIBRARIES,
+        "findStandard",
+        "([B)J",
+        "jrt_library_find_standard",
+    ),
+    static_rt(
+        NATIVE_LIBRARIES,
+        "lastError",
+        "([B)I",
+        "jrt_library_last_error",
+    ),
+    static_rt(
+        NATIVE_LIBRARIES,
+        "canonical",
+        "([B[B)I",
+        "jrt_library_canonical",
+    ),
+    static_rt(
+        NATIVE_LIBRARIES,
+        "searchPath",
+        "([B)I",
+        "jrt_library_search_path",
+    ),
+    static_rt(NATIVE_LIBRARIES, "dylib", "()Z", "jrt_library_dylib"),
+    static_rt(
+        CLS_REFERENCE,
+        "attach",
+        "(Ljava/lang/ref/Reference;Ljava/lang/Object;)V",
+        "jrt_reference_init",
+    ),
+    static_rt(
+        CLS_REFERENCE,
+        "load",
+        "(Ljava/lang/ref/Reference;)Ljava/lang/Object;",
+        "jrt_reference_get",
+    ),
+    static_rt(
+        CLS_REFERENCE,
+        "holds",
+        "(Ljava/lang/ref/Reference;Ljava/lang/Object;)Z",
+        "jrt_reference_refers_to",
+    ),
+    static_rt(
+        CLS_REFERENCE,
+        "erase",
+        "(Ljava/lang/ref/Reference;)V",
+        "jrt_reference_clear",
+    ),
+    static_rt(
+        CLS_REFERENCE,
+        "fence",
+        "(Ljava/lang/Object;)V",
+        "jrt_reachability_fence",
+    ),
+    static_rt(
+        "java/lang/ref/ReferenceQueue",
+        "takeCleared",
+        "()Ljava/lang/ref/Reference;",
+        "jrt_reference_take_pending",
+    ),
     static_rt(CLS_RUNTIME, "heapMax", "()J", "jrt_max_memory"),
     static_rt(CLS_RUNTIME, "heapTotal", "()J", "jrt_total_memory"),
     static_rt(CLS_RUNTIME, "heapFree", "()J", "jrt_free_memory"),
     static_rt(CLS_RUNTIME, "processors", "()I", "jrt_available_processors"),
+    static_rt(
+        "brolga/internal/foreign/Upcalls",
+        "open0",
+        "(Ljava/lang/Object;Ljava/lang/String;)J",
+        "jrt_upcall_open",
+    ),
+    static_rt(
+        "brolga/internal/foreign/Upcalls",
+        "close",
+        "(J)V",
+        "jrt_upcall_close",
+    ),
     static_rt(shutdown::HOOKS_CLASS, "halt", "(I)V", "jrt_halt"),
     static_rt(
         shutdown::HOOKS_CLASS,
@@ -1359,8 +1680,8 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "jrt_uncaught_handler_failed",
     ),
     static_rt(CLS_SYSTEM, "readBytes", "(I[BII)I", "jrt_fd_read"),
-    static_rt(CLS_SYSTEM, "availableBytes", "(I)I", "jrt_fd_available"),
     static_rt(CLS_SYSTEM, "localeEncoding", "()I", "jrt_locale_encoding"),
+    static_rt(CLS_SYSTEM, "hostEncoding", "()I", NAME_ENCODING),
     static_rt(
         CLS_SYSTEM,
         "environmentBlock",
@@ -1387,6 +1708,12 @@ const INTRINSICS: &[IntrinsicEntry] = &[
     ),
     static_rt(
         CLASSES,
+        "nameOfClassOf",
+        "(Ljava/lang/Object;)Ljava/lang/String;",
+        "jrt_object_simple_name",
+    ),
+    static_rt(
+        CLASSES,
         "declaredSimpleName",
         "(Ljava/lang/Class;)Ljava/lang/String;",
         "jrt_class_declared_simple_name",
@@ -1397,14 +1724,47 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "(Ljava/lang/Class;)Ljava/lang/String;",
         "jrt_class_declared_canonical_name",
     ),
+    static_rt(NATIVE_SOCKETS, "open", "(Z)J", "jrt_net_open"),
+    static_rt(NATIVE_SOCKETS, "urgent", "(J[BZ)I", "jrt_net_urgent"),
+    static_rt(NATIVE_SOCKETS, "shutdown", "(JZ)I", "jrt_net_shutdown"),
+    static_rt(
+        "brolga/internal/NativeInterfaces",
+        "scope",
+        "([BI)I",
+        "jrt_interface_scope",
+    ),
+    static_rt(NATIVE_NAMES, "lookup", "([BZ)I", "jrt_names_lookup"),
+    static_rt(NATIVE_NAMES, "reverse", "([BI)I", "jrt_names_reverse"),
+    static_rt(NATIVE_NAMES, "answer", "([B)V", "jrt_names_answer"),
+    static_rt(NATIVE_NAMES, "hostName", "([B)I", "jrt_names_host"),
+    static_rt(NATIVE_NAMES, "errorText", "(I[B)I", "jrt_names_error"),
+    static_rt(NATIVE_SOCKETS, "bind", "(J[BII)I", "jrt_net_bind"),
+    static_rt(NATIVE_SOCKETS, "listen", "(JI)I", "jrt_net_listen"),
+    static_rt(NATIVE_SOCKETS, "accept", "(JIZ[B[I)J", "jrt_net_accept"),
+    static_rt(NATIVE_SOCKETS, "connect", "(J[BIIIZ)I", "jrt_net_connect"),
+    static_rt(NATIVE_SOCKETS, "read", "(J[BIIIZ)I", "jrt_net_read"),
+    static_rt(NATIVE_SOCKETS, "write", "(J[BIIZ)I", "jrt_net_write"),
+    static_rt(NATIVE_SOCKETS, "available", "(J)I", "jrt_net_available"),
+    static_rt(NATIVE_SOCKETS, "close", "(J)I", "jrt_net_close"),
+    static_rt(NATIVE_SOCKETS, "name", "(JZ[B[I)I", "jrt_net_name"),
+    static_rt(NATIVE_SOCKETS, "setOption", "(JII)I", "jrt_net_set_option"),
+    static_rt(NATIVE_SOCKETS, "getOption", "(JI)J", "jrt_net_get_option"),
     static_rt(NATIVE_FILES, "open", "([BI)I", "jrt_fs_open"),
     static_rt(NATIVE_FILES, "read", "(I[BII)I", "jrt_fs_read"),
     static_rt(NATIVE_FILES, "write", "(I[BII)I", "jrt_fs_write"),
     static_rt(NATIVE_FILES, "close", "(I)I", "jrt_fs_close"),
     static_rt(NATIVE_FILES, "seek", "(IJI)J", "jrt_fs_seek"),
+    static_rt(NATIVE_FILES, "waiting", "(I)I", "jrt_fd_available"),
     static_rt(NATIVE_FILES, "stat", "([BI[J)I", "jrt_fs_stat"),
     static_rt(NATIVE_FILES, "fstat", "(I[J)I", "jrt_fs_fstat"),
     static_rt(NATIVE_FILES, "usableSpace", "([B)J", "jrt_fs_usable_space"),
+    static_rt(NATIVE_FILES, "store", "([B[B)I", "jrt_fs_store"),
+    static_rt(
+        NATIVE_FILES,
+        "storedNames",
+        "([B[B)I",
+        "jrt_fs_stored_names",
+    ),
     static_rt(NATIVE_FILES, "access", "([BI)I", "jrt_fs_access"),
     static_rt(NATIVE_FILES, "mkdir", "([B)I", "jrt_fs_mkdir"),
     static_rt(NATIVE_FILES, "remove", "([BI)I", "jrt_fs_remove"),
@@ -1415,6 +1775,7 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "jrt_fs_register_delete",
     ),
     static_rt(NATIVE_FILES, "list", "([B[B)I", "jrt_fs_list"),
+    static_rt(NATIVE_FILES, "countHeld", "([BI)I", "jrt_fs_count_held"),
     static_rt(
         NATIVE_FILES,
         "openDirectory",
@@ -1477,19 +1838,32 @@ const INTRINSICS: &[IntrinsicEntry] = &[
     static_rt(
         NATIVE_FILES,
         "copyMetadata",
-        "(II[JI)I",
+        "(II[JII)I",
         "jrt_fs_copy_metadata",
+    ),
+    static_rt(NATIVE_FILES, "lockFile", "(II)V", "jrt_fs_lock_file"),
+    static_rt(
+        NATIVE_FILES,
+        "copyQuarantine",
+        "(II)V",
+        "jrt_fs_copy_quarantine",
+    ),
+    static_rt(
+        NATIVE_FILES,
+        "cloneNamesBoth",
+        "([BJ)I",
+        "jrt_fs_clone_names_both",
     ),
     static_rt(
         NATIVE_FILES,
         "createPrivate",
-        "([BII[J)I",
+        "(I[BII[J)I",
         "jrt_fs_create_private",
     ),
     static_rt(
         NATIVE_FILES,
         "copyLinkOwner",
-        "([B[J)I",
+        "(I[B[J)I",
         "jrt_fs_copy_link_owner",
     ),
     static_rt(NATIVE_FILES, "randomBytes", "([B)V", "jrt_random_bytes"),
@@ -1519,6 +1893,51 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "frameMethod",
         "(J)Ljava/lang/String;",
         "jrt_stack_trace_frame_method",
+    ),
+    static_rt(STACK_WALKER, "open", "([J)Z", "jrt_stack_walk_open"),
+    static_rt(STACK_WALKER, "next", "([J)I", "jrt_stack_walk_next"),
+    static_rt(STACK_WALKER, "callerFrame", "()J", "jrt_stack_walk_caller"),
+    static_rt(
+        STACK_WALKER,
+        "frameClassObject",
+        "(J)Ljava/lang/Class;",
+        "jrt_stack_walk_class",
+    ),
+    static_rt(
+        STACK_WALKER,
+        "frameDescriptor",
+        "(J)Ljava/lang/String;",
+        "jrt_stack_walk_descriptor",
+    ),
+    static_rt(
+        STACK_WALKER,
+        "frameClass",
+        "(J)Ljava/lang/String;",
+        "jrt_stack_trace_frame_class",
+    ),
+    static_rt(
+        STACK_WALKER,
+        "frameMethod",
+        "(J)Ljava/lang/String;",
+        "jrt_stack_trace_frame_method",
+    ),
+    static_rt(
+        STACK_WALKER,
+        "frameFile",
+        "(J)Ljava/lang/String;",
+        "jrt_stack_trace_frame_file",
+    ),
+    static_rt(
+        STACK_WALKER,
+        "frameLine",
+        "(J)I",
+        "jrt_stack_trace_frame_line",
+    ),
+    static_rt(
+        STACK_WALKER,
+        "frameIsLibrary",
+        "(J)Z",
+        "jrt_stack_trace_frame_is_library",
     ),
     static_rt(
         THROWABLES,
@@ -1610,7 +2029,20 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "(J)I",
         "jrt_local_utc_offset",
     ),
+    static_rt(
+        "java/nio/file/CommonContentTypes",
+        "onMacOS",
+        "()I",
+        "jrt_on_macos",
+    ),
+    static_rt("java/util/DefaultZone", "onMacOS", "()I", "jrt_on_macos"),
     static_rt("java/util/UUID", "randomBytes", "([B)V", "jrt_random_bytes"),
+    static_rt(
+        "java/security/SecureRandom",
+        "randomBytes",
+        "([B)V",
+        "jrt_random_bytes",
+    ),
     static_rt(
         crate::tasks::SCHEDULER_CLASS,
         "start",
@@ -1695,12 +2127,13 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "(J)I",
         "jrt_task_state",
     ),
-    static_rt(
-        THREAD_SLOT,
-        "get",
-        "()Ljava/lang/Thread;",
-        "jrt_current_thread",
-    ),
+    IntrinsicEntry {
+        call_kind: IntrinsicCallKind::Static,
+        owner: Some(THREAD_SLOT),
+        name: "get",
+        descriptor: "()Ljava/lang/Thread;",
+        target: IntrinsicTarget::CurrentThread,
+    },
     static_rt(
         THREAD_SLOT,
         "set",
@@ -1824,13 +2257,13 @@ const INTRINSICS: &[IntrinsicEntry] = &[
     static_rt(CLS_CHARACTER, "isMirrored", "(I)Z", "jrt_char_is_mirrored"),
     static_rt(
         CLS_CHARACTER,
-        "isUpperCase",
+        "isUnicodeUpperCase",
         "(I)Z",
         "jrt_char_is_upper_case",
     ),
     static_rt(
         CLS_CHARACTER,
-        "isLowerCase",
+        "isUnicodeLowerCase",
         "(I)Z",
         "jrt_char_is_lower_case",
     ),
@@ -2171,6 +2604,24 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "()I",
         "jrt_class_get_modifiers",
     ),
+    static_rt(
+        CLS_STRING,
+        "searchCodePoint",
+        "(Ljava/lang/String;III)I",
+        "jrt_string_search_code_point",
+    ),
+    static_rt(
+        CLS_STRING,
+        "searchString",
+        "(Ljava/lang/String;Ljava/lang/String;II)I",
+        "jrt_string_search_string",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "fillElements",
+        "(Ljava/lang/Object;IIJ)V",
+        "jrt_array_fill",
+    ),
     virtual_rt(Some(CLS_STRING), "charAt", "(I)C", "jrt_string_char_at"),
     virtual_rt(Some(CLS_STRING), "length", "()I", "jrt_string_length"),
     virtual_rt(Some(CLS_STRING), "isEmpty", "()Z", "jrt_string_is_empty"),
@@ -2292,15 +2743,27 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "(I[J)I",
         "jrt_fs_descriptor_attributes",
     ),
-    static_rt(NATIVE_FILES, "openPath", "([B)I", "jrt_fs_open_path"),
-    static_rt(NATIVE_FILES, "renameIn", "([B[B[B)I", "jrt_fs_rename_in"),
+    static_rt(NATIVE_FILES, "openPath", "(I[B)I", "jrt_fs_open_path"),
+    static_rt(NATIVE_FILES, "renameIn", "(I[BI[BI)I", "jrt_fs_rename_in"),
     static_rt(
         NATIVE_FILES,
         "attributesIn",
-        "([B[B[J)I",
+        "(I[B[J)I",
         "jrt_fs_attributes_in",
     ),
-    static_rt(NATIVE_FILES, "removeIn", "([B[BI)I", "jrt_fs_remove_in"),
+    static_rt(NATIVE_FILES, "removeIn", "(I[BI)I", "jrt_fs_remove_in"),
+    static_rt(NATIVE_FILES, "openFolder", "([B)I", "jrt_fs_open_folder"),
+    static_rt(NATIVE_FILES, "createIn", "(I[BI)I", "jrt_fs_create_file_in"),
+    static_rt(NATIVE_FILES, "mkdirIn", "(I[BI)I", "jrt_fs_mkdir_in"),
+    static_rt(NATIVE_FILES, "symlinkIn", "([BI[B)I", "jrt_fs_symlink_in"),
+    static_rt(
+        NATIVE_FILES,
+        "openFolderIn",
+        "(I[B)I",
+        "jrt_fs_open_folder_in",
+    ),
+    static_rt(NATIVE_FILES, "countIn", "(I[B)I", "jrt_fs_count_in"),
+    static_rt(NATIVE_FILES, "readlinkIn", "(I[B[B)I", "jrt_fs_readlink_in"),
     static_rt(
         NATIVE_FILES,
         "descriptorReadlink",
@@ -2333,6 +2796,7 @@ pub(super) fn resolve_call_intrinsic(
 ) -> Option<ResolvedIntrinsic> {
     match lookup_intrinsic_target(call_kind, owner, name, descriptor)? {
         IntrinsicTarget::Runtime(sym) => Some(ResolvedIntrinsic::Runtime(sym)),
+        IntrinsicTarget::CurrentThread => Some(ResolvedIntrinsic::CurrentThread),
     }
 }
 
@@ -2436,6 +2900,9 @@ mod tests {
                 .unwrap_or_else(|e| panic!("invalid descriptor `{}`: {e}", entry.descriptor));
 
             match entry.target {
+                IntrinsicTarget::CurrentThread => {
+                    assert_eq!(entry.descriptor, "()Ljava/lang/Thread;");
+                }
                 IntrinsicTarget::Runtime(sym) => {
                     let spec = brolga_rt::lookup_runtime_fn(sym).unwrap_or_else(|| {
                         panic!("intrinsic runtime symbol `{sym}` missing from brolga-rt")
@@ -2449,6 +2916,9 @@ mod tests {
                         expected_params.push(RuntimeAbiType::Ptr);
                     }
                     expected_params.extend(sig.params.iter().map(jvm_type_to_runtime_abi));
+                    if RUNTIME_TABLE_ARGUMENTS.iter().any(|&(f, _)| f == sym) {
+                        expected_params.push(RuntimeAbiType::Ptr);
+                    }
                     let expected_ret = sig.return_type.as_ref().map(jvm_type_to_runtime_abi);
                     assert_eq!(
                         spec.params,
@@ -2508,6 +2978,7 @@ mod tests {
     /// `native` method, so no intrinsic silently replaces a Java body.
     #[test]
     fn stdlib_natives_match_runtime_intrinsics() {
+        use brolga_frontend::java_dialect::NativeAccess;
         use ristretto_classfile::{ClassFile, MethodAccessFlags};
         use std::collections::BTreeSet;
 
@@ -2540,13 +3011,18 @@ mod tests {
 
         let runtime: BTreeSet<_> = INTRINSICS
             .iter()
-            .filter(|e| matches!(e.target, IntrinsicTarget::Runtime(_)))
             .filter_map(|e| {
                 e.owner
                     .map(|o| (o.to_owned(), e.name.to_owned(), e.descriptor.to_owned()))
             })
             .collect();
-        let unbacked: Vec<_> = natives.difference(&runtime).collect();
+        // A load or store outside the heap is an op, which the lifter makes of the call.
+        let unbacked: Vec<_> = natives
+            .difference(&runtime)
+            .filter(|(class, name, descriptor)| {
+                NativeAccess::for_call(class, name, descriptor).is_none()
+            })
+            .collect();
         assert!(
             unbacked.is_empty(),
             "native methods without a runtime intrinsic: {unbacked:?}"

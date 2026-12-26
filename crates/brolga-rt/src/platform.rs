@@ -396,6 +396,130 @@ unsafe fn unlink_unless_folder(dirfd: libc::c_int, name: *const c_char) -> libc:
     unsafe { libc::unlinkat(dirfd, name, 0) }
 }
 
+/// A directory stream on the folder that `fd` holds open, whatever its path names now. Returns
+/// null with `errno` set. `proc_path` is `/proc/self/fd/<fd>`, by which Linux reaches it.
+#[cfg(any(target_os = "linux", windows))]
+#[inline]
+pub(crate) fn open_held_directory(proc_path: &CStr, _fd: libc::c_int) -> *mut libc::DIR {
+    // SAFETY: `proc_path` is a C string.
+    unsafe { libc::opendir(proc_path.as_ptr()) }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_held_directory(_proc_path: &CStr, fd: libc::c_int) -> *mut libc::DIR {
+    duplicate_directory_stream(fd)
+}
+
+/// A directory stream over a duplicate of `fd`, which must be open for reading. Returns null with
+/// `errno` set. The duplicate shares the position of `fd`, so it is rewound first.
+///
+/// macOS has no path to a descriptor. `openat(fd, ".")` looks the folder up again, which needs
+/// search permission as well as read permission. A descriptor opened with `O_SEARCH` cannot be
+/// listed, because `getdirentries` answers `EBADF` for one not open for reading (XNU
+/// `vfs_syscalls.c`).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn duplicate_directory_stream(fd: libc::c_int) -> *mut libc::DIR {
+    // SAFETY: `fcntl` reads no memory.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, libc::STDERR_FILENO + 1) };
+    if copy < 0 {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `lseek` reads no memory.
+    if unsafe { libc::lseek(copy, 0, libc::SEEK_SET) } == 0 {
+        // SAFETY: `copy` is open and owned here. `fdopendir` takes it only when it succeeds.
+        let dir = unsafe { libc::fdopendir(copy) };
+        if !dir.is_null() {
+            return dir;
+        }
+    }
+    // SAFETY: The slot belongs to this thread, and nothing uses `copy` after it is closed.
+    unsafe {
+        let failure = *errno_location();
+        libc::close(copy);
+        *errno_location() = failure;
+    }
+    std::ptr::null_mut()
+}
+
+/// Reads the text of the link that `fd` holds into `target`. Returns its length, or -1 with
+/// `errno` set.
+#[cfg(any(target_os = "linux", windows))]
+#[inline]
+pub(crate) fn read_held_link(fd: libc::c_int, target: &mut Vec<u8>) -> isize {
+    // SAFETY: `target` holds `target.len()` writable bytes.
+    unsafe { read_open_link(fd, target.as_mut_ptr().cast(), target.len()) }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn read_held_link(fd: libc::c_int, target: &mut Vec<u8>) -> isize {
+    let length = read_whole_link(target, |room| {
+        // SAFETY: `room` holds `room.len()` writable bytes.
+        unsafe { read_open_link(fd, room.as_mut_ptr().cast(), room.len()) }
+    });
+    // SAFETY: A zeroed `stat` is a valid value for `fstat` to overwrite.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `stat` is writable.
+    if length >= 0 && unsafe { libc::fstat(fd, &mut stat) } < 0 {
+        return -1;
+    }
+    uncut_link(length, stat.st_size)
+}
+
+/// `length`, unless it is shorter than the `size` that the file system gives for the link's text.
+/// Apple's NFS client cuts a text to 1023 bytes without an error, and a move would then remove the
+/// only link that has all of it.
+#[cfg(any(target_os = "macos", test))]
+fn uncut_link(length: isize, size: i64) -> isize {
+    if length >= 0 && (length as i64) < size {
+        // SAFETY: The slot belongs to this thread.
+        unsafe { *errno_location() = libc::ENAMETOOLONG };
+        return -1;
+    }
+    length
+}
+
+/// The most room that [`read_whole_link`] makes.
+#[cfg(any(target_os = "macos", test))]
+const LINK_TEXT_LIMIT: usize = 1 << 20;
+
+/// Calls `read` until the link's whole text is at the start of `target`, and returns what it
+/// returned. `freadlink` cuts a text that does not fit without saying so, so a read that fills
+/// `target` is repeated with twice the room.
+#[cfg(any(target_os = "macos", test))]
+fn read_whole_link(target: &mut Vec<u8>, mut read: impl FnMut(&mut [u8]) -> isize) -> isize {
+    loop {
+        let result = read(target);
+        let Ok(length) = usize::try_from(result) else {
+            return result;
+        };
+        if length < target.len() {
+            return result;
+        }
+        if target.len() >= LINK_TEXT_LIMIT {
+            // SAFETY: The slot belongs to this thread.
+            unsafe { *errno_location() = libc::ENAMETOOLONG };
+            return -1;
+        }
+        target.resize(target.len() * 2, 0);
+    }
+}
+
+/// Runs `exclusive`, a rename that fails rather than replaces. When it fails with `unsupported`,
+/// the answer of a file system that cannot refuse to replace, runs `plain`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn rename_or_replace(
+    exclusive: impl FnOnce() -> libc::c_int,
+    plain: impl FnOnce() -> libc::c_int,
+    unsupported: libc::c_int,
+) -> libc::c_int {
+    let result = exclusive();
+    // SAFETY: The slot belongs to this thread.
+    if result != 0 && unsafe { *errno_location() } == unsupported {
+        return plain();
+    }
+    result
+}
+
 /// The soft limit for open files that a JVM would set when it starts with the limits `soft` and
 /// `hard`, or `None` when it would leave `soft`.
 #[cfg(all(any(target_os = "linux", windows), not(miri)))]
@@ -411,6 +535,12 @@ pub(crate) fn new_open_file_limit(soft: libc::rlim_t, hard: libc::rlim_t) -> Opt
     let limit = hard.min(MOST);
     (limit != soft).then_some(limit)
 }
+
+/// A descriptor's number.
+#[cfg(unix)]
+pub(crate) use std::os::fd::RawFd;
+#[cfg(windows)]
+pub(crate) type RawFd = libc::c_int;
 
 /// The bytes of a string from the system, as `std::os::unix` gives them. On Windows they are
 /// UTF-8, with an unpaired surrogate written as its three bytes.
@@ -460,7 +590,10 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
-    use super::{MACOS_ERRNOS, java, privileged_credentials, swap_errno, unlink_unless_folder};
+    use super::{
+        MACOS_ERRNOS, errno_location, java, privileged_credentials, read_whole_link,
+        rename_or_replace, swap_errno, uncut_link, unlink_unless_folder,
+    };
 
     #[test]
     fn a_macos_error_number_becomes_javas_and_back() {
@@ -543,5 +676,80 @@ mod tests {
         assert!(privileged_credentials(false, 501, 0, 20, 20));
         assert!(privileged_credentials(false, 501, 501, 20, 0));
         assert!(!privileged_credentials(false, 501, 501, 20, 20));
+    }
+
+    /// Reads `text` as `freadlink` does, and records the room of each call.
+    fn cutting_read(text: &[u8], rooms: &mut Vec<usize>, target: &mut Vec<u8>) -> isize {
+        read_whole_link(target, |room| {
+            rooms.push(room.len());
+            let length = text.len().min(room.len());
+            room[..length].copy_from_slice(&text[..length]);
+            length as isize
+        })
+    }
+
+    #[test]
+    fn a_link_text_that_fills_the_room_is_read_again() {
+        for (text, expected_rooms) in [
+            (&b"short"[..], vec![8]),
+            (b"exactly8", vec![8, 16]),
+            (b"a text that needs two more", vec![8, 16, 32]),
+        ] {
+            let mut rooms = Vec::new();
+            let mut target = vec![0; 8];
+            let length = cutting_read(text, &mut rooms, &mut target);
+            assert_eq!(&target[..length as usize], text);
+            assert_eq!(rooms, expected_rooms);
+        }
+    }
+
+    #[test]
+    fn a_link_text_with_no_end_is_refused() {
+        let mut target = vec![0; 8];
+        assert_eq!(read_whole_link(&mut target, |room| room.len() as isize), -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENAMETOOLONG)
+        );
+    }
+
+    #[test]
+    fn a_link_text_shorter_than_its_size_is_refused() {
+        assert_eq!(uncut_link(1023, 1023), 1023);
+        // Some file systems give a link no size.
+        assert_eq!(uncut_link(5, 0), 5);
+        assert_eq!(uncut_link(1023, 1500), -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENAMETOOLONG)
+        );
+    }
+
+    #[test]
+    fn a_plain_rename_runs_only_where_the_exclusive_one_is_unsupported() {
+        for (failure, plain_runs) in [
+            (None, false),
+            (Some(libc::EEXIST), false),
+            (Some(libc::ENOTSUP), true),
+        ] {
+            let mut ran = false;
+            let result = rename_or_replace(
+                || match failure {
+                    None => 0,
+                    Some(number) => {
+                        // SAFETY: The slot belongs to this thread.
+                        unsafe { *errno_location() = number };
+                        -1
+                    }
+                },
+                || {
+                    ran = true;
+                    0
+                },
+                libc::ENOTSUP,
+            );
+            assert_eq!(ran, plain_runs, "{failure:?}");
+            assert_eq!(result == 0, failure.is_none() || plain_runs, "{failure:?}");
+        }
     }
 }

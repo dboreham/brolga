@@ -22,6 +22,11 @@ final class IndexSpliterator<E> implements Spliterator<E> {
         default boolean checksBeforeRemaining() {
             return false;
         }
+
+        /** Whether tryAdvance checks before its action, so a change throws at the next call (PriorityQueue). */
+        default boolean checksBeforeAdvance() {
+            return false;
+        }
     }
 
     private final Source<E> source;
@@ -89,8 +94,13 @@ final class IndexSpliterator<E> implements Spliterator<E> {
         if (index >= fence()) {
             return false;
         }
-        action.accept(next());
-        check();
+        if (source.checksBeforeAdvance()) {
+            check();
+            action.accept(next());
+        } else {
+            action.accept(next());
+            check();
+        }
         return true;
     }
 

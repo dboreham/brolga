@@ -210,7 +210,11 @@ fn set_open_file_limit() {}
 ///
 /// With no address-space limit, it leaves the stack to grow on demand. With a limit, a process
 /// that cannot map the stack ends here with a message.
+///
+/// Inlined into both of its callers, so that [`jrt_arm_limits`], which every program runs, has the
+/// same code whether or not the program has the other.
 #[cfg(all(not(miri), target_os = "linux"))]
+#[inline(always)]
 fn grow_stack(lowest: usize) {
     let mut space = libc::rlimit {
         rlim_cur: 0,
@@ -544,6 +548,45 @@ fn grow_stack(_lowest: usize) {
     // SAFETY: `space` is a valid out-pointer.
     assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut space) }, 0);
     ADDRESS_SPACE_LIMITED.store(limits_address_space(space.rlim_cur), Ordering::Relaxed);
+}
+
+/// The stack a C function has below the Java code that calls it, on every thread.
+pub const C_STACK: usize = 1024 * 1024;
+
+/// Keeps [`C_STACK`] bytes at the end of the running thread's stack for C, by arming the limits
+/// again as if the stack ended that far above where it does. The synthesized `main` of a program
+/// that calls C calls this right after [`jrt_arm_limits`]. Ends the process when the stack is too
+/// small to hold that and a Java frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn jrt_arm_native_stack() {
+    let [bottom, size] = [&STACK_LOW, &ARMED_SIZE].map(|v| v.load(Ordering::Relaxed));
+    let low = bottom + C_STACK;
+    let available = gc::current_frame_pointer().saturating_sub(low);
+    if cfg!(not(miri)) && available < MIN_STACK_RESERVE {
+        crate::report(format_args!(
+            "Not enough stack for calls to C, which need {C_STACK} bytes of it"
+        ));
+        std::process::exit(1);
+    }
+    let reserve = stack_reserve(available);
+    let (limit, floor) = stack_limits(low, reserve, size);
+    if is_main_thread() {
+        grow_stack(
+            limit
+                .saturating_sub(reserve)
+                .max(floor)
+                .saturating_sub(C_STACK)
+                .max(bottom),
+        );
+    }
+    gc::set_stack_limit(limit, floor);
+    STACK_LOW.store(low, Ordering::Relaxed);
+    ARMED_RESERVE.store(reserve, Ordering::Relaxed);
+}
+
+/// The lowest address of the OS thread's stack, after [`jrt_arm_native_stack`].
+pub(crate) fn native_stack_low() -> usize {
+    STACK_LOW.load(Ordering::Relaxed) - C_STACK
 }
 
 #[cfg(test)]

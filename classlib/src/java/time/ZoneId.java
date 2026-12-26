@@ -362,8 +362,8 @@ public abstract class ZoneId implements Serializable {
     private static ZoneOffset prefixedOffset(String zoneId, int prefixLength) {
         try {
             return ZoneOffset.of(zoneId.substring(prefixLength));
-        } catch (DateTimeException ex) {
-            throw new DateTimeException("Invalid ID for offset-based ZoneId: " + zoneId, ex);
+        } catch (DateTimeException e) {
+            throw new DateTimeException("Invalid ID for offset-based ZoneId: " + zoneId, e);
         }
     }
 

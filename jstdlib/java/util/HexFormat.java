@@ -85,15 +85,29 @@ public final class HexFormat {
         Objects.requireNonNull(out, "out");
         Objects.requireNonNull(bytes, "bytes");
         Objects.checkFromToIndex(fromIndex, toIndex, bytes.length);
+        if (fromIndex == toIndex) {
+            return out;
+        }
         try {
-            for (int i = fromIndex; i < toIndex; i++) {
-                if (i > fromIndex) {
-                    out.append(delimiter);
+            if (prefix.isEmpty() && suffix.isEmpty()) {
+                // The whole text reaches the target in one append, as it does on a JVM.
+                StringBuilder text = out instanceof StringBuilder own ? own : new StringBuilder();
+                toHexDigits(text, bytes[fromIndex]);
+                for (int i = fromIndex + 1; i < toIndex; i++) {
+                    toHexDigits(text.append(delimiter), bytes[i]);
                 }
-                out.append(prefix);
-                out.append(toHighHexDigit(bytes[i]));
-                out.append(toLowHexDigit(bytes[i]));
-                out.append(suffix);
+                if (text != out) {
+                    out.append(text.toString());
+                }
+            } else {
+                for (int i = fromIndex; i < toIndex; i++) {
+                    if (i > fromIndex) {
+                        out.append(delimiter);
+                    }
+                    out.append(prefix);
+                    toHexDigits(out, bytes[i]);
+                    out.append(suffix);
+                }
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e.getMessage(), e);
@@ -149,13 +163,16 @@ public final class HexFormat {
 
     /** Requires {@code literal} at {@code at}, which the caller has checked is long enough. */
     private static void expect(String text, int at, String literal) {
-        for (int i = 0; i < literal.length(); i++) {
-            char found = text.charAt(at + i);
-            if (found != literal.charAt(i)) {
-                throw new IllegalArgumentException("found: \"" + onOneLine(text.substring(at, at + literal.length()))
-                        + "\", expected: \"" + onOneLine(literal) + "\", index: " + at + " ch: " + (int) found);
-            }
+        if (text.startsWith(literal, at)) {
+            return;
         }
+        int differs = 0;
+        while (text.charAt(at + differs) == literal.charAt(differs)) {
+            differs++;
+        }
+        throw new IllegalArgumentException("found: \"" + onOneLine(text.substring(at, at + literal.length()))
+                + "\", expected: \"" + onOneLine(literal) + "\", index: " + at
+                + " ch: " + (int) text.charAt(at + differs));
     }
 
     private static String onOneLine(String s) {
@@ -171,7 +188,6 @@ public final class HexFormat {
     }
 
     public <A extends Appendable> A toHexDigits(A out, byte value) {
-        Objects.requireNonNull(out, "out");
         try {
             out.append(toHighHexDigit(value));
             out.append(toLowHexDigit(value));

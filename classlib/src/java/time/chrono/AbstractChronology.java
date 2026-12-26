@@ -66,7 +66,10 @@ import static java.time.temporal.ChronoField.YEAR_OF_ERA;
 import static java.time.temporal.ChronoUnit.DAYS;
 import static java.time.temporal.ChronoUnit.MONTHS;
 import static java.time.temporal.ChronoUnit.WEEKS;
+import static java.time.temporal.TemporalAdjusters.lastDayOfMonth;
 import static java.time.temporal.TemporalAdjusters.nextOrSame;
+import java.time.temporal.ChronoField;
+import java.util.List;
 import java.util.Map;
 import java.time.DateTimeException;
 import java.time.DayOfWeek;
@@ -82,6 +85,21 @@ import java.time.temporal.TemporalField;
  * Subclasses should be Serializable wherever possible.
  */
 public abstract class AbstractChronology implements Chronology {
+
+    /**
+     * The combinations of fields that make a date together with a year, in the order they are tried.
+     * The Javadoc of {@link #resolveDate} lists them, but by probe a JVM tries a day of the year
+     * after the weeks of a month. Each starts with the field that counts days. A week has three
+     * fields when it is a week of a month, and two when it is a week of the year.
+     */
+    private static final ChronoField[][] DATE_FIELDS = {
+        {DAY_OF_MONTH, MONTH_OF_YEAR},
+        {ALIGNED_DAY_OF_WEEK_IN_MONTH, ALIGNED_WEEK_OF_MONTH, MONTH_OF_YEAR},
+        {DAY_OF_WEEK, ALIGNED_WEEK_OF_MONTH, MONTH_OF_YEAR},
+        {DAY_OF_YEAR},
+        {ALIGNED_DAY_OF_WEEK_IN_YEAR, ALIGNED_WEEK_OF_YEAR},
+        {DAY_OF_WEEK, ALIGNED_WEEK_OF_YEAR},
+    };
 
     /**
      * Creates an instance.
@@ -129,157 +147,187 @@ public abstract class AbstractChronology implements Chronology {
      */
     @Override
     public ChronoLocalDate resolveDate(Map<TemporalField, Long> fieldValues, ResolverStyle resolverStyle) {
-        if (fieldValues.containsKey(EPOCH_DAY)) {
-            return dateEpochDay(fieldValues.remove(EPOCH_DAY));
+        Long epochDay = fieldValues.remove(EPOCH_DAY);
+        if (epochDay != null) {
+            return dateEpochDay(epochDay);
         }
-
-        // normalize fields
-        Long prolepticMonth = fieldValues.remove(PROLEPTIC_MONTH);
-        if (prolepticMonth != null) {
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                PROLEPTIC_MONTH.checkValidValue(prolepticMonth);
-            }
-            Chronologies.updateResolveMap(fieldValues, MONTH_OF_YEAR, Math.floorMod(prolepticMonth, 12) + 1);
-            Chronologies.updateResolveMap(fieldValues, YEAR, Math.floorDiv(prolepticMonth, 12));
+        splitProlepticMonth(fieldValues, resolverStyle);
+        resolveEra(fieldValues, resolverStyle);
+        if (!fieldValues.containsKey(YEAR)) {
+            return null;
         }
-
-        // eras
-        Long yoeLong = fieldValues.remove(YEAR_OF_ERA);
-        if (yoeLong != null) {
-            if (resolverStyle != ResolverStyle.LENIENT) {
-                YEAR_OF_ERA.checkValidValue(yoeLong);
-            }
-            Long era = fieldValues.remove(ERA);
-            if (era == null) {
-                Long year = fieldValues.get(YEAR);
-                if (resolverStyle == ResolverStyle.STRICT) {
-                    // do not invent era if strict, but do cross-check with year
-                    if (year != null) {
-                        Chronologies.updateResolveMap(fieldValues, YEAR, year > 0
-                                ? yoeLong
-                                : Math.subtractExact(1, yoeLong));
-                    } else {
-                        // reinstate the field removed earlier, no cross-check issues
-                        fieldValues.put(YEAR_OF_ERA, yoeLong);
-                    }
-                } else {
-                    // invent era
-                    Chronologies.updateResolveMap(fieldValues, YEAR, year == null || year > 0
-                            ? yoeLong
-                            : Math.subtractExact(1, yoeLong));
+        for (ChronoField[] fields : DATE_FIELDS) {
+            if (containsAll(fieldValues, fields)) {
+                ChronoField dayField = fields[0];
+                if (dayField == DAY_OF_MONTH) {
+                    return resolveMonthDay(fieldValues, resolverStyle);
                 }
-            } else if (era == 1L) {
-                Chronologies.updateResolveMap(fieldValues, YEAR, yoeLong);
-            } else if (era == 0L) {
-                Chronologies.updateResolveMap(fieldValues, YEAR, Math.subtractExact(1, yoeLong));
-            } else {
-                throw new DateTimeException("Invalid value for era: " + era);
-            }
-        } else if (fieldValues.containsKey(ERA)) {
-            ERA.checkValidValue(fieldValues.get(ERA));  // always validated
-        }
-
-        // build date
-        if (fieldValues.containsKey(YEAR)) {
-            if (fieldValues.containsKey(MONTH_OF_YEAR)) {
-                if (fieldValues.containsKey(DAY_OF_MONTH)) {
-                    int y = YEAR.checkValidIntValue(fieldValues.remove(YEAR));
-                    if (resolverStyle == ResolverStyle.LENIENT) {
-                        long months = Math.subtractExact(fieldValues.remove(MONTH_OF_YEAR), 1);
-                        long days = Math.subtractExact(fieldValues.remove(DAY_OF_MONTH), 1);
-                        return date(y, 1, 1).plus(months, MONTHS).plus(days, DAYS);
-                    } else {
-                        int moy = range(MONTH_OF_YEAR).checkValidIntValue(fieldValues.remove(MONTH_OF_YEAR),
-                                MONTH_OF_YEAR);
-                        int dom = range(DAY_OF_MONTH).checkValidIntValue(fieldValues.remove(DAY_OF_MONTH),
-                                DAY_OF_MONTH);
-                        if (resolverStyle == ResolverStyle.SMART && dom > 28) {
-                            dom = Math.min(dom, date(y, moy, 1).lengthOfMonth());
-                        }
-                        return date(y, moy, dom);
-                    }
+                if (dayField == DAY_OF_YEAR) {
+                    return resolveYearDay(fieldValues, resolverStyle);
                 }
-                if (fieldValues.containsKey(ALIGNED_WEEK_OF_MONTH)) {
-                    if (fieldValues.containsKey(ALIGNED_DAY_OF_WEEK_IN_MONTH)) {
-                        int y = YEAR.checkValidIntValue(fieldValues.remove(YEAR));
-                        if (resolverStyle == ResolverStyle.LENIENT) {
-                            long months = Math.subtractExact(fieldValues.remove(MONTH_OF_YEAR), 1);
-                            long weeks = Math.subtractExact(fieldValues.remove(ALIGNED_WEEK_OF_MONTH), 1);
-                            long days = Math.subtractExact(fieldValues.remove(ALIGNED_DAY_OF_WEEK_IN_MONTH), 1);
-                            return date(y, 1, 1).plus(months, MONTHS).plus(weeks, WEEKS).plus(days, DAYS);
-                        }
-                        int moy = MONTH_OF_YEAR.checkValidIntValue(fieldValues.remove(MONTH_OF_YEAR));
-                        int aw = ALIGNED_WEEK_OF_MONTH.checkValidIntValue(fieldValues.remove(ALIGNED_WEEK_OF_MONTH));
-                        int ad = ALIGNED_DAY_OF_WEEK_IN_MONTH.checkValidIntValue(
-                                fieldValues.remove(ALIGNED_DAY_OF_WEEK_IN_MONTH));
-                        ChronoLocalDate date = date(y, moy, 1).plus((aw - 1) * 7 + (ad - 1), DAYS);
-                        if (resolverStyle == ResolverStyle.STRICT && date.get(MONTH_OF_YEAR) != moy) {
-                            throw new DateTimeException("Strict mode rejected date parsed to a different month");
-                        }
-                        return date;
-                    }
-                    if (fieldValues.containsKey(DAY_OF_WEEK)) {
-                        int y = YEAR.checkValidIntValue(fieldValues.remove(YEAR));
-                        if (resolverStyle == ResolverStyle.LENIENT) {
-                            long months = Math.subtractExact(fieldValues.remove(MONTH_OF_YEAR), 1);
-                            long weeks = Math.subtractExact(fieldValues.remove(ALIGNED_WEEK_OF_MONTH), 1);
-                            long days = Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1);
-                            return date(y, 1, 1).plus(months, MONTHS).plus(weeks, WEEKS).plus(days, DAYS);
-                        }
-                        int moy = MONTH_OF_YEAR.checkValidIntValue(fieldValues.remove(MONTH_OF_YEAR));
-                        int aw = ALIGNED_WEEK_OF_MONTH.checkValidIntValue(fieldValues.remove(ALIGNED_WEEK_OF_MONTH));
-                        int dow = DAY_OF_WEEK.checkValidIntValue(fieldValues.remove(DAY_OF_WEEK));
-                        ChronoLocalDate date = date(y, moy, 1).plus(aw - 1, WEEKS).with(nextOrSame(DayOfWeek.of(dow)));
-                        if (resolverStyle == ResolverStyle.STRICT && date.get(MONTH_OF_YEAR) != moy) {
-                            throw new DateTimeException("Strict mode rejected date parsed to a different month");
-                        }
-                        return date;
-                    }
-                }
-            }
-            if (fieldValues.containsKey(DAY_OF_YEAR)) {
-                int y = YEAR.checkValidIntValue(fieldValues.remove(YEAR));
-                if (resolverStyle == ResolverStyle.LENIENT) {
-                    long days = Math.subtractExact(fieldValues.remove(DAY_OF_YEAR), 1);
-                    return dateYearDay(y, 1).plus(days, DAYS);
-                }
-                int doy = DAY_OF_YEAR.checkValidIntValue(fieldValues.remove(DAY_OF_YEAR));
-                return dateYearDay(y, doy);
-            }
-            if (fieldValues.containsKey(ALIGNED_WEEK_OF_YEAR)) {
-                if (fieldValues.containsKey(ALIGNED_DAY_OF_WEEK_IN_YEAR)) {
-                    int y = YEAR.checkValidIntValue(fieldValues.remove(YEAR));
-                    if (resolverStyle == ResolverStyle.LENIENT) {
-                        long weeks = Math.subtractExact(fieldValues.remove(ALIGNED_WEEK_OF_YEAR), 1);
-                        long days = Math.subtractExact(fieldValues.remove(ALIGNED_DAY_OF_WEEK_IN_YEAR), 1);
-                        return date(y, 1, 1).plus(weeks, WEEKS).plus(days, DAYS);
-                    }
-                    int aw = ALIGNED_WEEK_OF_YEAR.checkValidIntValue(fieldValues.remove(ALIGNED_WEEK_OF_YEAR));
-                    int ad = ALIGNED_DAY_OF_WEEK_IN_YEAR.checkValidIntValue(
-                            fieldValues.remove(ALIGNED_DAY_OF_WEEK_IN_YEAR));
-                    ChronoLocalDate date = date(y, 1, 1).plus((aw - 1) * 7 + (ad - 1), DAYS);
-                    if (resolverStyle == ResolverStyle.STRICT && date.get(YEAR) != y) {
-                        throw new DateTimeException("Strict mode rejected date parsed to a different year");
-                    }
-                    return date;
-                }
-                if (fieldValues.containsKey(DAY_OF_WEEK)) {
-                    int y = YEAR.checkValidIntValue(fieldValues.remove(YEAR));
-                    if (resolverStyle == ResolverStyle.LENIENT) {
-                        long weeks = Math.subtractExact(fieldValues.remove(ALIGNED_WEEK_OF_YEAR), 1);
-                        long days = Math.subtractExact(fieldValues.remove(DAY_OF_WEEK), 1);
-                        return date(y, 1, 1).plus(weeks, WEEKS).plus(days, DAYS);
-                    }
-                    int aw = ALIGNED_WEEK_OF_YEAR.checkValidIntValue(fieldValues.remove(ALIGNED_WEEK_OF_YEAR));
-                    int dow = DAY_OF_WEEK.checkValidIntValue(fieldValues.remove(DAY_OF_WEEK));
-                    ChronoLocalDate date = date(y, 1, 1).plus(aw - 1, WEEKS).with(nextOrSame(DayOfWeek.of(dow)));
-                    if (resolverStyle == ResolverStyle.STRICT && date.get(YEAR) != y) {
-                        throw new DateTimeException("Strict mode rejected date parsed to a different month");
-                    }
-                    return date;
-                }
+                return resolveWeek(fieldValues, resolverStyle, fields.length == 3, dayField);
             }
         }
         return null;
+    }
+
+    private static boolean containsAll(Map<TemporalField, Long> fieldValues, ChronoField[] fields) {
+        for (ChronoField field : fields) {
+            if (!fieldValues.containsKey(field)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Splits a proleptic month into a year and a month by the arithmetic of this chronology's
+     * dates. A program sees every call made for this, and they are those that
+     * tests/probes/ChronologyResolve.java records.
+     */
+    private void splitProlepticMonth(Map<TemporalField, Long> fieldValues, ResolverStyle resolverStyle) {
+        Long prolepticMonth = fieldValues.remove(PROLEPTIC_MONTH);
+        if (prolepticMonth == null) {
+            return;
+        }
+        if (resolverStyle != ResolverStyle.LENIENT) {
+            // The field's own range: the probe's chronology is not asked for its range.
+            PROLEPTIC_MONTH.checkValidValue(prolepticMonth);
+        }
+        // Today, on the first of its month so that any month can take its place.
+        ChronoLocalDate inMonth = dateNow().with(DAY_OF_MONTH, 1).with(PROLEPTIC_MONTH, prolepticMonth);
+        // The month is read and merged before the year is read.
+        Chronologies.updateResolveMap(fieldValues, MONTH_OF_YEAR, inMonth.get(MONTH_OF_YEAR));
+        Chronologies.updateResolveMap(fieldValues, YEAR, inMonth.get(YEAR));
+    }
+
+    /**
+     * Turns a year-of-era into a year, when an era is given or can be assumed. The probes named
+     * here, of which methods of a chronology are called and what stays in the map, are in
+     * tests/fixtures/TimeResolveEra.java.
+     */
+    private void resolveEra(Map<TemporalField, Long> fieldValues, ResolverStyle resolverStyle) {
+        Long written = fieldValues.remove(YEAR_OF_ERA);
+        if (written == null) {
+            // An era alone is validated and stays.
+            Long alone = fieldValues.get(ERA);
+            if (alone != null) {
+                range(ERA).checkValidValue(alone, ERA);
+            }
+            return;
+        }
+        Long era = fieldValues.remove(ERA);
+        // By probe, the year-of-era is checked before anything about the era, and in lenient
+        // mode the one check is that it fits an int.
+        int yearOfEra = resolverStyle == ResolverStyle.LENIENT
+                ? Math.toIntExact(written)
+                : range(YEAR_OF_ERA).checkValidIntValue(written, YEAR_OF_ERA);
+        if (resolverStyle == ResolverStyle.STRICT && era == null && !fieldValues.containsKey(YEAR)) {
+            // "No era is assumed and the YEAR_OF_ERA is left untouched."
+            fieldValues.put(YEAR_OF_ERA, written);
+            return;
+        }
+        int year = yearFor(yearOfEra, era, fieldValues.get(YEAR));
+        Chronologies.updateResolveMap(fieldValues, YEAR, year);
+    }
+
+    /**
+     * The year a year-of-era stands for. Its era is the one given. Without one, by probe it is the
+     * era in which the given year begins, and without a year too it is the last of {@link #eras},
+     * where a calendar that has none counts its years of era as years.
+     */
+    private int yearFor(int yearOfEra, Long era, Long year) {
+        if (era != null) {
+            return prolepticYear(eraOf(range(ERA).checkValidIntValue(era, ERA)), yearOfEra);
+        }
+        if (year != null) {
+            ChronoLocalDate newYear = dateYearDay(range(YEAR).checkValidIntValue(year, YEAR), 1);
+            return prolepticYear(newYear.getEra(), yearOfEra);
+        }
+        List<Era> known = eras();
+        return known.isEmpty() ? yearOfEra : prolepticYear(known.get(known.size() - 1), yearOfEra);
+    }
+
+    /** Removes a field and checks it against this chronology's range for it. */
+    private int take(Map<TemporalField, Long> fieldValues, ChronoField field) {
+        return range(field).checkValidIntValue(fieldValues.remove(field), field);
+    }
+
+    /** Removes a field that counts from 1, and returns how far it is past the first. */
+    private static long fromFirst(Map<TemporalField, Long> fieldValues, ChronoField field) {
+        return Math.subtractExact(fieldValues.remove(field), 1);
+    }
+
+    /**
+     * A date from a month of the year and a day of that month. Smart mode takes the last day of the
+     * month when {@code date} refuses the day with a {@code DateTimeException}, even a day inside a
+     * gap in the month, and asks the calendar which day is last
+     * (tests/probes/ChronologyResolve.java).
+     */
+    private ChronoLocalDate resolveMonthDay(Map<TemporalField, Long> fieldValues, ResolverStyle resolverStyle) {
+        int year = take(fieldValues, YEAR);
+        if (resolverStyle == ResolverStyle.LENIENT) {
+            long months = fromFirst(fieldValues, MONTH_OF_YEAR);
+            long days = fromFirst(fieldValues, DAY_OF_MONTH);
+            return date(year, 1, 1).plus(months, MONTHS).plus(days, DAYS);
+        }
+        int month = take(fieldValues, MONTH_OF_YEAR);
+        int day = take(fieldValues, DAY_OF_MONTH);
+        try {
+            return date(year, month, day);
+        } catch (DateTimeException refused) {
+            if (resolverStyle == ResolverStyle.STRICT) {
+                throw refused;
+            }
+            return date(year, month, 1).with(lastDayOfMonth());
+        }
+    }
+
+    /** A date from a day of the year. */
+    private ChronoLocalDate resolveYearDay(Map<TemporalField, Long> fieldValues, ResolverStyle resolverStyle) {
+        int year = take(fieldValues, YEAR);
+        if (resolverStyle == ResolverStyle.LENIENT) {
+            long days = fromFirst(fieldValues, DAY_OF_YEAR);
+            return dateYearDay(year, 1).plus(days, DAYS);
+        }
+        return dateYearDay(year, take(fieldValues, DAY_OF_YEAR));
+    }
+
+    /**
+     * The next or same day of the week that is {@code days} past a Monday, the field's value minus 1.
+     * Outside 0 to 6 it counts on by whole weeks, so 7 is the Monday a week later and -1 the Sunday
+     * a week earlier (tests/fixtures/TimeWeekDatesDocumented.java).
+     */
+    static ChronoLocalDate onCountedDay(ChronoLocalDate date, long days) {
+        DayOfWeek named = DayOfWeek.of((int) Math.floorMod(days, 7L) + 1);
+        return date.plus(Math.floorDiv(days, 7L), WEEKS).with(nextOrSame(named));
+    }
+
+    /** A date from a week of the month or of the year, and a day in that week. */
+    private ChronoLocalDate resolveWeek(Map<TemporalField, Long> fieldValues, ResolverStyle resolverStyle,
+            boolean ofMonth, ChronoField dayField) {
+        int year = take(fieldValues, YEAR);
+        ChronoField weekField = ofMonth ? ALIGNED_WEEK_OF_MONTH : ALIGNED_WEEK_OF_YEAR;
+        if (resolverStyle == ResolverStyle.LENIENT) {
+            long months = ofMonth ? fromFirst(fieldValues, MONTH_OF_YEAR) : 0;
+            long weeks = fromFirst(fieldValues, weekField);
+            long days = fromFirst(fieldValues, dayField);
+            ChronoLocalDate date = ofMonth ? date(year, 1, 1).plus(months, MONTHS) : dateYearDay(year, 1);
+            date = date.plus(weeks, WEEKS);
+            return dayField == DAY_OF_WEEK ? onCountedDay(date, days) : date.plus(days, DAYS);
+        }
+        int month = ofMonth ? take(fieldValues, MONTH_OF_YEAR) : 1;
+        int week = take(fieldValues, weekField);
+        int day = take(fieldValues, dayField);
+        ChronoLocalDate first = ofMonth ? date(year, month, 1) : dateYearDay(year, 1);
+        ChronoLocalDate date = dayField == DAY_OF_WEEK
+                ? first.plus(week - 1, WEEKS).with(nextOrSame(DayOfWeek.of(day)))
+                : first.plus((week - 1) * 7 + day - 1, DAYS);
+        if (resolverStyle == ResolverStyle.STRICT
+                && (ofMonth ? date.get(MONTH_OF_YEAR) != month : date.get(YEAR) != year)) {
+            throw new DateTimeException("Strict mode rejected resolved date as it is in a different "
+                    + (ofMonth ? "month" : "year"));
+        }
+        return date;
     }
 }

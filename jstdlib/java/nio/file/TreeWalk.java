@@ -8,9 +8,9 @@ import java.util.Objects;
 import brolga.internal.NativeFiles;
 
 /**
- * Walks a tree depth first and reports it to a {@link FileVisitor}. A directory is listed when the
- * walk reaches it, so entries added later are not seen, and no descriptor stays open between
- * callbacks.
+ * Walks a tree depth first and reports it to a {@link FileVisitor}. A directory is opened before
+ * {@code preVisitDirectory} and read whole after it, so what that callback removes or adds is seen
+ * as on the JVM. No directory stays open between the later callbacks.
  */
 final class TreeWalk {
     /** A directory being walked: its entries and how many have been visited. */
@@ -19,13 +19,16 @@ final class TreeWalk {
         final long device;
         final long inode;
         final List<Path> entries;
+        /** Why the entries could not be read, for {@code postVisitDirectory}. Null if they were. */
+        final IOException failure;
         int next;
 
-        Level(Path directory, StatAttributes attributes, List<Path> entries) {
+        Level(Path directory, StatAttributes attributes, List<Path> entries, IOException failure) {
             this.directory = directory;
             this.device = attributes.device();
             this.inode = attributes.inode();
             this.entries = entries;
+            this.failure = failure;
         }
 
         void skipRemaining() {
@@ -65,7 +68,7 @@ final class TreeWalk {
             } else {
                 levels.remove(levels.size() - 1);
                 // A post-visit result of SKIP_SIBLINGS or SKIP_SUBTREE continues like CONTINUE.
-                result = checked(visitor.postVisitDirectory(level.directory, null));
+                result = checked(visitor.postVisitDirectory(level.directory, level.failure));
             }
         }
     }
@@ -91,18 +94,32 @@ final class TreeWalk {
                 }
             }
         }
-        List<Path> entries;
+        long handle;
         try {
-            entries = Files.entries(path);
+            handle = Files.openEntries(path);
         } catch (IOException e) {
             return checked(visitor.visitFileFailed(path, e));
         }
-        FileVisitResult result = checked(visitor.preVisitDirectory(path, new StatAttributes.Basic(attributes)));
-        if (result == FileVisitResult.CONTINUE) {
-            levels.add(new Level(path, attributes, entries));
-            return null;
+        FileVisitResult result;
+        try {
+            result = checked(visitor.preVisitDirectory(path, new StatAttributes.Basic(attributes)));
+        } catch (Throwable thrown) {
+            NativeFiles.closeDirectory(handle);
+            throw thrown;
         }
-        return result == FileVisitResult.SKIP_SUBTREE ? FileVisitResult.CONTINUE : result;
+        if (result != FileVisitResult.CONTINUE) {
+            NativeFiles.closeDirectory(handle);
+            return result == FileVisitResult.SKIP_SUBTREE ? FileVisitResult.CONTINUE : result;
+        }
+        List<Path> entries = List.of();
+        IOException failure = null;
+        try {
+            entries = Files.readEntries(path, handle);
+        } catch (IOException e) {
+            failure = e;
+        }
+        levels.add(new Level(path, attributes, entries, failure));
+        return null;
     }
 
     /** The attributes of a path; a link whose target cannot be read is read as the link. */

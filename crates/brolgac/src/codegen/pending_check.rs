@@ -34,6 +34,9 @@ pub(super) struct Callees<'a> {
     pub name_of: &'a dyn Fn(FuncId) -> String,
     /// Whether a symbol names a compiled Java function.
     pub is_java: &'a dyn Fn(&str) -> bool,
+    /// The indirect calls to C. They set no pending exception: a callback that throws ends the
+    /// program.
+    pub c_calls: &'a FxHashSet<Inst>,
 }
 
 /// Panics, naming the call, when a call that can set the pending exception reaches another
@@ -51,6 +54,7 @@ pub(super) fn verify(
                 .analyze_call(&func.dfg.value_lists, &func.dfg.exception_tables)
             {
                 CallInfo::NotACall => continue,
+                CallInfo::Indirect(..) if callees.c_calls.contains(&inst) => continue,
                 CallInfo::Indirect(..) => "an indirect call".to_owned(),
                 CallInfo::Direct(func_ref, _) => {
                     let callee = callee_name(func, callees, func_ref);
@@ -344,6 +348,7 @@ mod tests {
             &Callees {
                 name_of: &name_of,
                 is_java: &is_java,
+                c_calls: &FxHashSet::default(),
             },
             DataId::from_u32(0),
             unwind_exit,

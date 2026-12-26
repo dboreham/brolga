@@ -7,10 +7,13 @@
 //! - JVM-invariant & dominator-based null-check elimination (`null_check`)
 //! - Exact-type and subtype-check elimination (`type_check`)
 //! - Loop and guarded array bounds-check elimination (`bounds_check`)
+//! - Loop bounds tested once, before a copy of the loop (`loop_bounds`)
 
 pub mod bounds_check;
 pub mod cha;
 pub mod check_exception;
+pub(crate) mod class_switch;
+mod constant_fields;
 pub mod decisions;
 pub mod domtree;
 pub mod escape;
@@ -19,10 +22,15 @@ pub mod field_facts;
 pub mod inline;
 pub mod load_elim;
 pub mod local_promote;
+pub mod loop_bounds;
 pub mod null_check;
+mod often;
+pub mod peel;
 mod receiver_check;
+mod referent_check;
 pub mod singleton_fields;
 pub mod type_check;
+mod view_check;
 
 use brolga_frontend::{
     BytecodeSite, ChainId, Frame, MethodId, OpFrames, ProgramMetadata,
@@ -42,7 +50,7 @@ use pliron::{
 };
 use rustc_hash::FxHashMap;
 
-use self::check_exception::{Pass, verify_after};
+use self::check_exception::{Pass, verify_after, verify_views};
 use crate::{
     CompilerError, class_init::ClassInitStats, codegen::TargetCpu, opt::decisions::DecisionLog,
     reach::Reachability,
@@ -125,6 +133,10 @@ pub struct OptConfig {
     pub local_promote: bool,
     pub cha_devirt: bool,
     pub inline: bool,
+    /// Peels the first iteration of the loops [`peel`] picks.
+    pub peel_loops: bool,
+    /// Replaces loads of fields that are constants of the object a static holds.
+    pub constant_fields: bool,
     pub escape_sra: bool,
     pub null_check_elim: bool,
     pub type_check_elim: bool,
@@ -135,6 +147,9 @@ pub struct OptConfig {
     pub drop_uncalled: bool,
     pub verify_ir: VerifyIr,
     pub verify_codegen: VerifyCodegen,
+    /// The most jobs a build runs at once; `None` is one per CPU, up to a fixed number. It
+    /// changes no byte of what is built.
+    pub jobs: Option<std::num::NonZeroUsize>,
     pub proof_checks: ProofChecks,
     pub target_cpu: TargetCpu,
     /// Read by the link only, so object files do not depend on it.
@@ -173,6 +188,8 @@ impl OptConfig {
             local_promote: true,
             cha_devirt: true,
             inline: true,
+            peel_loops: true,
+            constant_fields: true,
             escape_sra: true,
             null_check_elim: true,
             type_check_elim: true,
@@ -181,6 +198,7 @@ impl OptConfig {
             drop_uncalled: true,
             verify_ir: VerifyIr::for_build(),
             verify_codegen: VerifyCodegen::for_build(),
+            jobs: None,
             proof_checks: ProofChecks::for_build(),
             target_cpu: TargetCpu::Baseline,
             symbols: Symbols::Stripped,
@@ -195,6 +213,8 @@ impl OptConfig {
             local_promote: false,
             cha_devirt: false,
             inline: false,
+            peel_loops: false,
+            constant_fields: false,
             escape_sra: false,
             null_check_elim: false,
             type_check_elim: false,
@@ -203,6 +223,7 @@ impl OptConfig {
             drop_uncalled: false,
             verify_ir: VerifyIr::for_build(),
             verify_codegen: VerifyCodegen::for_build(),
+            jobs: None,
             proof_checks: ProofChecks::for_build(),
             target_cpu: TargetCpu::Baseline,
             symbols: Symbols::Stripped,
@@ -223,11 +244,18 @@ pub struct OptStats {
     pub locals_promoted: usize,
     pub calls_devirtualized: usize,
     pub calls_inlined: usize,
+    pub loops_peeled: usize,
+    /// Loads replaced by the constant a field holds (`constant_fields`).
+    pub constant_loads: usize,
     pub allocs_scalar_replaced: usize,
     pub null_checks_eliminated: usize,
     pub type_checks_eliminated: usize,
     pub store_checks_elided: usize,
     pub bounds_checks_eliminated: usize,
+    /// Runs of class tests turned into one switch on the class id (`class_switch`).
+    pub class_switches: usize,
+    /// Loops given a copy without bounds checks.
+    pub loops_versioned: usize,
     pub loads_eliminated: usize,
     pub loads_hoisted: usize,
     /// Static fields proven to hold one object of a known class (`singleton_fields`).
@@ -268,6 +296,12 @@ impl OpProvenance<'_> {
         if let Some(callers) = self.frames.callers.get(&old).copied() {
             self.frames.callers.insert(new, callers);
         }
+        if let Some(poll) = self.frames.polls.get(&old).copied() {
+            self.frames.polls.insert(new, poll);
+        }
+        if self.frames.borrowed.contains(&old) {
+            self.frames.borrowed.insert(new);
+        }
     }
 
     /// The provenance of `call`, an op of function `func`, for [`Self::copy_from`].
@@ -289,6 +323,7 @@ impl OpProvenance<'_> {
                 method,
                 line: site.line,
                 caller: callers,
+                message: None,
             }))
         };
         CallProvenance {
@@ -316,7 +351,11 @@ impl OpProvenance<'_> {
             if let Some(callers) = call.callers {
                 self.frames.callers.insert(copy, callers);
             }
+            self.frames.borrowed.insert(copy);
             return;
+        }
+        if self.frames.borrowed.contains(&src) {
+            self.frames.borrowed.insert(copy);
         }
         if let Some(site) = self.locations.get(&src).copied() {
             self.locations.insert(copy, site);
@@ -351,6 +390,15 @@ pub struct Planted<'a> {
     /// Fields `exact_fields` gives a class without proof, each as owner, name, descriptor and
     /// class.
     pub exact_fields: &'a [(&'a str, &'a str, &'a str, &'a str)],
+    /// Functions in which guard erasure after inlining takes a guard in an earlier block for a
+    /// dominating one.
+    pub guards_erased_by_order: &'a [&'a str],
+    /// Functions in which load elimination takes a loop to write nothing in the heap.
+    pub loop_writes_ignored: &'a [&'a str],
+    /// Functions in which the tests before a versioned loop allow one element past each array.
+    pub loop_bounds_widened: &'a [&'a str],
+    /// Functions whose field writes the constant field facts overlook.
+    pub field_writes_unwatched: &'a [&'a str],
 }
 
 /// Runs the configured `java` dialect optimization pipeline in place on `module`, verifying the
@@ -374,11 +422,14 @@ pub fn optimize_java_module(
     verify_pass(ctx, module, config, Pass::ClassInit)?;
     if !config.opt_java {
         // Placing polls is the one change this build makes, so the end verification follows it.
+        // A build that places none still has its view accesses to verify.
         if crate::shutdown::place_polls(ctx, module, reach, provenance, planted) > 0 {
             verify_pass(ctx, module, config, Pass::Polls)?;
             if config.verify_ir == VerifyIr::AtEnd {
                 verify_after(ctx, module, Pass::All)?;
             }
+        } else if config.verify_ir == VerifyIr::AtEnd {
+            verify_views(ctx, module, Pass::All)?;
         }
         stats.class_init = ClassInitStats::of(&reach.class_init, ctx, module);
         return Ok(stats);
@@ -399,6 +450,10 @@ pub fn optimize_java_module(
         exact_fields.assume(owner, name, descriptor, class);
     }
     stats.exact_fields = exact_fields.len();
+    // Read while each constructor is still a function of its own.
+    let constant_fields = config.constant_fields.then(|| {
+        constant_fields::ConstantFields::of(ctx, module, metadata, planted.field_writes_unwatched)
+    });
 
     if config.cha_devirt {
         stats.calls_devirtualized += cha::run_cha_devirt(
@@ -435,9 +490,17 @@ pub fn optimize_java_module(
 
     if config.inline {
         let marks_entries = crate::shutdown::polls_for_signals(reach);
+        // Found once: inlining moves no call out of a loop.
+        let often = often::Often::of(ctx, module, metadata, provenance);
         // The second round sees calls exposed by devirtualization after the first.
         // It can also inline checked calls even if the first round did no work.
-        for allow_checked in [false, true] {
+        // The last takes the callees that ask, once their bodies have the shape the others
+        // gave them.
+        for round in [
+            inline::Round::Direct,
+            inline::Round::Checked,
+            inline::Round::Requested,
+        ] {
             let param_facts = (config.proof_checks == ProofChecks::Trap).then_some(&field_facts);
             let n = inline::inline_round(
                 ctx,
@@ -446,8 +509,9 @@ pub fn optimize_java_module(
                 provenance,
                 log,
                 param_facts,
-                allow_checked,
+                round,
                 marks_entries,
+                &often,
             );
             stats.calls_inlined += n;
             if n == 0 {
@@ -487,6 +551,38 @@ pub fn optimize_java_module(
         }
     }
 
+    // After inlining, which gives loops the bodies of their calls, and before every pass that
+    // gains from an iteration that dominates the loop.
+    if config.peel_loops {
+        stats.loops_peeled = peel::run_peel(ctx, module, provenance, log);
+        if stats.loops_peeled > 0 {
+            verify_pass(ctx, module, config, Pass::Peel)?;
+        }
+    }
+
+    // A copied body brings its guards along.
+    if stats.calls_inlined > 0 || stats.loops_peeled > 0 {
+        crate::class_init::elide_inlined_guards(
+            ctx,
+            module,
+            metadata,
+            &reach.class_init,
+            config.proof_checks,
+            provenance,
+            planted.guards_erased_by_order,
+        );
+        verify_pass(ctx, module, config, Pass::InlinedGuards)?;
+    }
+
+    // After inlining, which puts a read of a static beside the loads from what it gives.
+    if let Some(facts) = &constant_fields {
+        let trap = config.proof_checks == ProofChecks::Trap;
+        stats.constant_loads = facts.replace_loads(ctx, module, trap, provenance);
+        if stats.constant_loads > 0 {
+            verify_pass(ctx, module, config, Pass::ConstantFields)?;
+        }
+    }
+
     if config.escape_sra {
         let sra = escape::run_escape_sra(ctx, module, metadata, provenance, log);
         stats.allocs_scalar_replaced += sra.eliminated;
@@ -520,8 +616,13 @@ pub fn optimize_java_module(
             module,
             metadata,
             &reach.class_init,
-            reach.java_threads,
-            planted.poll_effect_free,
+            load_elim::LoadElimConfig {
+                java_threads: reach.java_threads,
+                checks_trap: config.proof_checks == ProofChecks::Trap,
+                poll_effect_free: planted.poll_effect_free,
+                loop_writes_ignored: planted.loop_writes_ignored,
+            },
+            provenance,
             log,
         );
         stats.loads_eliminated += loads.loads_eliminated;
@@ -546,6 +647,12 @@ pub fn optimize_java_module(
     if config.bounds_check_elim {
         stats.bounds_checks_eliminated += bounds_check::run_bounds_check_elim(ctx, module, log);
         verify_pass(ctx, module, config, Pass::BoundsCheck)?;
+        // Last, so that it copies loops only for the checks every other proof left.
+        stats.loops_versioned =
+            loop_bounds::run_loop_bounds(ctx, module, planted.loop_bounds_widened, provenance, log);
+        if stats.loops_versioned > 0 {
+            verify_pass(ctx, module, config, Pass::LoopBounds)?;
+        }
     }
 
     match config.verify_ir {
@@ -690,6 +797,7 @@ mod tests {
                 descriptor: "I".to_owned(),
                 jvm_type: JvmType::Int,
                 visibility: Visibility::Public,
+                is_final: false,
             }],
             static_fields: Vec::new(),
             methods: Vec::new(),
@@ -2100,6 +2208,7 @@ mod tests {
                 descriptor: (*desc).to_owned(),
                 jvm_type: ty.clone(),
                 visibility: Visibility::Public,
+                is_final: false,
             })
             .collect();
         meta.classes.push(narrow);

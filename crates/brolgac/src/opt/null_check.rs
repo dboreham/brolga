@@ -46,8 +46,8 @@ use brolga_frontend::{
         JavaConstIntOp, JavaConstNullOp, JavaConstPrimitiveClassOp, JavaConstStringOp,
         JavaGetFieldOp, JavaGetStaticOp, JavaInvokeInterfaceOp, JavaInvokeSpecialOp,
         JavaInvokeStaticOp, JavaInvokeVirtualOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaNewArrayOp,
-        JavaNewOp, JavaNonnullFoldCheckOp, JavaPutFieldOp, JavaPutStaticOp, JavaRefCmpOp,
-        JavaRefType, JavaReturnOp, JavaSwitchOp, JavaUpcastOp,
+        JavaNewOp, JavaNonnullFoldCheckOp, JavaNullCheckOp, JavaPutFieldOp, JavaPutStaticOp,
+        JavaRefCmpOp, JavaRefType, JavaReturnOp, JavaSwitchOp, JavaThrowOp, JavaUpcastOp,
     },
     mangle_method_symbol,
 };
@@ -838,6 +838,12 @@ fn process_block(
                 op.set_nonnull(ctx, true);
                 *eliminated += 1;
             }
+        } else if let Some(op) = Operation::get_op::<JavaNullCheckOp>(op_ptr, ctx) {
+            let obj = op_ptr.deref(ctx).get_operand(0);
+            if after.dereference(ctx, obj) && !op.is_nonnull(ctx) {
+                op.set_nonnull(ctx, true);
+                *eliminated += 1;
+            }
         } else if let Some(op) = Operation::get_op::<JavaArrayLengthOp>(op_ptr, ctx) {
             let arr = op_ptr.deref(ctx).get_operand(0);
             if after.dereference(ctx, arr) && !op.is_nonnull(ctx) {
@@ -849,6 +855,11 @@ fn process_block(
             if after.dereference(ctx, arr) && !op.is_nonnull(ctx) {
                 op.set_nonnull(ctx, true);
                 *eliminated += 1;
+            }
+        } else if let Some(op) = Operation::get_op::<JavaThrowOp>(op_ptr, ctx) {
+            let exception = op_ptr.deref(ctx).get_operand(0);
+            if is_known_nonnull(ctx, after.nonnull, exception) {
+                op.set_nonnull(ctx);
             }
         } else if let Some(op) = Operation::get_op::<JavaArraySetOp>(op_ptr, ctx) {
             let arr = op_ptr.deref(ctx).get_operand(0);

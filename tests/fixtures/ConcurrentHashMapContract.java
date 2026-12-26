@@ -13,6 +13,7 @@ import java.util.NoSuchElementException;
 import java.util.Spliterator;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.BiConsumer;
 
 /**
  * ConcurrentHashMap's documented contract on one thread: null rules, weakly consistent iterators,
@@ -74,7 +75,269 @@ public class ConcurrentHashMapContract {
         return m;
     }
 
+    /** A key of one hash whose next equals runs an action first. Keys of a group are equal. */
+    static final class Writing {
+        final String name;
+        final String group;
+        final int hash;
+        Runnable action;
+        /** When set, the names of the keys equals is asked about. */
+        List<String> asks;
+
+        Writing(String name, String group, int hash) {
+            this.name = name;
+            this.group = group;
+            this.hash = hash;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            Runnable run = action;
+            action = null;
+            if (run != null) {
+                run.run();
+            }
+            if (asks != null) {
+                asks.add(String.valueOf(o));
+            }
+            return o instanceof Writing w && w.group.equals(group);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return name;
+        }
+    }
+
+    interface Write {
+        Object run(ConcurrentHashMap<Writing, String> map, Writing key);
+    }
+
+    static final String[] WRITE_NAMES = {
+        "get", "containsKey", "put", "putIfAbsent", "replace", "replace old", "computeIfAbsent", "computeIfPresent",
+        "compute", "merge", "remove", "remove value", "computeIfPresent to null", "compute to null", "merge to null",
+        "key set remove", "entry set remove"
+    };
+
+    /** The operations before this one only read. */
+    static final int FIRST_WRITE = 2;
+
+    /** The operations from this one on remove the mapping they find. */
+    static final int FIRST_REMOVAL = 10;
+
+    static final Write[] WRITES = {
+        (m, k) -> m.get(k),
+        (m, k) -> m.containsKey(k),
+        (m, k) -> m.put(k, "new"),
+        (m, k) -> m.putIfAbsent(k, "new"),
+        (m, k) -> m.replace(k, "new"),
+        (m, k) -> m.replace(k, "old", "new"),
+        (m, k) -> m.computeIfAbsent(k, x -> "new"),
+        (m, k) -> m.computeIfPresent(k, (x, v) -> v + "+"),
+        (m, k) -> m.compute(k, (x, v) -> v + "+"),
+        (m, k) -> m.merge(k, "new", (a, b) -> a + b),
+        (m, k) -> m.remove(k),
+        (m, k) -> m.remove(k, "old"),
+        (m, k) -> m.computeIfPresent(k, (x, v) -> null),
+        (m, k) -> m.compute(k, (x, v) -> null),
+        (m, k) -> m.merge(k, "new", (a, b) -> null),
+        (m, k) -> m.keySet().remove(k),
+        (m, k) -> m.entrySet().remove(Map.entry(k, "old")),
+    };
+
+    static String byName(Map<Writing, String> map) {
+        Map<String, String> names = new TreeMap<>();
+        map.forEach((k, v) -> names.merge(k.name, v, (a, b) -> a + " and " + b));
+        return names + " " + map.size();
+    }
+
+    /**
+     * Asks for a key equal to the one mapped, or with {@code other} for the key equal to the one
+     * that its equals then adds. The first {@code count} operations are run.
+     */
+    static void writing(String label, boolean other, int count, BiConsumer<ConcurrentHashMap<Writing, String>, Writing> action) {
+        for (int i = 0; i < count; i++) {
+            ConcurrentHashMap<Writing, String> map = new ConcurrentHashMap<>();
+            Writing held = new Writing("held", "g", 7);
+            Writing asked = new Writing("asked", "g", 7);
+            map.put(other ? new Writing("other", "o", 7) : held, other ? "x" : "old");
+            asked.action = () -> action.accept(map, held);
+            Write write = WRITES[i];
+            show(label + " " + WRITE_NAMES[i], () -> write.run(map, asked) + " " + byName(map));
+        }
+    }
+
+    static void equalsThatWrites() {
+        writing("equals removes", false, WRITES.length, (m, held) -> m.entrySet().removeIf(e -> e.getKey() == held));
+        writing("equals clears", false, WRITES.length, (m, held) -> m.clear());
+        writing("equals adds another", false, WRITES.length, (m, held) -> m.put(new Writing("added", "a", 7), "y"));
+        // The adds grow the table. The JVM's map then keeps what a write or a removal should have
+        // changed, so only the reads are compared.
+        writing("equals adds many", false, FIRST_WRITE, (m, held) -> {
+            for (int i = 0; i < 40; i++) {
+                m.put(new Writing("z", "z" + i, 100 + i), "z");
+            }
+        });
+        writing("equals adds the key", true, WRITES.length, (m, held) -> m.put(held, "old"));
+        // What a removal leaves of a mapping put back is not compared.
+        writing("equals puts back", false, FIRST_REMOVAL, (m, held) -> {
+            m.clear();
+            m.put(held, "old");
+        });
+    }
+
+    /**
+     * The mappings of group g by iteration, then whether a key of the group is still found once
+     * one removal of it has been made.
+     */
+    static String unique(ConcurrentHashMap<Writing, String> map) {
+        int mappings = 0;
+        for (Writing k : map.keySet()) {
+            if (k.group.equals("g")) {
+                mappings++;
+            }
+        }
+        Writing probe = new Writing("probe", "g", 7);
+        map.remove(probe);
+        return "at most one " + (mappings <= 1) + ", left after removing " + map.containsKey(probe);
+    }
+
+    /** Whether size, iteration and lookups agree. */
+    static boolean whole(ConcurrentHashMap<Writing, String> map) {
+        int seen = 0;
+        for (Map.Entry<Writing, String> e : map.entrySet()) {
+            seen++;
+            if (map.get(e.getKey()) != e.getValue()) {
+                return false;
+            }
+        }
+        return seen == map.size();
+    }
+
+    /**
+     * The first comparison adds a key and arms a second, which adds the key that is equal to the
+     * one asked for: it is added during the search for what the first one added.
+     */
+    static void addsInTwoSteps() {
+        for (int i = 0; i < WRITES.length; i++) {
+            ConcurrentHashMap<Writing, String> map = new ConcurrentHashMap<>();
+            map.put(new Writing("a", "a", 7), "1");
+            Writing asked = new Writing("asked", "g", 7);
+            asked.action = () -> {
+                map.put(new Writing("b", "b", 7), "2");
+                asked.action = () -> map.put(new Writing("t", "g", 7), "old");
+            };
+            Write write = WRITES[i];
+            show("adds in two steps " + WRITE_NAMES[i], () -> write.run(map, asked) + " " + byName(map) + " whole " + whole(map) + ", " + unique(map));
+        }
+    }
+
+    /**
+     * The first comparison removes the key that is being compared, if it is the newest, and grows
+     * the table. The JVM asks about the oldest key first and may lose what a write does to a table
+     * that grew, so only uniqueness is printed, and after a removal not whether the map is whole.
+     */
+    static void removesAndGrows() {
+        for (int i = 0; i < WRITES.length; i++) {
+            ConcurrentHashMap<Writing, String> map = new ConcurrentHashMap<>();
+            Writing last = new Writing("a", "a", 7);
+            map.put(new Writing("t", "g", 7), "old");
+            map.put(new Writing("x", "x", 23), "1");
+            map.put(last, "2");
+            Writing asked = new Writing("asked", "g", 7);
+            asked.action = () -> {
+                map.remove(last);
+                for (int j = 32; j < 43; j++) {
+                    map.put(new Writing("z" + j, "z" + j, j), "z");
+                }
+            };
+            Write write = WRITES[i];
+            boolean removal = i >= FIRST_REMOVAL;
+            show("removes and grows " + WRITE_NAMES[i], () -> {
+                write.run(map, asked);
+                String kept = removal ? "" : ", whole " + whole(map);
+                return unique(map) + kept;
+            });
+        }
+    }
+
+    /**
+     * Each comparison adds another key of the hash, five times over; each added key is asked once.
+     * The JVM may ask about the first key twice, so it is not printed.
+     */
+    static void addsEveryTime() {
+        for (int i = 0; i < FIRST_REMOVAL; i++) {
+            ConcurrentHashMap<Writing, String> map = new ConcurrentHashMap<>();
+            map.put(new Writing("k0", "k0", 7), "0");
+            Writing asked = new Writing("asked", "g", 7);
+            List<String> asks = new ArrayList<>();
+            int[] added = new int[1];
+            Runnable add = new Runnable() {
+                @Override
+                public void run() {
+                    int n = ++added[0];
+                    map.put(new Writing("k" + n, "k" + n, 7), "v");
+                    if (n < 5) {
+                        asked.action = this;
+                    }
+                }
+            };
+            asked.action = add;
+            asked.asks = asks;
+            Write write = WRITES[i];
+            show("adds every time " + WRITE_NAMES[i], () -> {
+                String result = write.run(map, asked) + " " + byName(map);
+                asked.asks = null;
+                asks.remove("k0");
+                asks.remove("k0");
+                return result + " asked " + sorted(asks) + " whole " + whole(map);
+            });
+        }
+    }
+
+    /**
+     * The first comparison removes both mappings, so the key's equal may be compared after it is
+     * gone. The operation still carries on with that mapping. Which of the two is compared first
+     * depends on the order of the chain, so both orders of insertion are run. putIfAbsent and
+     * computeIfAbsent are left out, since what the JVM's do depends on that order, and so are
+     * removals after clear, which the JVM's map counts wrong.
+     */
+    static void removesBeforeTheMatch() {
+        for (boolean clear : new boolean[] {true, false}) {
+            for (boolean keyFirst : new boolean[] {true, false}) {
+                for (int i = 0; i < (clear ? FIRST_REMOVAL : WRITES.length); i++) {
+                    if (WRITE_NAMES[i].endsWith("IfAbsent")) {
+                        continue;
+                    }
+                    ConcurrentHashMap<Writing, String> map = new ConcurrentHashMap<>();
+                    Writing held = new Writing("held", "g", 7);
+                    Writing other = new Writing("other", "o", 7);
+                    map.put(keyFirst ? held : other, keyFirst ? "old" : "x");
+                    map.put(keyFirst ? other : held, keyFirst ? "x" : "old");
+                    Writing asked = new Writing("asked", "g", 7);
+                    asked.action = clear ? map::clear : () -> {
+                        map.remove(other);
+                        map.remove(held);
+                    };
+                    Write write = WRITES[i];
+                    String label = (clear ? "equals clears two, " : "equals removes two, ") + (keyFirst ? "key put first " : "key put last ");
+                    show(label + WRITE_NAMES[i], () -> write.run(map, asked) + " " + byName(map));
+                }
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        equalsThatWrites();
+        removesBeforeTheMatch();
+        addsInTwoSteps();
+        removesAndGrows();
+        addsEveryTime();
         nulls();
         iterators();
         computeReentry();

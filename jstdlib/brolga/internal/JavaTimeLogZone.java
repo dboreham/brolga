@@ -35,9 +35,9 @@ final class JavaTimeLogZone extends LogZone {
         } catch (UnsupportedOperationException e) {
             // A locale without zone names in this build: one other than en and en_US (#97).
             String name = locale.toString().isEmpty() ? "ROOT" : locale.toString();
-            String fix = LocaleSupport.fromEnvironment(locale) ? "LC_ALL=C.UTF-8 or " : "";
-            throw new Unavailable("no zone names for " + name + ", using default format\n  fix: " + fix
-                    + "Locale.setDefault(Locale.US)");
+            String variable = LocaleSupport.variableToSet(locale);
+            throw new Unavailable("no zone names for " + name + ", using default format\n  fix: "
+                    + (variable.isEmpty() ? "" : variable + " or ") + "Locale.setDefault(Locale.US)");
         }
     }
 

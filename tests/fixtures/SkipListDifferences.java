@@ -22,14 +22,15 @@ import java.util.function.Function;
  * purpose.
  *
  * <p>Two subclasses override every public method the classes declare and count the overridden
- * methods that run during a call, beyond the call itself. Here none runs: no declared method
- * calls another, and a view works on the mappings and not through the map. OpenJDK 25 counts 61
- * of the 182 calls. Of the map: equals (9 calls), clone, descendingKeySet, subMap(from, to),
+ * methods that run during a call, beyond the call itself. Here some run in one call, the set's
+ * equals, which asks containsAll and so the subclass's iterator and contains, as on the JVM. No
+ * other declared method calls another, and a view works on the mappings and not through the map.
+ * OpenJDK 25 counts 61 of the 182 calls. Of the map: equals (9 calls), clone, descendingKeySet, subMap(from, to),
  * headMap(to) and tailMap(from) (1 each). Of its key set, values and entry set: every call made
  * here but toString (1 each, the sets' equals 2 and 6). Of a range and of the descending map:
  * get, containsKey, put, putIfAbsent, both replace, both remove, the removals through their
  * views (1 each), compute and merge (2 each), replaceAll (3) and the descending map's clear (7).
- * Of the set: equals (10), subSet(from, to), headSet(to) and tailSet(from) (1 each), removeAll
+ * Of the set: equals (10, as here), subSet(from, to), headSet(to) and tailSet(from) (1 each), removeAll
  * (2), and removeFirst and removeLast (2 each). The last two are NavigableSet's there, which
  * documents that it asks isEmpty and then pollFirst or pollLast; here one poll decides. The
  * documentation states none of the others.

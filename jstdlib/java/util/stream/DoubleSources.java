@@ -17,6 +17,11 @@ final class DoubleSources {
 
     abstract static class Source extends DoublePipe {
         @Override
+        boolean inNaturalOrder() {
+            return (ownCharacteristics() & Spliterator.SORTED) != 0 && comparator() == null;
+        }
+
+        @Override
         int ownCharacteristics() {
             return Spliterator.ORDERED;
         }
@@ -193,6 +198,8 @@ final class DoubleSources {
             pipe.link();
         }
         Concat c = new Concat(a, b);
+        // Read once, here: a later change to an input does not show (probe ConcatParallelMode).
+        c.state.parallel = a.isParallel() || b.isParallel();
         c.state.addHandler(a::close);
         c.state.addHandler(b::close);
         return c;
@@ -237,9 +244,20 @@ final class DoubleSources {
             return Long.MAX_VALUE;
         }
 
+        /** Tells the gathering stages of both halves what reads them. */
+        private void readHalves(DoubleStages.Forward forward) {
+            if (a instanceof DoublePipe half) {
+                half.readByConcat(forward);
+            }
+            if (b instanceof DoublePipe half) {
+                half.readByConcat(forward);
+            }
+        }
+
         @Override
         void push(DoubleReceiver r) {
             DoubleStages.Forward forward = new DoubleStages.Forward(r, state);
+            readHalves(forward);
             if (feed(a, forward)) {
                 feed(b, forward);
             }
@@ -262,21 +280,32 @@ final class DoubleSources {
         @Override
         Cursor cursor(DoubleReceiver r) {
             DoubleStages.Forward forward = new DoubleStages.Forward(r, state);
+            readHalves(forward);
             return new Cursor() {
                 private Cursor current = start(a, forward);
                 private boolean second;
+                private boolean ended;
 
+                /**
+                 * The step that ends a feeds nothing more, so the reader takes what a gave as it
+                 * ended before b is opened, and what b gave before the stages after finish.
+                 */
                 @Override
                 public boolean step() {
-                    while (!current.step()) {
+                    if (!ended) {
+                        if (current.step()) {
+                            return true;
+                        }
                         if (second || forward.stopped) {
-                            r.done();
-                            return false;
+                            ended = true;
+                            return true;
                         }
                         second = true;
-                        current = start(b, forward);
+                        current = () -> (current = start(b, forward)).step();
+                        return true;
                     }
-                    return true;
+                    r.done();
+                    return false;
                 }
             };
         }
@@ -318,6 +347,12 @@ final class DoubleSources {
             return spliterator;
         }
 
+        /** The supplier form goes by the declared bit alone (fixture StreamStageOrder). */
+        @Override
+        boolean inNaturalOrder() {
+            return supplier != null ? (declared & Spliterator.SORTED) != 0 : super.inNaturalOrder();
+        }
+
         @Override
         int ownCharacteristics() {
             int c = supplier == null ? declared : bind().characteristics();
@@ -332,6 +367,11 @@ final class DoubleSources {
         @Override
         long estimate() {
             return bind().estimateSize();
+        }
+
+        @Override
+        void forEachNull() {
+            bind().forEachRemaining((DoubleConsumer) null);
         }
 
         /** With no operation on it, the stream hands back the spliterator it was given. */

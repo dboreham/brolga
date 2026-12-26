@@ -19,6 +19,11 @@ final class ObjSources {
 
     abstract static class Source<T> extends ObjPipe<T> {
         @Override
+        boolean inNaturalOrder() {
+            return (ownCharacteristics() & Spliterator.SORTED) != 0 && comparator() == null;
+        }
+
+        @Override
         int ownCharacteristics() {
             return Spliterator.ORDERED;
         }
@@ -34,9 +39,13 @@ final class ObjSources {
         }
     }
 
-    /** A cursor that runs {@code done}, the receiver's done(), once advance reports the end. */
+    /**
+     * A cursor that runs {@code done}, the receiver's done(), once advance reports the end, in the
+     * step after: the reader takes the last values before a finisher runs (fixture StreamStageOrder).
+     */
     abstract static class Step implements Cursor {
         private final Runnable done;
+        private boolean ended;
 
         Step(Runnable done) {
             this.done = done;
@@ -47,7 +56,10 @@ final class ObjSources {
 
         @Override
         public final boolean step() {
-            if (advance()) {
+            if (!ended) {
+                if (!advance()) {
+                    ended = true;
+                }
                 return true;
             }
             done.run();
@@ -158,6 +170,7 @@ final class ObjSources {
                 private int size;
                 private int expected;
                 private int i;
+                private boolean unchecked;
 
                 @Override
                 @SuppressWarnings("unchecked")
@@ -168,10 +181,17 @@ final class ObjSources {
                         expected = list.__jrtModCount();
                     }
                     if (i == size) {
+                        if (unchecked) {
+                            check(expected);
+                        }
                         return false;
                     }
                     boolean more = r.take((T) items[i++]);
-                    check(expected);
+                    if (state.draining) {
+                        unchecked = true;
+                    } else {
+                        check(expected);
+                    }
                     return more;
                 }
             };
@@ -263,23 +283,36 @@ final class ObjSources {
                 while (it.hasNext() && r.take(it.next())) {
                 }
             } else {
-                traversal.accept(element -> {
-                    if (!r.take(element)) {
-                        throw new IllegalStateException("a pipeline that cannot stop early refused an element");
-                    }
-                });
+                traverse(r);
             }
             r.done();
+        }
+
+        private void traverse(Receiver<? super T> r) {
+            traversal.accept(element -> {
+                if (!r.take(element)) {
+                    throw new IllegalStateException("a pipeline that cannot stop early refused an element");
+                }
+            });
         }
 
         @Override
         Cursor cursor(Receiver<? super T> r) {
             return new Step(r::done) {
                 private Iterator<T> it;
+                private boolean walked;
 
                 @Override
                 boolean advance() {
+                    if (walked) {
+                        return false;
+                    }
                     if (it == null) {
+                        if (state.draining) {
+                            walked = true;
+                            traverse(r);
+                            return false;
+                        }
                         it = collection.iterator();
                     }
                     return it.hasNext() && r.take(it.next());
@@ -451,6 +484,8 @@ final class ObjSources {
             pipe.link();
         }
         Concat<T> c = new Concat<>(a, b);
+        // Read once, here: a later change to an input does not show (probe ConcatParallelMode).
+        c.state.parallel = a.isParallel() || b.isParallel();
         c.state.addHandler(a::close);
         c.state.addHandler(b::close);
         return c;
@@ -495,9 +530,20 @@ final class ObjSources {
             return Long.MAX_VALUE;
         }
 
+        /** Tells the gathering stages of both halves what reads them. */
+        private void readHalves(ObjStages.Forward<T> forward) {
+            if (a instanceof ObjPipe<? extends T> half) {
+                half.readByConcat(forward);
+            }
+            if (b instanceof ObjPipe<? extends T> half) {
+                half.readByConcat(forward);
+            }
+        }
+
         @Override
         void push(Receiver<? super T> r) {
             ObjStages.Forward<T> forward = new ObjStages.Forward<>(r, state);
+            readHalves(forward);
             if (feed(a, forward)) {
                 feed(b, forward);
             }
@@ -520,21 +566,32 @@ final class ObjSources {
         @Override
         Cursor cursor(Receiver<? super T> r) {
             ObjStages.Forward<T> forward = new ObjStages.Forward<>(r, state);
+            readHalves(forward);
             return new Cursor() {
                 private Cursor current = start(a, forward);
                 private boolean second;
+                private boolean ended;
 
+                /**
+                 * The step that ends a feeds nothing more, so the reader takes what a gave as it
+                 * ended before b is opened, and what b gave before the stages after finish.
+                 */
                 @Override
                 public boolean step() {
-                    while (!current.step()) {
+                    if (!ended) {
+                        if (current.step()) {
+                            return true;
+                        }
                         if (second || forward.stopped) {
-                            r.done();
-                            return false;
+                            ended = true;
+                            return true;
                         }
                         second = true;
-                        current = start(b, forward);
+                        current = () -> (current = start(b, forward)).step();
+                        return true;
                     }
-                    return true;
+                    r.done();
+                    return false;
                 }
             };
         }
@@ -576,6 +633,12 @@ final class ObjSources {
             return spliterator;
         }
 
+        /** The supplier form goes by the declared bit alone (fixture StreamStageOrder). */
+        @Override
+        boolean inNaturalOrder() {
+            return supplier != null ? (declared & Spliterator.SORTED) != 0 : super.inNaturalOrder();
+        }
+
         @Override
         int ownCharacteristics() {
             int c = supplier == null ? declared : bind().characteristics();
@@ -590,6 +653,11 @@ final class ObjSources {
         @Override
         long estimate() {
             return bind().estimateSize();
+        }
+
+        @Override
+        void forEachNull() {
+            bind().forEachRemaining((Consumer<? super T>) null);
         }
 
         /** With no operation on it, the stream hands back the spliterator it was given. */

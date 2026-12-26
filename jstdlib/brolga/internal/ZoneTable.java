@@ -199,28 +199,39 @@ public final class ZoneTable {
             return quarters == 127 ? i32() : quarters * 900;
         }
 
-        // ZoneOffsetTransitionRule.writeReplace, without its type byte, which no rule in the
-        // table carries (tests/probes/ZoneTableLayout.py): one int of packed fields, then an int
-        // for each field the packing could not hold.
+        // A rule as the Serialized Form page gives ZoneOffsetTransitionRule.writeReplace, without
+        // the type byte (tests/probes/ZoneTableLayout.py): an int of packed fields, then an int
+        // for each field that holds its "written in full" value.
         ZoneOffsetTransitionRule rule() {
             int packed = i32();
             Month month = Month.of(packed >>> 28);
-            int dom = ((packed >>> 22) & 63) - 32;
-            int dowByte = (packed >>> 19) & 7;
-            int timeByte = (packed >>> 14) & 31;
+            // The day of the month is stored plus 32, and may count back from the month's end.
+            int dayOfMonth = (packed >>> 22 & 0x3F) - 32;
+            int weekday = packed >>> 19 & 7;
+            DayOfWeek dayOfWeek = weekday == 0 ? null : DayOfWeek.of(weekday);
+            // An hour of the day, 24 for the midnight that ends the day, 31 for seconds in full.
+            int hour = packed >>> 14 & 0x1F;
+            boolean endOfDay = hour == 24;
             ZoneOffsetTransitionRule.TimeDefinition definition =
-                    ZoneOffsetTransitionRule.TimeDefinition.values()[(packed >>> 12) & 3];
-            int stdOffsetByte = (packed >>> 4) & 255;
-            int beforeByte = (packed >>> 2) & 3;
-            int afterByte = packed & 3;
-            LocalTime time = timeByte == 31 ? LocalTime.ofSecondOfDay(i32())
-                    : LocalTime.of(timeByte % 24, 0);
-            int std = stdOffsetByte == 255 ? i32() : (stdOffsetByte - 128) * 900;
-            int before = beforeByte == 3 ? i32() : std + beforeByte * 1800;
-            int after = afterByte == 3 ? i32() : std + afterByte * 1800;
-            return ZoneOffsetTransitionRule.of(month, dom, dowByte == 0 ? null : DayOfWeek.of(dowByte), time,
-                    timeByte == 24, definition, ZoneOffset.ofTotalSeconds(std), ZoneOffset.ofTotalSeconds(before),
+                    ZoneOffsetTransitionRule.TimeDefinition.values()[packed >>> 12 & 3];
+            // Quarter hours plus 128, or 255 for seconds in full.
+            int standardCode = packed >>> 4 & 0xFF;
+
+            // The ints follow in this order.
+            LocalTime time = hour == 31 ? LocalTime.ofSecondOfDay(i32()) : LocalTime.of(endOfDay ? 0 : hour, 0);
+            int standard = standardCode == 255 ? i32() : (standardCode - 128) * 900;
+            int before = wallOffset(packed >>> 2 & 3, standard);
+            int after = wallOffset(packed & 3, standard);
+
+            return ZoneOffsetTransitionRule.of(month, dayOfMonth, dayOfWeek, time, endOfDay, definition,
+                    ZoneOffset.ofTotalSeconds(standard), ZoneOffset.ofTotalSeconds(before),
                     ZoneOffset.ofTotalSeconds(after));
+        }
+
+        // The offset before or after a rule's transition: half hours ahead of standard time, or 3
+        // for the offset's seconds in full.
+        private int wallOffset(int halfHours, int standard) {
+            return halfHours == 3 ? i32() : standard + halfHours * 1800;
         }
     }
 }

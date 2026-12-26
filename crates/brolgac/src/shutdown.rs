@@ -9,6 +9,7 @@
 //! inlined program code as a `java.program_entry`, and each of those gets a poll.
 
 mod poll_sites;
+pub(crate) use poll_sites::mirror;
 
 use std::sync::LazyLock;
 
@@ -114,6 +115,7 @@ pub(crate) fn place_polls(
                     method,
                     line: site.line,
                     caller: None,
+                    message: None,
                 });
             }
             let ops: Vec<_> = dom
@@ -132,6 +134,7 @@ pub(crate) fn place_polls(
                         method,
                         line: None,
                         caller: None,
+                        message: None,
                     })
                 })
         });
@@ -413,6 +416,7 @@ mod tests {
                 method,
                 line: Some(line),
                 caller,
+                message: None,
             })
         };
         let call_10 = frame(spin, 10, None);
@@ -487,6 +491,7 @@ mod tests {
                 method,
                 line: Some(line),
                 caller,
+                message: None,
             })
         };
         let outer = frame(main, 3, None);

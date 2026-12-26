@@ -12,6 +12,17 @@ import java.util.stream.Stream;
 
 /** Symbolic and hard links, and the questions a program asks about them. */
 public class FilesLinks {
+    /**
+     * A file of root's on Linux and macOS. macOS refuses to change or link it, as Linux does. For a
+     * file such as {@code /etc/passwd} it asks the person at the screen first, and the call waits.
+     */
+    static final Path OF_ROOT = Path.of("/usr/bin/env");
+
+    /** Whether root runs this, for whom a change to {@link #OF_ROOT} could succeed. */
+    static boolean isRoot() throws IOException {
+        return Files.getOwner(Path.of("f")).equals(Files.getOwner(Path.of("/")));
+    }
+
     interface Call {
         Object run() throws Exception;
     }
@@ -142,14 +153,17 @@ public class FilesLinks {
                 + Files.isDirectory(Path.of("ld"), LinkOption.NOFOLLOW_LINKS));
     }
 
-    static void hard() {
+    static void hard() throws IOException {
         String[][] cases = {
             { "h1", "f" }, { "h2", "lf" }, { "h3", "ld" }, { "h4", "d" }, { "h5", "nowhere" }, { "h6", "dangling" },
             { "h7", "circle" }, { "h8", "pipe" }, { "h9", "unreadable" }, { "h10", "locked/f" }, { "h11", "f/under" },
-            { "h12", "/dev/null" }, { "h13", "/etc/passwd" }, { "h14", "other/f" }, { "h15", "other/lf" },
+            { "h12", "/dev/null" }, { "h13", OF_ROOT.toString() }, { "h14", "other/f" }, { "h15", "other/lf" },
             { "h16", "other/d" }, { "h17", "empty" }, { "h18", "readonly" }, { "d/h19", "f" }, { "d/h20", "../d/inside2" },
         };
         for (String[] c : cases) {
+            if (c[0].equals("h13") && isRoot()) {
+                continue;
+            }
             check("hard link " + c[0] + " to " + c[1], () -> {
                 Path made = Files.createLink(Path.of(c[0]), Path.of(c[1]));
                 return made + " " + at(c[0]) + " " + at(c[1]);

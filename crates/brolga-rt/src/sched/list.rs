@@ -68,6 +68,10 @@ impl List {
         self.head
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
     pub(super) fn push_back(&mut self, which: ListId, tasks: &mut Slab<Task>, id: u32) {
         let link = &mut tasks[id].link;
         assert_eq!(

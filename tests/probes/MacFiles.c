@@ -542,6 +542,38 @@ static void unlinks(void) {
     }
 }
 
+/* Reads a link through a descriptor after its name has gone, moved or been given to another link. */
+static void held_link(const char *change) {
+    if (!with_subject("dangling", "held-link.%s", change)) {
+        return;
+    }
+    int fd = open("dangling", O_SYMLINK | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+    if (fd < 0) {
+        outcome(fd, "held-link.%s.open", change);
+        return;
+    }
+    int code = 0;
+    if (strcmp(change, "renamed") == 0) {
+        code = rename("dangling", "elsewhere");
+    } else if (strcmp(change, "none") != 0) {
+        code = unlink("dangling");
+    }
+    if (code == 0 && strcmp(change, "replaced") == 0) {
+        code = symlink("another", "dangling");
+    }
+    outcome(code, "held-link.%s.change", change);
+    struct stat st;
+    outcome(fstat(fd, &st), "held-link.%s.fstat", change);
+    for (int round = 1; round <= 2; round++) {
+        char target[200];
+        ssize_t n = freadlink(fd, target, sizeof target - 1);
+        int error = error_of(n);
+        target[n < 0 ? 0 : n] = 0;
+        say(error != 0 ? failure(error) : target, "held-link.%s.freadlink-%d", change, round);
+    }
+    close(fd);
+}
+
 static void times(void) {
     struct stat before, st, file;
     if (with_subject("file", "times.set-created") && look("file", &before, "times.set-created.setup")) {
@@ -651,6 +683,10 @@ int main(int argc, char **argv) {
 
     link_modes();
     unlinks();
+    held_link("none");
+    held_link("renamed");
+    held_link("removed");
+    held_link("replaced");
 
     rename_case("exclusive-onto-existing", "a", "b", "b", 0, 1);
     rename_case("exclusive-onto-missing", "a", "c", NULL, 0, 1);

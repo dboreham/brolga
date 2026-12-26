@@ -52,6 +52,7 @@ import tomllib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "guards"))
 import corpus_lib  # noqa: E402
 import corpus_run  # noqa: E402
 
@@ -143,7 +144,7 @@ def build_corpus(work, cache, name, source_name, unit_name, main, driver=None):
     unit = next(u for u in source["unit"] if u["name"] == unit_name)
     checkout = corpus_lib.source_dir(cache, source)
     if not checkout.is_dir():
-        raise SystemExit(f"{source_name} is not fetched into {cache}; run scripts/corpus_fetch.py first")
+        raise SystemExit(f"{source_name} is not fetched into {cache}; run scripts/guards/corpus_fetch.py first")
     staged = corpus_run.stage_unit(checkout, unit, work / f"{name}-staged")
     roots = ([BENCHMARK_DRIVERS / driver] if driver else []) + [staged] + \
         [REPO / d for d in unit.get("drivers", [])] + [REPO / s for s in unit.get("stubs", [])]

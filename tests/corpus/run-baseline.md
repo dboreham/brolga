@@ -257,4 +257,4 @@ None.
 | --- | --- | --- | --- |
 | StreamJson | pass | 0 |  |
 | TreeJson | pass | 0 |  |
-| MapObject | compile-gap | 269 | error[UnresolvedClass:Reflection]: com.google.gson.FieldAttributes.<init>, line 44: java.lang.reflect.Field is not available |
+| MapObject | compile-gap | 263 | error[UnresolvedClass:Reflection]: com.google.gson.FieldAttributes.<init>, line 44: java.lang.reflect.Field is not available |

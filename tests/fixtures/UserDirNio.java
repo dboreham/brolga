@@ -9,17 +9,30 @@ import java.nio.file.Path;
  * Relative paths when the program is started with {@code -Duser.dir} set to a folder other than
  * its working directory. {@code java.nio.file} resolves every relative path against that folder,
  * and {@code java.io.File} reports it in {@code getAbsolutePath} but opens against the working
- * directory. {@code MODE} picks {@code nio} or {@code canonical}.
+ * directory. {@code MODE} picks {@code nio}, {@code canonical}, or {@code missing}, for a
+ * {@code -Duser.dir} that names no folder yet.
  */
 public class UserDirNio {
     public static void main(String[] args) throws Exception {
         String base = System.getProperty("user.dir");
         switch (System.getenv("MODE")) {
             case "nio" -> nio(base);
+            case "missing" -> missing(base);
             case "canonical" -> {
                 System.out.println("canonical: " + show(new File("x").getCanonicalPath(), base));
             }
             default -> throw new IllegalArgumentException("mode");
+        }
+    }
+
+    static void missing(String base) throws IOException {
+        Path made = Path.of("a/b");
+        System.out.println("made: " + (Files.createDirectories(made) == made) + " " + Files.isDirectory(made));
+        Files.createSymbolicLink(Path.of("dangling"), Path.of("nowhere"));
+        try {
+            Files.createDirectories(Path.of("dangling"));
+        } catch (IOException e) {
+            System.out.println("dangling: " + e.getClass().getName() + " " + show(e.getMessage(), base));
         }
     }
 

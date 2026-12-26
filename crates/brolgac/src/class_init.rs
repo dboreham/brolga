@@ -5,7 +5,8 @@
 //! - classifies every initialized class as *pure*, run before `main` with no guard, or *lazy*,
 //!   initialized at first use through a `ClassInitRecord`;
 //! - erases the guards whose class is pure, or whose guard is known to return normally on every
-//!   path to it;
+//!   path to it, and after inlining and loop peeling runs the same walk over the optimized code,
+//!   whose copied bodies bring guards along ([`elide_inlined_guards`]);
 //! - checks, in the same walk, that every trigger is covered by a guard, so a synthesized trigger
 //!   that lacks one panics instead of reading an uninitialized class;
 //! - turns each `java.enum_label` on an enum that is not lazy into a plain `java.get_static`.
@@ -75,7 +76,7 @@
 //! Entering a method of `C`, holding an instance of `C`, or a guard on a subclass gives no fact:
 //! an initializer can publish an instance, or complete a subclass, and then fail.
 //!
-//! A walk over the dominator tree carries the facts from each source to the blocks it dominates.
+//! The facts at the start of a block are those that hold at the end of every block before it.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -109,9 +110,10 @@ use crate::{
     execution::{ALLOCATION_FAILURE, AllocationFailure, CLASS_INIT, ClassInit, JavaThreads},
     layout::RUNTIME_CLASSES,
     opt::{
-        ProofChecks,
+        OpProvenance, ProofChecks,
         check_exception::{drop_covering_check, erase_unreachable_blocks},
         domtree::DomTree,
+        func_has_op,
         singleton_fields::SingletonFields,
         type_check::verifier_trusts,
     },
@@ -784,8 +786,100 @@ trait GuardVisitor {
     fn block_end(&mut self, _bb: Ptr<BasicBlock>, _known: &FxHashSet<String>) {}
 }
 
-/// Walks `func`'s dominator tree, telling `visitor` at each guard and trigger whether its class
-/// is ready on every path there: a guard for it would return normally.
+/// The classes ready on the ways out of a block.
+struct Leaving {
+    /// To every successor but a handler.
+    normal: FxHashSet<String>,
+    /// To the handler of a `check_exception`, which a guard that threw leads to as well.
+    handler: FxHashSet<String>,
+}
+
+/// The classes ready at the start of each reachable block of `func`: those that a guard made ready
+/// on every path from the entry, whether or not it was the same guard. Passes that copy blocks,
+/// such as loop peeling, leave a block behind them reachable from both copies of a guard, so no
+/// single guard dominates it.
+///
+/// Bound: a block's set only shrinks after its first visit. A function is swept once to fill the
+/// sets, at most once for each class they then hold, and once to see that nothing changed. One
+/// sweep is enough without a loop.
+fn ready_at_block_starts(
+    ctx: &Context,
+    dom: &DomTree,
+    start: &FxHashSet<String>,
+) -> FxHashMap<Ptr<BasicBlock>, FxHashSet<String>> {
+    let mut starts: FxHashMap<Ptr<BasicBlock>, FxHashSet<String>> = FxHashMap::default();
+    let mut leaving: FxHashMap<Ptr<BasicBlock>, Leaving> = FxHashMap::default();
+    let has_loop = dom.rpo.iter().any(|&bb| dom.closes_cycle(bb));
+    loop {
+        let mut changed = false;
+        for &bb in &dom.rpo {
+            let mut ready = (bb == dom.entry).then(|| start.clone());
+            for pred in dom.preds(bb) {
+                // A predecessor that no sweep has reached yet says nothing.
+                let Some(from) = leaving.get(pred) else {
+                    continue;
+                };
+                let facts = if handler_of(ctx, *pred) == Some(bb) {
+                    &from.handler
+                } else {
+                    &from.normal
+                };
+                match &mut ready {
+                    Some(ready) => ready.retain(|class| facts.contains(class)),
+                    None => ready = Some(facts.clone()),
+                }
+            }
+            let ready = ready.expect("reverse postorder visits a predecessor first");
+            if starts.get(&bb) == Some(&ready) {
+                continue;
+            }
+            changed = true;
+            leaving.insert(bb, leave(ctx, bb, ready.clone()));
+            starts.insert(bb, ready);
+        }
+        if !changed || !has_loop {
+            return starts;
+        }
+    }
+}
+
+/// The handler of the `check_exception` that ends `bb`.
+fn handler_of(ctx: &Context, bb: Ptr<BasicBlock>) -> Option<Ptr<BasicBlock>> {
+    let last = bb
+        .deref(ctx)
+        .get_tail()
+        .expect("a block ends in a terminator");
+    Operation::is_op::<JavaCheckExceptionOp>(last, ctx).then(|| last.deref(ctx).get_successor(1))
+}
+
+fn leave(ctx: &Context, bb: Ptr<BasicBlock>, ready: FxHashSet<String>) -> Leaving {
+    let handler_ends = handler_of(ctx, bb).is_some();
+    let mut leaving = Leaving {
+        handler: if handler_ends {
+            ready.clone()
+        } else {
+            FxHashSet::default()
+        },
+        normal: ready,
+    };
+    let mut ops = bb.deref(ctx).iter(ctx).peekable();
+    while let Some(op) = ops.next() {
+        let Some(guard) = Operation::get_op::<JavaInitClassOp>(op, ctx) else {
+            continue;
+        };
+        let checked = ops
+            .peek()
+            .is_some_and(|&next| Operation::is_op::<JavaCheckExceptionOp>(next, ctx));
+        if checked {
+            leaving.handler.clone_from(&leaving.normal);
+        }
+        leaving.normal.insert(guard.class_name(ctx));
+    }
+    leaving
+}
+
+/// Walks `func`, telling `visitor` at each guard and trigger whether its class is ready on every
+/// path there: a guard for it would return normally.
 fn walk_guards(
     ctx: &Context,
     func: FuncOp,
@@ -799,21 +893,16 @@ fn walk_guards(
     if let Some(class) = own.clinit_of {
         start.insert(class.to_owned());
     }
-    let mut stack: Vec<(Ptr<BasicBlock>, FxHashSet<String>)> = vec![(dom.entry, start)];
-    while let Some((bb, mut known)) = stack.pop() {
-        let ops: Vec<Ptr<Operation>> = bb.deref(ctx).iter(ctx).collect();
-        let mut before_last_guard = known.clone();
-        for (i, &op) in ops.iter().enumerate() {
+    let mut starts = ready_at_block_starts(ctx, &dom, &start);
+    for &bb in &dom.rpo {
+        let mut known = starts
+            .remove(&bb)
+            .expect("every reachable block has its facts");
+        for op in bb.deref(ctx).iter(ctx) {
             if let Some(guard) = Operation::get_op::<JavaInitClassOp>(op, ctx) {
                 let class = guard.class_name(ctx);
                 let is_known = known.contains(&class) || !plan.is_lazy(&class);
                 visitor.guard(op, &class, is_known);
-                let checked = ops
-                    .get(i + 1)
-                    .is_some_and(|&next| Operation::is_op::<JavaCheckExceptionOp>(next, ctx));
-                if checked {
-                    before_last_guard = known.clone();
-                }
                 known.insert(class);
             } else if let Some(label) = Operation::get_op::<JavaEnumLabelOp>(op, ctx) {
                 let class = label.class_name(ctx);
@@ -824,17 +913,6 @@ fn walk_guards(
             }
         }
         visitor.block_end(bb, &known);
-        let terminator = *ops.last().expect("a block ends in a terminator");
-        let normal = Operation::get_op::<JavaCheckExceptionOp>(terminator, ctx)
-            .map(|_| terminator.deref(ctx).get_successor(0));
-        for &child in dom.children(bb) {
-            let facts = match normal {
-                Some(n) if n == child => known.clone(),
-                Some(_) => before_last_guard.clone(),
-                None => known.clone(),
-            };
-            stack.push((child, facts));
-        }
     }
 }
 
@@ -1016,13 +1094,31 @@ pub fn elide_guards(
         }
         Operation::erase(label_op, ctx);
     }
+    let record = |guard: Ptr<Operation>, check: Ptr<Operation>| {
+        if let Some(site) = op_locations.get(&guard).copied() {
+            op_locations.insert(check, site);
+        }
+    };
+    erase_known_guards(ctx, plan, proof_checks, erase, &mut dropped_in, record);
+    erase_dead_handlers(ctx, dropped_in);
+}
+
+/// Erases each guard in `erase`, whose class is ready where it stands. When `proof_checks`
+/// traps, a lazy class's guard leaves a `java.init_class_check` in its place, which `replaced`
+/// is told of. Adds to `dropped_in` each function that lost a `java.check_exception`.
+fn erase_known_guards(
+    ctx: &mut Context,
+    plan: &ClassInitPlan,
+    proof_checks: ProofChecks,
+    erase: Vec<(Ptr<Operation>, String)>,
+    dropped_in: &mut FxHashSet<Ptr<Operation>>,
+    mut replaced: impl FnMut(Ptr<Operation>, Ptr<Operation>),
+) {
     for (guard, class) in erase {
         if proof_checks == ProofChecks::Trap && plan.is_lazy(&class) {
             let check = JavaInitClassCheckOp::new(ctx, class);
             check.get_operation().insert_before(ctx, guard);
-            if let Some(site) = op_locations.get(&guard).copied() {
-                op_locations.insert(check.get_operation(), site);
-            }
+            replaced(guard, check.get_operation());
         }
         if drop_covering_check(ctx, guard) {
             dropped_in.insert(
@@ -1034,11 +1130,119 @@ pub fn elide_guards(
         }
         Operation::erase(guard, ctx);
     }
+}
+
+/// Erases the blocks that lost their last predecessor with a dropped `java.check_exception`.
+fn erase_dead_handlers(ctx: &mut Context, dropped_in: FxHashSet<Ptr<Operation>>) {
     for func in dropped_in {
         erase_unreachable_blocks(
             ctx,
             Operation::get_op::<FuncOp>(func, ctx).expect("guard outside a function"),
         );
+    }
+}
+
+/// The second run of [`elide_guards`]'s walk, after inlining and loop peeling. A copied body
+/// brings its guards along, so a guard may now stand under a guard of the same class, in the
+/// caller, in another copy or in a loop's peeled iteration, and is erased. The facts are the
+/// module documentation's: an inlined body's activation is its caller's, and no frame stood
+/// between the two, so a guard that returned normally in the body says as much about the caller;
+/// a peeled iteration runs in the loop's own activation. A trigger left uncovered panics, as in
+/// the first run.
+///
+/// In the functions `by_order` names, a planted fault: a guard is also erased when its function
+/// holds a guard of the same class in an earlier block, whether or not that block dominates it.
+///
+/// Cost: one scan of each function, and one [`walk_guards`] of each that holds a guard. A compiler
+/// with debug assertions, which tests use, also walks the functions that hold only triggers, to
+/// check that each is covered.
+pub fn elide_inlined_guards(
+    ctx: &mut Context,
+    module: ModuleOp,
+    metadata: &ProgramMetadata,
+    plan: &ClassInitPlan,
+    proof_checks: ProofChecks,
+    provenance: &mut OpProvenance<'_>,
+    by_order: &[&str],
+) {
+    if plan.lazy.is_empty() {
+        return;
+    }
+    struct Known<'a> {
+        ctx: &'a Context,
+        func: FuncOp,
+        erase: Vec<(Ptr<Operation>, String)>,
+    }
+    impl GuardVisitor for Known<'_> {
+        fn guard(&mut self, op: Ptr<Operation>, class: &str, known: bool) {
+            if known {
+                self.erase.push((op, class.to_owned()));
+            }
+        }
+        fn trigger(&mut self, op: Ptr<Operation>, class: &str, known: bool) {
+            assert!(
+                known,
+                "`{}` reaches `{}` on class {class} with no class initialization guard after \
+                 inlining",
+                self.func.get_symbol_name(self.ctx),
+                Operation::get_opid(op, self.ctx)
+            );
+        }
+    }
+    let classes = function_classes(metadata);
+    let funcs: Vec<FuncOp> = module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
+        .collect();
+    let mut erase = Vec::new();
+    for func in funcs {
+        if !func_has_op(ctx, func, |op| {
+            Operation::is_op::<JavaInitClassOp>(op, ctx)
+                || (cfg!(debug_assertions) && triggered_class(ctx, metadata, op).is_some())
+        }) {
+            continue;
+        }
+        let own = function_class(&classes, func.get_symbol_name(ctx).as_ref());
+        let mut known = Known {
+            ctx,
+            func,
+            erase: Vec::new(),
+        };
+        walk_guards(ctx, func, metadata, plan, own, &mut known);
+        if by_order.contains(&func.get_symbol_name(ctx).to_string().as_str()) {
+            guards_after_the_first(ctx, func, &mut known.erase);
+        }
+        erase.append(&mut known.erase);
+    }
+    let mut dropped_in = FxHashSet::default();
+    erase_known_guards(
+        ctx,
+        plan,
+        proof_checks,
+        erase,
+        &mut dropped_in,
+        |guard, check| {
+            provenance.replace(guard, check);
+        },
+    );
+    erase_dead_handlers(ctx, dropped_in);
+}
+
+/// Adds to `erase` every guard of `func` that follows a guard of its class in block order: the
+/// planted fault of [`elide_inlined_guards`].
+fn guards_after_the_first(ctx: &Context, func: FuncOp, erase: &mut Vec<(Ptr<Operation>, String)>) {
+    let mut seen = FxHashSet::default();
+    for bb in func.get_region(ctx).deref(ctx).iter(ctx) {
+        for op in bb.deref(ctx).iter(ctx) {
+            if let Some(guard) = Operation::get_op::<JavaInitClassOp>(op, ctx) {
+                let class = guard.class_name(ctx);
+                if !seen.insert(class.clone()) && erase.iter().all(|&(at, _)| at != op) {
+                    erase.push((op, class));
+                }
+            }
+        }
     }
 }
 

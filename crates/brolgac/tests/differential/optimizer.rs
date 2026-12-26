@@ -19,7 +19,7 @@ use super::common::{
     compile_program_to_executable_with_opts, extract_func_ir, fixture, fixtures_dir,
     javac_class_dir, javac_with_stdlib, javac_with_stdlib_release, method_code,
     optimized_with_every_body, optimizer_runs, runtime_staticlib, stdlib_classes, stdlib_dir,
-    workspace_root,
+    test_build, workspace_root,
 };
 use crate::test_program::TestProgram;
 
@@ -92,6 +92,25 @@ fn class_comparisons_use_header_metadata_and_match_openjdk() {
 }
 
 #[test]
+fn primitive_array_tests_compare_one_class_record_and_match_openjdk() {
+    let (unopt, opt) = assert_fixture_parity_keeping_every_body("PrimitiveArrayTests");
+    for artifacts in [&unopt, &opt] {
+        let ir_of = |method: &str, descriptor: &str| {
+            let symbol =
+                brolga_frontend::mangle_method_symbol("PrimitiveArrayTests", method, descriptor);
+            extract_func_ir(artifacts.jrt_ir(), &symbol).to_owned()
+        };
+        let literals = ir_of("literal", "(I)Ljava/lang/Class;");
+        assert_eq!(
+            literals.matches("jrt.const_primitive_class").count(),
+            9,
+            "{literals}"
+        );
+        assert!(!literals.contains("jrt.call_runtime"), "{literals}");
+    }
+}
+
+#[test]
 fn class_literal_comparisons_use_header_metadata_and_match_openjdk() {
     let (unopt, opt) = assert_fixture_parity_keeping_every_body("ClassLiteralCompare");
     let ir_of = |artifacts: &CompileArtifacts, method: &str, descriptor: &str| {
@@ -104,7 +123,7 @@ fn class_literal_comparisons_use_header_metadata_and_match_openjdk() {
         assert_eq!(ir.matches("jrt.class_word").count(), count, "{ir}");
         assert_eq!(ir.matches("jrt.icmp").count(), count, "{ir}");
         assert!(!ir.contains("jrt_object_get_class"), "{ir}");
-        assert!(!ir.contains("jrt_primitive_class"), "{ir}");
+        assert!(!ir.contains("jrt.const_primitive_class"), "{ir}");
         assert!(!ir.contains("jrt.const_class"), "{ir}");
     };
     let object = "(Ljava/lang/Object;)Z";
@@ -133,7 +152,10 @@ fn class_literal_comparisons_use_header_metadata_and_match_openjdk() {
             "{primitives}"
         );
         assert!(!primitives.contains("jrt_object_get_class"), "{primitives}");
-        assert!(!primitives.contains("jrt_primitive_class"), "{primitives}");
+        assert!(
+            !primitives.contains("jrt.const_primitive_class"),
+            "{primitives}"
+        );
 
         let literals = ir_of(artifacts, "twoLiterals", "()Z");
         assert_eq!(literals.matches("jrt.const_class").count(), 2, "{literals}");
@@ -359,6 +381,37 @@ fn inline_call_exceptions_match_openjdk() {
 #[test]
 fn inlined_throws_match_openjdk() {
     assert_fixture_parity_all_modes("InlinedThrows", &[]);
+}
+
+/// A callee over the size limits that calls nothing is inlined where it runs often: in a method
+/// a loop calls, and in the methods that one calls. Elsewhere it stays a call.
+#[test]
+fn inlined_often_run_leaves_match_openjdk() {
+    assert_fixture_parity_all_modes("InlinedOftenLeaf", &[]);
+    let opt = assert_differential_parity("InlinedOftenLeaf");
+    if !optimizer_runs() {
+        return;
+    }
+    let calls_grad = |name: &str, descriptor: &str| {
+        let sym = brolga_frontend::mangle_method_symbol("InlinedOftenLeaf", name, descriptor);
+        extract_func_ir(opt.java_ir(), &sym).contains("\"grad\"")
+    };
+    assert!(!calls_grad("cell", "(IDDD)D"));
+    assert!(!calls_grad("corner", "(ID)D"));
+    assert!(calls_grad("once", "(ID)D"));
+}
+
+/// A larger callee with a switch, a loop, a class initialization and a division that can throw,
+/// inlined where it runs often, prints and traces as on the JVM.
+#[test]
+fn inlined_often_run_leaf_that_throws_matches_openjdk() {
+    assert_fixture_parity_all_modes("InlinedOftenLeafThrows", &[]);
+    let opt = assert_differential_parity("InlinedOftenLeafThrows");
+    if !optimizer_runs() {
+        return;
+    }
+    let sym = brolga_frontend::mangle_method_symbol("InlinedOftenLeafThrows", "run", "(I)I");
+    assert!(!extract_func_ir(opt.java_ir(), &sym).contains("\"wide\""));
 }
 
 #[test]
@@ -1446,6 +1499,31 @@ fn array_store_checks_are_elided_only_where_proven() {
     assert!(store.contains("\"typechecked\""), "{store}");
 }
 
+/// Runs of class tests load the class id once, and the first matching case still wins.
+#[test]
+fn class_switches_with_nested_guards_match_openjdk() {
+    assert_fixture_parity_all_modes("ClassSwitchNestedGuards", &[]);
+}
+
+#[test]
+fn class_switches_match_openjdk() {
+    let (_, opt) = assert_fixture_parity_keeping_ir("ClassSwitch");
+    if !optimizer_runs() {
+        return;
+    }
+    assert!(opt.opt_stats.class_switches > 0, "{:?}", opt.opt_stats);
+    for name in [
+        "_hierarchy_",
+        "_withNull_",
+        "_guarded_",
+        "_chain_",
+        "_chainValue_",
+    ] {
+        let ir = extract_func_ir(opt.jrt_ir(), name);
+        assert!(ir.contains("jrt.class_switch"), "{name}: {ir}");
+    }
+}
+
 #[test]
 fn null_to_string_matches_openjdk() {
     assert_fixture_parity_all_modes("NullToString", &[]);
@@ -2045,6 +2123,13 @@ fn class_initialization_guard_facts_match_openjdk() {
     assert_reachability_fixture(fixture("ClassInitGuards.java"), "ClassInitGuards");
 }
 
+/// A way out of a loop reads a class that the loop made ready. Peeling gives the way out two
+/// iterations it can be reached from, so no single guard dominates it.
+#[test]
+fn a_class_made_ready_in_a_loop_is_ready_on_every_way_out() {
+    assert_fixture_parity_all_modes("ClassInitLoopExits", &[]);
+}
+
 /// Code below a stack check that passed stays within half of the stack reserve. The program
 /// asks for more stack than the thread has, so the limit sits at the top of the reserve, and
 /// every level of its recursion runs the runtime's deep paths with a collection at each
@@ -2176,6 +2261,338 @@ fn guards_dominated_by_the_same_class_are_erased() {
     }
 }
 
+/// A guard that arrives with an inlined body is erased under a guard of its class, and stays
+/// where only a branch, a subclass's guard or a path that did not fail leads to it.
+#[test]
+fn guards_that_arrive_with_inlined_bodies_are_erased_under_a_guard_of_their_class() {
+    use brolga_frontend::mangle_method_symbol;
+
+    let entry = "InlinedClassInitGuards";
+    let (_, opt) = assert_fixture_parity_keeping_ir(entry);
+    if !optimizer_runs() {
+        return;
+    }
+    let nested = |name: &str| format!("{entry}${name}");
+    for (owner, method, descriptor, guarded, count) in [
+        (entry, "straight", "()I", "Late", 1),
+        (entry, "callerFirst", "()I", "Late", 1),
+        (entry, "calleeFirst", "()I", "Late", 1),
+        (entry, "oneBranch", "(Z)I", "Branch", 2),
+        (entry, "subclassThenParent", "()I", "Child", 1),
+        (entry, "subclassThenParent", "()I", "Parent", 1),
+        (entry, "failing", "()I", "Failing", 1),
+        (entry, "afterTry", "()I", "TryFailing", 2),
+        (entry, "insideTry", "(I)I", "Late", 1),
+        (&nested("First"), "<clinit>", "()V", "Second", 1),
+        (&nested("Second"), "<clinit>", "()V", "First", 1),
+    ] {
+        let symbol = mangle_method_symbol(owner, method, descriptor);
+        let ir = extract_func_ir(opt.java_ir(), &symbol);
+        assert!(
+            !ir.contains("java.invoke_static builtin.string \"InlinedClassInitGuards$Reads\""),
+            "{method} must inline its reads, or no guard arrives with them:\n{ir}"
+        );
+        let guard = format!("java.init_class builtin.string \"{}\"", nested(guarded));
+        let found = ir
+            .lines()
+            .filter(|line| line.trim() == format!("{guard};"))
+            .count();
+        assert_eq!(
+            found, count,
+            "guards on {guarded} in {owner}.{method}:\n{ir}"
+        );
+    }
+}
+
+/// A guard erased after inlining under a guard that does not dominate it aborts at its class's
+/// first use when proof checks trap, naming the function and the class. Trusting the same fact
+/// reads the static before its initializer ran.
+#[test]
+fn a_guard_erased_after_inlining_on_a_wrong_fact_aborts_and_names_the_class() {
+    use std::os::unix::process::ExitStatusExt;
+
+    use brolga_frontend::mangle_method_symbol;
+
+    let entry = "InlinedClassInitGuards";
+    let branch = "InlinedClassInitGuards$Branch";
+    let (workdir, binaries) = javac_with_stdlib(&[fixture("InlinedClassInitGuards.java")]);
+    let exe = workdir.path().join(entry);
+    let function = mangle_method_symbol(entry, "oneBranch", "(Z)I");
+    let run = |proof_checks, guards_erased_by_order: &[&str]| {
+        brolgac::testing::compile_program_removing(
+            &binaries,
+            entry,
+            runtime_staticlib(),
+            &exe,
+            OptConfig {
+                proof_checks,
+                ..OptConfig::all_enabled()
+            },
+            brolgac::testing::WrongAnalysis {
+                guards_erased_by_order,
+                ..Default::default()
+            },
+        )
+        .expect("compilation with a wrong fact must succeed");
+        Command::new(&exe).test_output(entry)
+    };
+
+    let honest = run(ProofChecks::Trap, &[]);
+    assert!(honest.status.success(), "{honest:?}");
+    assert!(
+        String::from_utf8_lossy(&honest.stdout).starts_with("Branch initialized\nbranch 3 6\n"),
+        "{honest:?}"
+    );
+
+    // `main` holds the inlined body of `oneBranch`, and the method itself is compiled too.
+    let main = mangle_method_symbol(entry, "main", "([Ljava/lang/String;)V");
+    let planted = [main.as_str(), function.as_str()];
+    let trusted = run(ProofChecks::Trust, &planted);
+    let stdout = String::from_utf8_lossy(&trusted.stdout);
+    assert!(
+        !stdout.starts_with("Branch initialized\nbranch 3 6\n"),
+        "{trusted:?}"
+    );
+
+    let trapped = run(ProofChecks::Trap, &planted);
+    let stderr = String::from_utf8_lossy(&trapped.stderr);
+    assert_eq!(trapped.status.signal(), Some(libc::SIGABRT), "{trapped:?}");
+    assert!(
+        stderr.contains(&format!("(class {branch})"))
+            && stderr.contains("before its initialization began"),
+        "{stderr}"
+    );
+}
+
+/// The raw bit casts keep every bit, and a method's own calls of them are instructions.
+#[test]
+fn raw_bit_casts_keep_every_bit_and_are_instructions() {
+    use brolga_frontend::mangle_method_symbol;
+
+    let entry = "RawBitCasts";
+    let (_, opt) = assert_fixture_parity_keeping_ir(entry);
+    for (descriptor, casts) in [
+        ("(I[F)I", ["bits2f", "f2bits"]),
+        ("(J[D)J", ["bits2d", "d2bits"]),
+    ] {
+        let symbol = mangle_method_symbol(entry, "through", descriptor);
+        let ir = extract_func_ir(opt.java_ir(), &symbol);
+        assert!(!ir.contains("java.invoke_static"), "{ir}");
+        for cast in casts {
+            assert!(
+                ir.contains(&format!("java.unaryop builtin.string \"{cast}\"")),
+                "{ir}"
+            );
+        }
+    }
+}
+
+/// A check or an initializer that a first iteration, or one branch, skipped still runs later.
+#[test]
+fn a_check_that_one_path_skipped_still_runs_on_the_next() {
+    assert_fixture_parity_all_modes("LoopAndReceiverPaths", &[]);
+}
+
+/// A loop is peeled when its first iteration gives the rest something, a value proven non-null or
+/// a class ready, and left when it gives nothing or a value the loop computes is read after it.
+/// Counted by the comparisons with the loop's bound and the accesses, which the copy doubles.
+#[test]
+fn loops_are_peeled_where_a_first_iteration_gives_the_rest_something() {
+    use brolga_frontend::mangle_method_symbol;
+
+    let entry = "PeeledLoops";
+    let (_, opt) = assert_fixture_parity_keeping_ir(entry);
+    if !optimizer_runs() {
+        return;
+    }
+    assert!(opt.opt_stats.loops_peeled > 0, "{:?}", opt.opt_stats);
+    let box_and_int = "(LPeeledLoops$Box;I)I";
+    let count = |method: &str, descriptor: &str, op: &str| {
+        let symbol = mangle_method_symbol(entry, method, descriptor);
+        extract_func_ir(opt.java_ir(), &symbol).matches(op).count()
+    };
+    // Its bound is not the length, so the loop has a copy without checks beside the peeled
+    // iteration.
+    assert_eq!(count("uncaught", box_and_int, "java.array_get "), 3);
+    assert_eq!(count("twoLatches", box_and_int, "java.array_get "), 2);
+    assert_eq!(
+        count("nested", "(LPeeledLoops$Box;II)I", "java.array_get "),
+        3,
+        "only the inner loop is peeled, and it has a copy without checks"
+    );
+    // Every loop that runs what could make a fact from its first iteration stale is peeled, or
+    // its cases would test nothing: the close, and the call that lets another thread run, are
+    // there twice.
+    let close = "\"interface\" \"java/lang/foreign/Arena\" \"close\"";
+    let arena_loop = "(Ljava/lang/foreign/Arena;Ljava/lang/foreign/MemorySegment;II)";
+    assert_eq!(count("closedByBody", &format!("{arena_loop}V"), close), 2);
+    assert_eq!(count("closedByCallee", &format!("{arena_loop}V"), close), 2);
+    assert_eq!(
+        count("closedBetweenReads", &format!("{arena_loop}I"), close),
+        2
+    );
+    let run = "\"java/lang/Runnable\".builtin.string \"run\"";
+    let yielding = "(Ljava/lang/foreign/MemorySegment;II)V";
+    assert_eq!(count("closedAtYield", yielding, run), 2);
+    assert_eq!(count("stopped", box_and_int, run), 2);
+    assert_eq!(count("loud", "(I)I", "java.icmp "), 2);
+    assert_eq!(count("lastSeen", box_and_int, "java.array_get "), 1);
+    assert_eq!(count("unguarded", "([I)I", "java.array_get "), 1);
+    assert_eq!(count("counted", "([I)I", "java.array_get "), 2);
+    // The counter's first value reaches the peeled iteration as a constant, and both accesses
+    // stay proven in bounds.
+    let symbol = mangle_method_symbol(entry, "counted", "([I)I");
+    let lowered = extract_func_ir(opt.jrt_ir(), &symbol);
+    let loads: Vec<&str> = lowered
+        .lines()
+        .filter(|line| line.contains("jrt.array_load "))
+        .collect();
+    assert_eq!(loads.len(), 2, "{lowered}");
+    assert!(
+        loads.iter().all(|line| line.contains("\"inbounds\"")),
+        "{lowered}"
+    );
+}
+
+/// Load elimination that keeps a value loaded in a loop's peeled iteration across a write the
+/// loop makes aborts where the load stood when proof checks trap. Trusting the same fact prints
+/// other sums than the true ones.
+#[test]
+fn a_load_kept_across_a_write_a_loop_makes_aborts_where_it_stood() {
+    use brolga_frontend::mangle_method_symbol;
+    use std::os::unix::process::ExitStatusExt;
+
+    let entry = "PeeledLoops";
+    let (workdir, binaries) = javac_with_stdlib(&[fixture("PeeledLoops.java")]);
+    let symbol = mangle_method_symbol(
+        entry,
+        "closedByCallee",
+        "(Ljava/lang/foreign/Arena;Ljava/lang/foreign/MemorySegment;II)V",
+    );
+    let planted = [symbol.as_str()];
+    let run = |name: &str, loop_writes_ignored, proof_checks| {
+        let exe = workdir.path().join(name);
+        brolgac::testing::compile_program_removing(
+            &binaries,
+            entry,
+            runtime_staticlib(),
+            &exe,
+            OptConfig {
+                proof_checks,
+                ..OptConfig::all_enabled()
+            },
+            brolgac::testing::WrongAnalysis {
+                loop_writes_ignored,
+                ..Default::default()
+            },
+        )
+        .expect("compilation must succeed");
+        Command::new(&exe).test_output(entry)
+    };
+    let honest = run("honest", &[], ProofChecks::Trap);
+    assert_eq!(honest.status.code(), Some(0), "{honest:?}");
+    let expected = "closer 1 n 2 at 0: closed after 1 sum 10\n";
+    assert!(String::from_utf8_lossy(&honest.stdout).contains(expected));
+
+    let trapped = run("trapped", &planted, ProofChecks::Trap);
+    assert_eq!(trapped.status.signal(), Some(libc::SIGABRT), "{trapped:?}");
+    let stderr = String::from_utf8_lossy(&trapped.stderr);
+    assert!(
+        stderr.contains("a load the optimizer removed would have given another value")
+            && stderr.contains("closedByCallee")
+            && stderr.contains("static field PeeledLoops.sum"),
+        "{stderr}"
+    );
+
+    let trusted = run("trusted", &planted, ProofChecks::Trust);
+    assert_ne!(trusted.stdout, honest.stdout, "{trusted:?}");
+}
+
+/// A load of a field from a static's object becomes the field's value where only the object's
+/// constructors write it and the `new` gives it a constant, and stays everywhere else.
+#[test]
+fn fields_of_a_static_s_object_that_its_new_makes_constant_are_not_loaded() {
+    use brolga_frontend::mangle_method_symbol;
+
+    let entry = "ConstantFields";
+    let (_, opt) = assert_fixture_parity_keeping_ir(entry);
+    if !optimizer_runs() {
+        return;
+    }
+    let body = |method: &str, descriptor: &str| {
+        let symbol = mangle_method_symbol(entry, method, descriptor);
+        extract_func_ir(opt.java_ir(), &symbol).to_owned()
+    };
+    // Under trapping proofs each replaced load is loaded all the same, inside its check.
+    let loads = |method: &str, descriptor: &str| {
+        body(method, descriptor).matches("java.get_field ").count()
+    };
+    assert_eq!(loads("square", "()I"), 0);
+    assert_eq!(loads("moons", "()I"), 0);
+    // `ONE.level` is written by `raise`, and `other` holds more than one object.
+    assert_eq!(loads("gauges", "()I"), 2);
+    // Neither a computed value nor one written on one path is a constant.
+    assert_eq!(loads("computed", "()I"), 2);
+    // Another object's constructor writes `FIRST.rank`.
+    assert_eq!(loads("peers", "()I"), 1);
+    // A field written twice on the way through the constructor is left to its load.
+    assert_eq!(loads("twice", "()I"), 1);
+    // Handles write both fields of `MAIN` and the static `spare`.
+    assert_eq!(loads("dials", "()I"), 3);
+    // The read of a static before its store still throws.
+    assert!(body("size", "()I").contains("java.null_check "));
+}
+
+/// Constant fields that overlook a write make the load check abort when proof checks trap.
+/// Trusting them gives the value from construction.
+#[test]
+fn a_constant_field_that_was_written_again_aborts_where_it_was_read() {
+    use brolga_frontend::mangle_method_symbol;
+    use std::os::unix::process::ExitStatusExt;
+
+    let entry = "ConstantFields";
+    let (workdir, binaries) = javac_with_stdlib(&[fixture("ConstantFields.java")]);
+    let symbol = mangle_method_symbol("ConstantFields$Gauge", "raise", "()V");
+    let planted = [symbol.as_str()];
+    let run = |name: &str, field_writes_unwatched, proof_checks| {
+        let exe = workdir.path().join(name);
+        brolgac::testing::compile_program_removing(
+            &binaries,
+            entry,
+            runtime_staticlib(),
+            &exe,
+            OptConfig {
+                proof_checks,
+                ..OptConfig::all_enabled()
+            },
+            brolgac::testing::WrongAnalysis {
+                field_writes_unwatched,
+                ..Default::default()
+            },
+        )
+        .expect("compilation must succeed");
+        Command::new(&exe).test_output(entry)
+    };
+    let honest = run("honest", &[], ProofChecks::Trap);
+    assert_eq!(honest.status.code(), Some(0), "{honest:?}");
+    assert!(String::from_utf8_lossy(&honest.stdout).contains("gauges 10420\n"));
+
+    let trapped = run("trapped", &planted, ProofChecks::Trap);
+    assert_eq!(trapped.status.signal(), Some(libc::SIGABRT), "{trapped:?}");
+    let stderr = String::from_utf8_lossy(&trapped.stderr);
+    assert!(
+        stderr.contains("a load the optimizer removed would have given another value")
+            && stderr.contains("Gauge.level"),
+        "{stderr}"
+    );
+
+    let trusted = run("trusted", &planted, ProofChecks::Trust);
+    assert!(
+        !String::from_utf8_lossy(&trusted.stdout).contains("gauges 10420\n"),
+        "{trusted:?}"
+    );
+}
+
 /// Writes `source` as `<class_name>.java` in a new folder and checks it against the JVM with all
 /// optimizations on.
 fn assert_generated_parity(class_name: &str, source: &str) {
@@ -2293,6 +2710,7 @@ fn run_with_wrong_analysis(
         brolgac::testing::WrongAnalysis {
             removed_methods: removed,
             uninstantiated_classes,
+            unchecked_tables: true,
             ..Default::default()
         },
         brolgac::ProofChecks::for_build(),
@@ -2403,6 +2821,79 @@ fn trapped_removed_checks_abort_and_name_the_check() {
         );
         assert!(stderr.contains(&expected), "{args:?}: {stderr}");
     }
+}
+
+/// The receiver check an inlined call leaves behind is dropped where load elimination or peeling
+/// shows that an access on every path proved the receiver, and kept where one did not.
+#[test]
+fn a_proven_receiver_of_an_inlined_call_is_not_tested_again() {
+    use brolga_frontend::mangle_method_symbol;
+
+    let entry = "ProvenReceivers";
+    let (_, opt) = assert_fixture_parity_keeping_every_body(entry);
+    if !optimizer_runs() {
+        return;
+    }
+    // The checks of one method that test, and those that only trapping proof checks make.
+    let checks = |method: &str, descriptor: &str| {
+        let symbol = mangle_method_symbol(entry, method, descriptor);
+        let body = extract_func_ir(opt.jrt_ir(), &symbol);
+        let marked = |mark: &str| {
+            body.lines()
+                .filter(|line| line.contains("jrt.null_check ") && line.contains(mark))
+                .count()
+        };
+        (marked("\"checked\""), marked("\"nonnull\""))
+    };
+    assert_eq!(checks("twice", "(LProvenReceivers$Holder;)I"), (1, 1));
+    assert_eq!(checks("onOnePath", "(LProvenReceivers$Holder;Z)I"), (2, 0));
+    assert_eq!(checks("inLoop", "(LProvenReceivers$Box;I)I"), (1, 1));
+}
+
+/// With the receiver check of an inlined call marked proven, as a wrong optimizer would, a null
+/// receiver aborts and names the check when proof checks trap.
+#[test]
+fn removed_receiver_check_of_an_inlined_call_aborts_and_names_the_check() {
+    use std::os::unix::process::ExitStatusExt;
+
+    use brolga_frontend::mangle_method_symbol;
+
+    let entry = "InlinedReceiverTrap";
+    let main = mangle_method_symbol(entry, "main", "([Ljava/lang/String;)V");
+    // The check under test is one of its own, not the one a call makes.
+    let (_, opt) = assert_fixture_parity_keeping_ir(entry);
+    if optimizer_runs() {
+        let body = extract_func_ir(opt.jrt_ir(), &main);
+        assert!(body.contains("jrt.null_check "), "{body}");
+    }
+
+    let (workdir, binaries) = javac_with_stdlib(&[fixture("InlinedReceiverTrap.java")]);
+    let exe = workdir.path().join(entry);
+    brolgac::testing::compile_program_removing(
+        &binaries,
+        entry,
+        runtime_staticlib(),
+        &exe,
+        OptConfig {
+            proof_checks: brolgac::ProofChecks::Trap,
+            ..OptConfig::all_enabled()
+        },
+        brolgac::testing::WrongAnalysis {
+            checks_proven_in: &[&main],
+            ..Default::default()
+        },
+    )
+    .expect("compilation with proven checks must succeed");
+
+    let out = Command::new(&exe).arg("call").test_output(entry);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.signal(), Some(libc::SIGABRT), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "a null check the optimizer removed failed in {main}"
+        )),
+        "{stderr}"
+    );
 }
 
 /// A class file below version 55 calls a private method of another instance with `invokespecial`,
@@ -2542,8 +3033,27 @@ fn trapping_proof_checks_leaves_optimizer_decisions_unchanged() {
     }
 }
 
+/// `ir` without its load checks: each `java.load_check`, and each `jrt.load_check` with the load
+/// before it, which is the one it compares. They go before values are renamed, since a check
+/// uses a value where the trusting build does not.
+fn without_load_checks(ir: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in ir.lines() {
+        match line.split_whitespace().next() {
+            Some("java.load_check") => {}
+            Some("jrt.load_check") => {
+                lines.pop().expect("a load stands before its check");
+            }
+            _ => lines.push(line),
+        }
+    }
+    lines.join("\n")
+}
+
 /// Trap builds add argument checks at inlined calls, field checks at constructor exits and a
-/// check where a class initialization guard was erased, which lower to plain check ops. Every other line of `trap` must match `trust` in order, with values
+/// check where a class initialization guard was erased, which lower to plain check ops, and a
+/// load with its check where a load was removed or moved. Every other line of `trap` must match
+/// `trust` in order, with values
 /// renamed by first appearance, since the checks change the order in which scalar replacement
 /// creates values.
 fn assert_only_fact_checks_added(trust: &str, trap: &str, fixture: &str) {
@@ -2558,7 +3068,7 @@ fn assert_only_fact_checks_added(trust: &str, trap: &str, fixture: &str) {
         "jrt.nonnull_field_check",
     ];
     let trust = renamed_values(trust);
-    let trap = renamed_values(trap);
+    let trap = renamed_values(&without_load_checks(trap));
     let mut trust_lines = trust.lines().peekable();
     for line in trap.lines() {
         if trust_lines.peek() == Some(&line) {
@@ -2683,6 +3193,36 @@ fn dispatch_to_removed_method_aborts_and_names_it() {
     }
 }
 
+/// The compiler finds the same mistakes itself, before there is a program to run.
+#[test]
+fn a_call_that_reaches_a_removed_method_stops_the_build() {
+    use brolga_frontend::mangle_method_symbol;
+
+    for (source, entry, class, name, desc) in REMOVED_DISPATCHES {
+        let symbol = mangle_method_symbol(class, name, desc);
+        let failure = std::panic::catch_unwind(|| {
+            run_wrong(
+                source,
+                entry,
+                brolgac::testing::WrongAnalysis {
+                    removed_methods: &[&symbol],
+                    ..Default::default()
+                },
+                brolgac::ProofChecks::for_build(),
+                &[],
+            )
+        })
+        .expect_err("the build stops");
+        let message = failure
+            .downcast_ref::<String>()
+            .expect("the check formats its message");
+        assert!(
+            message.contains(&format!("reaches `{symbol}`")),
+            "{class}.{name}: {message}"
+        );
+    }
+}
+
 /// The same dispatches under the JIT. Each case runs in a child copy of this test binary, since
 /// the abort ends the process.
 #[test]
@@ -2705,6 +3245,7 @@ fn jit_dispatch_to_removed_method_aborts_and_names_it() {
             OptConfig::all_enabled(),
             brolgac::testing::WrongAnalysis {
                 removed_methods: &[&symbol],
+                unchecked_tables: true,
                 ..Default::default()
             },
         );
@@ -2995,7 +3536,7 @@ fn reachable_check_is_clean_exactly_when_compile_succeeds() {
             "DispatchGap",
             "abstract class Clock { abstract long now(); }\n\
              class FixedClock extends Clock { long now() { return 1; } }\n\
-             class SystemClock extends Clock { long now() { return System.mapLibraryName(\"HOME\").length(); } }\n\
+             class SystemClock extends Clock { long now() { return Character.getName(65).length(); } }\n\
              public class DispatchGap {\n\
                  public static void main(String[] args) {\n\
                      Clock c = args.length > 0 ? new SystemClock() : new FixedClock();\n\
@@ -3006,7 +3547,7 @@ fn reachable_check_is_clean_exactly_when_compile_succeeds() {
         ),
         (
             "InitGap",
-            "class Started { static final long AT = System.mapLibraryName(\"HOME\").length(); static long at() { return AT; } }\n\
+            "class Started { static final long AT = Character.getName(65).length(); static long at() { return AT; } }\n\
              public class InitGap {\n\
                  public static void main(String[] args) { System.out.println(Started.at() > 0); }\n\
              }\n",
@@ -3063,7 +3604,7 @@ fn finding_in_inlined_code_names_the_inlined_method() {
          }\n\
          class Stamp {\n\
              static long of(int base) {\n\
-                 return base + System.mapLibraryName(\"HOME\").length();\n\
+                 return base + Character.getName(65).length();\n\
              }\n\
          }\n",
     )
@@ -3076,7 +3617,7 @@ fn finding_in_inlined_code_names_the_inlined_method() {
         &workdir.path().join("InlinedGap"),
         OptConfig::all_enabled(),
     )
-    .expect_err("System.mapLibraryName is unsupported");
+    .expect_err("Character.getName is unsupported");
     let location = &err.finding().expect("compile stops at a finding").location;
     assert_eq!(
         (location.class.as_str(), location.method_name.as_str()),
@@ -3768,4 +4309,122 @@ fn a_gap_the_optimizer_would_remove_stops_every_build() {
             assert_eq!(error.findings(), listed, "{entry}, {label}");
         }
     }
+}
+
+/// The loops whose bounds are tested once before them throw where the JVM throws, with every
+/// element before it written.
+#[test]
+fn a_loop_with_its_bounds_tested_before_it_runs_as_it_did() {
+    let (_, opt) = assert_fixture_parity_keeping_every_body("LoopBounds");
+    if optimizer_runs() {
+        assert!(opt.opt_stats.loops_versioned > 0, "{:?}", opt.opt_stats);
+    }
+}
+
+/// With the tests before a versioned loop allowing one element past the array, as a wrong
+/// optimizer would, the copy's access of that element aborts when proof checks trap.
+#[test]
+fn a_loop_bound_tested_too_widely_aborts_at_the_access() {
+    use std::os::unix::process::ExitStatusExt;
+
+    use brolga_frontend::mangle_method_symbol;
+
+    let entry = "LoopBoundsTrap";
+    let (workdir, binaries) = javac_with_stdlib(&[fixture("LoopBoundsTrap.java")]);
+    let fill = mangle_method_symbol(entry, "fill", "([JI)V");
+    let planted = [fill.as_str()];
+    let run = |name: &str, loop_bounds_widened, args: &[&str]| {
+        let exe = workdir.path().join(name);
+        brolgac::testing::compile_program_removing(
+            &binaries,
+            entry,
+            runtime_staticlib(),
+            &exe,
+            OptConfig {
+                proof_checks: ProofChecks::Trap,
+                inline: false,
+                ..OptConfig::all_enabled()
+            },
+            brolgac::testing::WrongAnalysis {
+                loop_bounds_widened,
+                ..Default::default()
+            },
+        )
+        .expect("compilation must succeed");
+        Command::new(&exe).args(args).test_output(entry)
+    };
+    let honest = run("honest", &[], &["past"]);
+    assert_eq!(honest.status.code(), Some(0), "{honest:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&honest.stdout),
+        "Index 4 out of bounds for length 4\n3\n"
+    );
+
+    let trapped = run("trapped", &planted, &["past"]);
+    let stderr = String::from_utf8_lossy(&trapped.stderr);
+    assert_eq!(trapped.status.signal(), Some(libc::SIGABRT), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "an array bounds check the optimizer removed failed in {fill}"
+        )),
+        "{stderr}"
+    );
+}
+
+/// A function with a large frame checks the stack even where it cannot recurse. A thread that
+/// calls a chain of them with its stack used up gets a `StackOverflowError`.
+#[test]
+fn a_chain_of_large_frames_at_the_end_of_a_stack_throws_instead_of_crashing() {
+    // Sixteen frames of 2,500 longs are more than the 256 KB a thread keeps below its limit.
+    const METHODS: usize = 16;
+    const LONGS: usize = 2500;
+    let class_name = "DeepBigFrames";
+    let mut source = format!(
+        "public class {class_name} {{
+    static void dive(long[] data) {{
+        try {{
+            dive(data);
+        }} catch (StackOverflowError deepest) {{
+            try {{
+                f0(data);
+            }} catch (StackOverflowError expected) {{
+            }}
+        }}
+    }}
+    public static void main(String[] args) throws InterruptedException {{
+        long[] data = new long[{LONGS}];
+        Thread thread = new Thread(() -> {{
+            dive(data);
+            System.out.println(\"returned\");
+        }});
+        thread.start();
+        thread.join();
+    }}
+"
+    );
+    for method in 0..METHODS {
+        source += &format!("    static long f{method}(long[] data) {{\n");
+        for i in 0..LONGS {
+            source += &format!("        long v{i} = data[{i}];\n");
+        }
+        // The values are loaded before the call and used after it, so the frame holds them.
+        if method + 1 < METHODS {
+            source += &format!("        long sum = f{}(data);\n", method + 1);
+        } else {
+            source += "        long sum = 1;\n";
+        }
+        for i in 0..LONGS {
+            source += &format!("        sum = 31 * sum + v{i};\n");
+        }
+        source += "        return sum;\n    }\n";
+    }
+    source += "}\n";
+    let dir = TempDir::new().expect("failed to create temp dir");
+    let path = dir.path().join(format!("{class_name}.java"));
+    fs::write(&path, source).expect("failed to write the source");
+    assert_multi_source_differential_parity(
+        &[path],
+        class_name,
+        test_build(OptConfig::all_enabled()),
+    );
 }
