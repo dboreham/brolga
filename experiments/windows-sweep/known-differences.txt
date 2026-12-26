@@ -6,7 +6,6 @@
 ContentType412                   prints fewer lines on a host with no /etc/mime.types
 DefaultLocale                    the default locale is en_US here and en on the Linux JVM
 DirectoryStream412               the fixture reads /proc itself
-ExplanationReplacements          the fixture reads /dev/urandom itself
 ?FileAttributes548               makes a symbolic link, which Windows allows only when elevated or in developer mode
 FileDifferences548               Windows keeps a file time in units of 100 ns
 FileStore412                     the fixture reads /proc itself
