@@ -2,6 +2,8 @@
 
 Written 2026-12-23 on the fork's branch `windows-mingw`, from `main` at `35d545a`. Unlike the survey of 2026-12-21 (`2026-12-21-windows-and-macos-ports.md`), everything here was built and run. The work was done by Claude (Fable 5.2) with David Boreham. It is an exploration to learn what a Windows target needs, and it is offered as findings, not as a change to merge.
 
+Updated 2026-12-26, after upstream's 0.2 release (`d4b9950`) was merged into the branch. Sizes and results are the branch's at `24140c1` unless a date says otherwise.
+
 Issue #486 chose the MSVC toolchain and left MinGW as a possible second option. This looks at MinGW first because it cross-compiles from Linux with one package and no Windows SDK.
 
 ## Question
@@ -12,24 +14,26 @@ Issue #486 chose the MSVC toolchain and left MinGW as a possible second option. 
 
 ## Summary
 
-- **It works.** Cross-compiled from WSL 2, 496 of 519 standalone fixtures print what the JVM prints and exit as it does. None of the 23 others crashes or computes a different value.
+- **It works.** Cross-compiled on Linux and run on a Windows Server 2025 runner, 696 of 727 standalone fixtures print what the JVM prints and exit as it does. None of the 31 others crashes or computes a different value.
 - **The stack walk has an answer that needs no unwind tables from Cranelift.** Generated frames are walked by frame pointer and Rust frames by their unwind tables (section 2).
-- **The runtime changed little.** A new crate, `brolga-winposix` (3356 lines), gives the runtime the Linux calls it already makes. The runtime itself changed by 411 lines in 14 files, and the compiler by 270 in 6.
+- **The runtime changed little.** A new crate, `brolga-winposix` (3505 lines), gives the runtime the Linux calls it already makes. The runtime itself has 697 lines added and 92 removed in 21 files, and the compiler 355 added and 24 removed in 7.
+- **Calls to C and callbacks from C work** through `java.lang.foreign`, as on Linux (section 7).
 - **The Java library is unchanged.** A program sees Windows as one tree of POSIX paths (section 5). That is the largest open design question.
-- **Not done:** the JIT, Windows on ARM, a classified command-line option for the target, sockets, and a comparison with a JVM on Windows.
+- **Not done:** the JIT, Windows on ARM, a classified command-line option for the target, sockets (a build for Windows refuses a program that uses them), and a comparison with a JVM on Windows.
 
 ## 1. What was built
 
 | Piece | Where | Size |
 | --- | --- | --- |
-| POSIX layer over Win32 and the MinGW C runtime | `crates/brolga-winposix/` | new, 3356 lines |
-| Runtime: stack walk, task switch, stack growth, error numbers | `crates/brolga-rt/` | 411 lines changed |
-| Compiler: COFF objects, MinGW link, removed-entry stubs, stack probes | `crates/brolgac/` | 270 lines changed |
-| Experiments and their findings | `experiments/windows-*/` | four folders, each with a README |
+| POSIX layer over Win32 and the MinGW C runtime | `crates/brolga-winposix/` | new, 3505 lines |
+| Runtime: stack walk, task switch, stack growth, error numbers, calls to C and back | `crates/brolga-rt/` | 697 lines added, 92 removed |
+| Compiler: COFF objects, MinGW link, removed-entry stubs, stack probes, the linker's version | `crates/brolgac/` | 355 lines added, 24 removed |
+| Experiments and their findings | `experiments/windows-*/` | five folders, each with a README |
+| A workflow that builds the fixtures on Linux and runs them on Windows | `.github/workflows/windows.yml` | new |
 
 The target is chosen by the environment variable `BROLGAC_TARGET=x86_64-pc-windows-gnu`, with the runtime archive given by `--runtime`. That is a stopgap: a real option has to be classified and named by the owner. The linker is `x86_64-w64-mingw32-gcc`, with `-static`, `--gc-sections` and a 16 MB stack.
 
-Toolchain: Ubuntu 24.04's `mingw-w64` (GCC 13, GNU ld 2.41.90), Rust 1.100.1 with the `x86_64-pc-windows-gnu` target, JDK 25.0.5, Windows 11 build 26300.
+Toolchain: Ubuntu 24.04's `mingw-w64` (GCC 13, GNU ld 2.41.90), Rust 1.101.0 with the `x86_64-pc-windows-gnu` target (1.100.1 before the merge), JDK 25.0.5, Windows 11 build 26300 by hand and Windows Server 2025 in the workflow.
 
 ## 2. The stack walk
 
@@ -42,6 +46,8 @@ The two kinds of frame need different things, and each already has what it needs
 - **A pc with no unwind entry is generated code.** That is the test that tells the two apart.
 
 The walk starts from three registers and needs no unwind tables from Cranelift. `experiments/windows-stack-walk/` holds the experiment: frames of both kinds interleaved 401 deep were all found, where a walk by frame pointer alone found none. A walk of 605 frames took about 31 µs. In the runtime it is `walk_frames` under `cfg(windows)` in `gc.rs`, and it also walks suspended task stacks.
+
+A walk can also start at the caller of a generated frame whose frame pointer is known (`walk_frames_above`). `StackWalker` needs that to go on from where it stopped, and so does a walk that passes C frames between a call to C and a callback from it. On Linux both start again from a frame pointer alone; here the start has to carry a pc and a stack pointer as well, and a generated frame gives all three.
 
 GNU ld removes unused functions from Cranelift's COFF objects, one section a function, without COMDAT.
 
@@ -84,41 +90,68 @@ Linux gives a page memory when it is touched. Windows commits first, and commit 
 
 A task stack is now laid out like a Windows thread's own, with a guard page, and Windows grows it. The task switch moves the thread's stack bounds in the thread information block, as it must for the unwinder anyway. Generated code for Windows gets inline stack probes, so a frame larger than a page touches its pages in order. The 2000 threads now charge 80 MB. The probes' cost in run time was not measured.
 
-## 7. Results
+## 7. Calls to C and back
 
-`experiments/windows-sweep/sweep.py` builds each top-level fixture with a `main` for Windows and compares its output and exit status with the JVM's. It is one optimized build with no arguments, compared with the JVM on Linux, and is not the differential suite.
+Upstream's 0.2 added calls to C and callbacks from C through `java.lang.foreign`. They work on Windows after four changes, all in the runtime:
+
+- **The callback entry reads Windows's argument layout.** The first four arguments are in `rcx`, `rdx`, `r8`, `r9` or `xmm0` to `xmm3` by position, not by kind, and the rest are on the stack above 32 bytes the caller leaves free.
+- **The routines that switch floating-point settings around a call** take their own arguments in Windows's registers and leave those 32 bytes for the function they call.
+- **The task switch keeps MXCSR and the x87 control word**, which Windows counts among the registers a function preserves.
+- **Loading a library** is `LoadLibraryW` and `GetProcAddress` under the `dlopen` names. The default lookup searches `msvcrt.dll`.
+
+`experiments/windows-foreign/` holds the check: a C library function, seven arguments of mixed kinds each way, 2000 callbacks with a collection among them, and callbacks nested six deep with a stack trace taken at the bottom. The output is the JVM's, also with a collection forced on every allocation.
+
+Not covered: a variadic C function that takes a `float` or `double`, which Windows wants in both an integer and a float register; a library named by a path with backslashes, which `Path.of` does not take as absolute; and the report of a stop signal while C runs, which is Linux's alone.
+
+## 8. Results
+
+`experiments/windows-sweep/sweep.py` builds each top-level fixture with a `main` for Windows and compares its output and exit status with the JVM's. It is one optimized build with no arguments, compared with the JVM on Linux, and is not the differential suite. The workflow runs it on every push to the branch: the programs are built on Ubuntu 24.04 and run on Windows Server 2025, and the run fails unless the fixtures that differ are the ones `known-differences.txt` lists.
+
+The run of 2026-12-26 at `24140c1`, of 835 fixtures:
 
 | Outcome | Fixtures |
 | --- | --- |
-| Same as the JVM | 496 |
-| Different | 23 |
-| Left out, because the Linux build does not match the JVM when run this way | 49 |
+| Same as the JVM | 696 |
+| Different | 31 |
+| Left out, because it uses sockets or its Linux build does not match the JVM when run this way | 94 |
+| Left out, because its name says it probes a limit of the system | 14 |
+
+Before the merge the same sweep, from WSL 2, gave 496 the same and 23 different of 519.
+
+The list has 32 fixtures, of which 8 may differ or not with the machine:
 
 | Cause of a difference | Fixtures |
 | --- | --- |
-| Default locale: `en_US` here and `en` on the Linux host | about 9 |
-| Host facts: OS name, home, temporary folder, order of a folder's entries | 5 |
-| The fixture reads `/proc` itself | 4 |
-| Making a symbolic link is refused without developer mode | 3 |
-| Not examined | 2 |
+| Default locale: `en_US` here and `en` on the Linux host | 9 |
+| The fixture reads `/proc` itself, or needs `/dev/shm` | 6 |
+| Host facts: OS name, home, temporary folder, `/etc/mime.types` | 5 |
+| Symbolic links: refused without developer mode, and five fixtures differ where they are allowed | 5 |
+| File times: Windows keeps units of 100 ns, and keeps a time before 1970 | 3 |
+| The order of a folder's entries, or a drive that the machine has | 3 |
+| Not examined | 1 |
+
+Of the five with symbolic links, the runner makes the links and the fixtures still differ. Only `FileAttributes548` was looked at: it changes permissions through an empty name, which the layer answers with "Function not implemented", and it prints permission bits that Windows does not keep. `Rewrite464Callbacks` gets `AccessDeniedException` where the JVM gets `FileAlreadyExistsException`, which may be how `mkdir`'s error is translated.
 
 Also run by hand, and the same as the JVM: collection with a cycle forced on every allocation, `StackOverflowError` on the main thread and on tasks, and 2000 threads.
 
-## 8. What is not done
+## 9. What is not done
 
 - **The JIT.** Only objects were built.
 - **Windows on ARM.** Rust's `aarch64-pc-windows-gnullvm` keeps the frame record, so the chain walk may work there unchanged. Not tried.
-- **Sockets**, which the runtime does not have on any system yet.
+- **Sockets.** The runtime has them on Linux since 0.2. A build for Windows reports a program that uses them as unsupported, through the hook that exists for a system without them.
 - **A JVM on Windows as the oracle.** Line endings are the known case: `println` writes `\n` here and `\r\n` there.
 - **The default locale from Windows's own setting**, and the console's code page: the codeset is fixed at UTF-8.
 - **Dropped-function reporting** for COFF, which reports none.
 - **Unit tests for the POSIX layer.** It compiles only for Windows, and no test runs there yet.
 - **The differential suite on Windows.** The sweep stands in for it.
-- **Logoff and shutdown events**, and making a symbolic link, which no run exercised.
+- **Logoff and shutdown events**, which no run exercised.
+- **A compiler that runs on Windows.** `cargo check -p brolgac --target x86_64-pc-windows-gnu` fails only in the compiler's own code, at about a dozen places: file modes, `O_NOFOLLOW`, paths as bytes, and calls to `sh` and `cp`. Size M. Not started.
 
-## 9. Verification on Linux
+## 10. Verification on Linux
 
-`scripts/verify.py --change --base main` on 2026-12-23, on a 28-thread WSL 2 machine under a 30 GB memory limit. The change tier chose every part. Peak memory was 19.1 GiB and the run took 1103 s.
+After the merge, on 2026-12-25 and 26: `cargo fmt --check`, clippy for the workspace and for the two runtime crates on the Windows target, `cargo test --workspace --lib`, and the 30 differential tests whose names hold `upcall`, `callback`, `stack_walk` or `foreign` all pass. The full run below was not repeated.
+
+`scripts/verify.py --change --base main` on 2026-12-23, before the merge, on a 28-thread WSL 2 machine under a 30 GB memory limit. The change tier chose every part. Peak memory was 19.1 GiB and the run took 1103 s.
 
 | Result | Parts |
 | --- | --- |
@@ -132,7 +165,7 @@ Also run by hand, and the same as the JVM: collection with a cycle forced on eve
 
 The summary also says `UNOPT_SAMPLE` lacks 3 tests, under the limit of 10. `cargo deny check` passes (advisories, bans, licences, sources).
 
-## 10. The linker and the load address
+## 11. The linker and the load address
 
 From Rust 1.101 the runtime's thread-local variables are placed by the linker, and Rust asks for GNU ld 2.44 or newer. An executable from an older GNU ld fails at its first thread-local variable when Windows loads it anywhere but where it was linked for: the offset of each variable in its block is listed among the addresses that a move changes. Ubuntu 24.04 has 2.41.90 and Ubuntu 25.04 has 2.43.1; Debian 13 has 2.44.
 
@@ -140,6 +173,6 @@ So `brolgac` asks the linker for its version before each link, which takes about
 
 Open for the owner: whether a build says which case it took. Nothing is printed now, and the only way to tell is the program's header.
 
-## 11. For the MSVC decision
+## 12. For the MSVC decision
 
-Most of this carries over to an MSVC target unchanged: the stack walk, the task switch, the POSIX layer's Win32 half, stack growth, console events and paths. What is specific to MinGW is the C runtime underneath (descriptors, `_open_osfhandle`, `setlocale`), the linker flags, and how the linker finds unused functions. MinGW's advantage is that it builds from Linux with one distribution package.
+Most of this carries over to an MSVC target unchanged: the stack walk, the task switch, the POSIX layer's Win32 half, stack growth, console events, paths, and calls to C and back. The linker's fault of section 11 is GNU ld's and does not arise there. What is specific to MinGW is the C runtime underneath (descriptors, `_open_osfhandle`, `setlocale`), the linker flags, and how the linker finds unused functions. MinGW's advantage is that it builds from Linux with one distribution package.
