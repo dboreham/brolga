@@ -16,6 +16,9 @@ Usage:
   sweep.py run PACK [KNOWN]         run a pack on Windows; fails when the fixtures that differ
                                     are not exactly the ones the file KNOWN lists; a name
                                     it marks with `?` may differ or not
+  sweep.py layout PACK fixed|random fails unless every program of PACK loads at one address
+                                    (`fixed`), or at an address Windows picks for each run
+                                    (`random`)
 
 Building needs JDK 25 and `x86_64-w64-mingw32-gcc` on PATH, the release build of `brolgac` and
 both runtime archives.
@@ -27,6 +30,7 @@ import json
 import os
 import pathlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -176,11 +180,32 @@ def run_pack(pack, known_file):
     return 1 if differ - known - varies or known & set(expected) - differ else 0
 
 
+def loads_anywhere(program):
+    """Whether Windows may load `program` at an address of its choosing, from the image's header."""
+    image = program.read_bytes()
+    optional = struct.unpack_from("<I", image, 0x3C)[0] + 24
+    characteristics = struct.unpack_from("<H", image, optional + 70)[0]
+    relocations = struct.unpack_from("<I", image, optional + 112 + 5 * 8 + 4)[0]
+    return bool(characteristics & 0x40) and relocations > 0
+
+
+def check_layout(pack, layout):
+    programs = sorted(pack.glob("*.exe"))
+    wrong = [p.name for p in programs if loads_anywhere(p) != (layout == "random")]
+    for name in wrong:
+        print(f"not {layout}: {name}")
+    print(f"{len(programs) - len(wrong)} of {len(programs)} programs are {layout}")
+    return 1 if wrong or not programs else 0
+
+
 def main():
     if sys.argv[1] == "build":
         sys.exit(build_pack(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3] if len(sys.argv) > 3 else ""))
     if sys.argv[1] == "run":
         sys.exit(run_pack(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3] if len(sys.argv) > 3 else None))
+    if sys.argv[1] == "layout":
+        assert sys.argv[3] in ("fixed", "random"), sys.argv[3]
+        sys.exit(check_layout(pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]))
     out = pathlib.Path(sys.argv[1]).resolve()
     wanted = sys.argv[2] if len(sys.argv) > 2 else ""
     results = each(fixture_names(wanted), lambda name: one(name, out))

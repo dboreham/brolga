@@ -33,6 +33,7 @@ Bugs we have run into in OpenJDK, in the libraries the compiler is built from, a
 | Project | What happened | Upstream | Fixed in | Here |
 | --- | --- | --- | --- | --- |
 | ristretto_classfile | Every successful read made and dropped an error value, about 20% of the time to parse a class file | [ristretto#1326](https://github.com/theseus-rs/ristretto/issues/1326) | 0.37.0 | We use 0.37.0 |
+| GNU ld before 2.44, for Windows | A thread-local variable's offset in its block was listed among the addresses that a move of the program changes, so a program that Windows loaded anywhere but where it was linked for failed at its first thread-local variable | Not identified | 2.44 | A build for Windows asks the linker's version and links for one load address when it is older |
 | cranelift-frontend 0.132 | Two live references could share one stack slot around a loop, which gave a wrong value | Not identified | 0.133 | We use 0.139.1 |
 
 ## Adding a row

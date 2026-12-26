@@ -41,6 +41,32 @@ jobs:
           cargo build --locked --release -p brolga-rt --target x86_64-pc-windows-gnu
       - name: Build the fixtures for Windows
         run: python3 experiments/windows-sweep/sweep.py build pack
+      # Ubuntu 24.04's GNU ld is older than 2.44, so brolgac links for one load address.
+      - name: Check that the programs load at one address
+        run: python3 experiments/windows-sweep/sweep.py layout pack fixed
+      - name: Fetch GNU ld 2.44
+        env:
+          PACKAGE: binutils-mingw-w64-x86-64_2.44-3+12+b1_amd64.deb
+          SHA256: b53f4a091b16a0d0952b8e3bd6027931641386258f96b37db1f0c62c787221d3
+        run: |
+          newer="$RUNNER_TEMP/newer-linker"
+          mkdir -p "$newer/package" "$newer/tools" "$newer/bin"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$newer/$PACKAGE" \
+            "https://deb.debian.org/debian/pool/main/b/binutils-mingw-w64/$PACKAGE"
+          echo "$SHA256  $newer/$PACKAGE" | sha256sum --check
+          dpkg-deb --extract "$newer/$PACKAGE" "$newer/package"
+          ln -s "$newer/package/usr/bin/x86_64-w64-mingw32-ld" "$newer/tools/ld"
+          printf '#!/bin/sh\nexec %s -B%s/ "$@"\n' \
+            "$(command -v x86_64-w64-mingw32-gcc)" "$newer/tools" > "$newer/bin/x86_64-w64-mingw32-gcc"
+          chmod +x "$newer/bin/x86_64-w64-mingw32-gcc"
+          PATH="$newer/bin:$PATH" x86_64-w64-mingw32-gcc -Wl,--version | grep -F 'GNU ld'
+      - name: Build some fixtures with GNU ld 2.44
+        run: |
+          PATH="$RUNNER_TEMP/newer-linker/bin:$PATH" \
+            python3 experiments/windows-sweep/sweep.py build pack/newer-linker Thread
+      - name: Check that those programs load at any address
+        run: python3 experiments/windows-sweep/sweep.py layout pack/newer-linker random
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-programs
@@ -62,6 +88,8 @@ jobs:
           path: pack
       - name: Run and compare
         run: python experiments/windows-sweep/sweep.py run pack experiments/windows-sweep/known-differences.txt
+      - name: Run and compare the programs from GNU ld 2.44
+        run: python experiments/windows-sweep/sweep.py run pack/newer-linker experiments/windows-sweep/known-differences.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

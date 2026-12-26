@@ -132,6 +132,14 @@ Also run by hand, and the same as the JVM: collection with a cycle forced on eve
 
 The summary also says `UNOPT_SAMPLE` lacks 3 tests, under the limit of 10. `cargo deny check` passes (advisories, bans, licences, sources).
 
-## 10. For the MSVC decision
+## 10. The linker and the load address
+
+From Rust 1.101 the runtime's thread-local variables are placed by the linker, and Rust asks for GNU ld 2.44 or newer. An executable from an older GNU ld fails at its first thread-local variable when Windows loads it anywhere but where it was linked for: the offset of each variable in its block is listed among the addresses that a move changes. Ubuntu 24.04 has 2.41.90 and Ubuntu 25.04 has 2.43.1; Debian 13 has 2.44.
+
+So `brolgac` asks the linker for its version before each link, which takes about 20 ms. For GNU ld 2.44 or newer and for LLD it links as usual, and Windows picks the load address for each run. For an older GNU ld, or a linker it does not recognize, it links for one load address with no relocations, and the program runs the same without address space layout randomization. Both cases were run: 42 fixtures linked by GNU ld 2.44 match the JVM, and one linked by LLD 21 does.
+
+Open for the owner: whether a build says which case it took. Nothing is printed now, and the only way to tell is the program's header.
+
+## 11. For the MSVC decision
 
 Most of this carries over to an MSVC target unchanged: the stack walk, the task switch, the POSIX layer's Win32 half, stack growth, console events and paths. What is specific to MinGW is the C runtime underneath (descriptors, `_open_osfhandle`, `setlocale`), the linker flags, and how the linker finds unused functions. MinGW's advantage is that it builds from Linux with one distribution package.

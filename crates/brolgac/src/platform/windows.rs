@@ -6,6 +6,7 @@ use std::{
     ffi::OsString,
     io,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use cranelift_module::DataDescription;
@@ -55,7 +56,8 @@ impl Platform for Windows {
     /// GNU ld drops unreferenced sections of a COFF object as it does of an ELF one, and each
     /// function has its own section. The libraries after the runtime are the Windows ones that
     /// Rust's standard library and the runtime call. `-static` leaves the program needing no
-    /// MinGW library at run time.
+    /// MinGW library at run time. Windows loads the program at an address it picks for each run
+    /// when the linker can be trusted with that.
     fn link_arguments(&self, link: &Link<'_>) -> Vec<OsString> {
         let mut arguments: Vec<OsString> = vec![
             link.object.into(),
@@ -66,11 +68,11 @@ impl Platform for Windows {
             "-Wl,--gc-sections".into(),
             format!("-Wl,--undefined={}", project::RECORD_SYMBOL).into(),
             format!("-Wl,--stack,{STACK_BYTES}").into(),
-            // The executable loads where it was linked for. GNU ld 2.41 lists the offset
-            // of each thread-local variable among the addresses that a move of the image
-            // changes, so a moved program reads its thread-local variables from the wrong place.
-            "-Wl,--disable-dynamicbase,--disable-reloc-section".into(),
         ];
+        if !places_thread_locals(&linker_version(self.linker())) {
+            // The executable loads where it was linked for.
+            arguments.push("-Wl,--disable-dynamicbase,--disable-reloc-section".into());
+        }
         match link.symbols {
             Symbols::Stripped => arguments.push("-Wl,--strip-all".into()),
             Symbols::Kept => {}
@@ -110,5 +112,78 @@ impl Platform for Windows {
 
     fn explain_link_failure(&self, printed: &str) -> String {
         printed.to_owned()
+    }
+}
+
+/// The first GNU ld whose programs keep their thread-local variables when Windows moves them.
+const THREAD_LOCALS_PLACED: (u32, u32) = (2, 44);
+
+/// What the linker that `driver` runs prints about its version, or nothing when it cannot be
+/// asked. The link that follows reports a driver that does not start.
+fn linker_version(driver: &str) -> String {
+    Command::new(driver)
+        .arg("-Wl,--version")
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// Whether a program from the linker that printed `version` runs at any address. The runtime's
+/// thread-local variables are found by their offsets in a block. An older GNU ld lists each
+/// offset among the addresses that a move of the image changes, so a moved program reads its
+/// thread-local variables from the wrong place. A linker that is not recognized counts as one
+/// of those.
+fn places_thread_locals(version: &str) -> bool {
+    version.lines().any(|line| {
+        if line.starts_with("LLD ") {
+            return true;
+        }
+        let Some(number) = line
+            .strip_prefix("GNU ld ")
+            .and_then(|rest| rest.split_whitespace().last())
+        else {
+            return false;
+        };
+        let mut parts = number.split('.').map(str::parse::<u32>);
+        match (parts.next(), parts.next()) {
+            (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= THREAD_LOCALS_PLACED,
+            _ => false,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::places_thread_locals;
+
+    #[test]
+    fn gnu_ld_places_thread_locals_from_2_44() {
+        assert!(!places_thread_locals(
+            "GNU ld (GNU Binutils) 2.41.90.20240122\nCopyright (C) 2024\n"
+        ));
+        assert!(!places_thread_locals(
+            "GNU ld (GNU Binutils for Ubuntu) 2.43.1\n"
+        ));
+        assert!(places_thread_locals("GNU ld (GNU Binutils) 2.44\n"));
+        assert!(places_thread_locals(
+            "GNU ld (GNU Binutils) 2.45.90.20260105\n"
+        ));
+        assert!(places_thread_locals("GNU ld (GNU Binutils) 3.0\n"));
+    }
+
+    #[test]
+    fn lld_places_thread_locals() {
+        assert!(places_thread_locals(
+            "LLD 21.0.0 (compatible with GNU linkers)\n"
+        ));
+    }
+
+    #[test]
+    fn an_unrecognized_linker_does_not_place_thread_locals() {
+        assert!(!places_thread_locals(""));
+        assert!(!places_thread_locals("GNU ld (GNU Binutils) trunk\n"));
+        assert!(!places_thread_locals(
+            "mold 2.40.4 (compatible with GNU ld)\n"
+        ));
     }
 }

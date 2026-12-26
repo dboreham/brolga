@@ -43,10 +43,34 @@ first row after it was rerun alone. The new differences are file times (Windows 
 100 ns, and keeps a time before 1970), three more fixtures that make symbolic links, and one
 that takes `/x` for a folder that does not exist, where this machine has a drive `X:`.
 
-Rust 1.101 gives the runtime thread-local variables that the linker places, and GNU ld 2.41
-then writes an executable that fails when Windows loads it anywhere but where it was linked
-for. So a build for Windows links with `--disable-dynamicbase` and without relocations, which
-gives up address space layout randomization until the linker is newer or another is used.
+## The linker and the load address
+
+Whether Windows may load a program at an address it picks for each run (address space layout
+randomization) depends on the linker that `x86_64-w64-mingw32-gcc` runs:
+
+| Linker | The program loads |
+| --- | --- |
+| GNU ld 2.44 or newer | at an address Windows picks |
+| LLD | at an address Windows picks |
+| GNU ld before 2.44, or one `brolgac` does not recognize | where it was linked for |
+
+Rust 1.101 gives the runtime thread-local variables that the linker places, and Rust asks for
+GNU ld 2.44 or newer for that. An older GNU ld writes an executable that fails at its first
+thread-local variable when Windows loads it anywhere but where it was linked for. So before
+each link `brolgac` asks the linker for its version with `-Wl,--version`, and for an older one
+links with `--disable-dynamicbase` and without relocations. The program then runs the same, at
+one address. The version is read as printed, so a distribution's 2.43 that carries the
+correction still counts as older.
+
+To get a randomized address, install a newer linker: Debian 13 has GNU ld 2.44 in
+`binutils-mingw-w64-x86-64`, and Ubuntu 24.04 and 25.04 have older ones. Nothing is printed
+about which case a build took. `sweep.py layout PACK fixed|random` reads it from a program's
+header.
+
+The workflow checks both cases. Its fixtures are linked by Ubuntu 24.04's GNU ld 2.41.90 and
+must load at one address. The fixtures with `Thread` in their names are then linked again by
+GNU ld 2.44, taken from Debian's package at a pinned checksum and used without installing it,
+must load at any address, and run on Windows like the rest.
 
 ## Symbolic links
 
