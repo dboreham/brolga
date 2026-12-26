@@ -9,22 +9,23 @@ use std::{mem, ptr, sync::Once};
 use libc::{c_char, c_int, c_uint, c_void, size_t, ssize_t};
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_BROKEN_PIPE, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-        WAIT_OBJECT_0,
+        ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CREATE_NEW, CreateFileW, FILE_APPEND_DATA,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR,
-        FILE_TYPE_DISK, FILE_TYPE_PIPE, FlushFileBuffers, GetFileInformationByHandle, GetFileType,
-        OPEN_ALWAYS, OPEN_EXISTING, TRUNCATE_EXISTING,
+        FILE_TYPE_DISK, FILE_TYPE_PIPE, FlushFileBuffers, GetFileAttributesW,
+        GetFileInformationByHandle, GetFileType, INVALID_FILE_ATTRIBUTES, OPEN_ALWAYS,
+        OPEN_EXISTING, TRUNCATE_EXISTING,
     },
     System::{Pipes::PeekNamedPipe, Threading::WaitForSingleObject},
 };
 
 use crate::{
-    errno::{fail, fail_win32, set_errno},
+    errno::{errno_of, fail, fail_win32, set_errno},
     mode_t, off_t,
     paths::{AT_FDCWD, wide_path_at},
     signals::{MaskedWait, sigset_t},
@@ -214,7 +215,20 @@ pub(crate) fn open_wide(path: &[u16], flags: c_int, _mode: mode_t) -> c_int {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return fail_win32();
+        // SAFETY: Reads the thread's last error.
+        let code = unsafe { GetLastError() };
+        // Windows refuses to replace or empty a folder as it would a file it may not write.
+        let writes_folder =
+            code == ERROR_ACCESS_DENIED && !path_only && flags & O_ACCMODE != libc::O_RDONLY && {
+                // SAFETY: `path` ends in a zero.
+                let found = unsafe { GetFileAttributesW(path.as_ptr()) };
+                found != INVALID_FILE_ATTRIBUTES && found & FILE_ATTRIBUTE_DIRECTORY != 0
+            };
+        return fail(if writes_folder {
+            crate::EISDIR
+        } else {
+            errno_of(code)
+        });
     }
     // SAFETY: A zeroed record is valid, and the call fills it for the handle just opened.
     let is_folder = unsafe {

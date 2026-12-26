@@ -15,7 +15,8 @@ Usage:
                                     `expected.json`, what the JVM printed
   sweep.py run PACK [KNOWN]         run a pack on Windows; fails when the fixtures that differ
                                     are not exactly the ones the file KNOWN lists; a name
-                                    it marks with `?` may differ or not
+                                    it marks with `?` may differ or not; what each fixture
+                                    that differs printed goes to PACK/differences
   sweep.py layout PACK fixed|random fails unless every program of PACK loads at one address
                                     (`fixed`), or at an address Windows picks for each run
                                     (`random`)
@@ -150,11 +151,21 @@ def build_pack(pack, wanted):
 def run_pack(pack, known_file):
     expected = json.loads((pack / "expected.json").read_text())
 
+    differences = pack / "differences"
+    shutil.rmtree(differences, ignore_errors=True)
+    differences.mkdir()
+
     def one_run(name):
         status, stdout = expected[name]
+        jvm = base64.b64decode(stdout)
         with tempfile.TemporaryDirectory() as work:
             windows = run([str(pack / f"{name}.exe")], work)
-        return compare(name, (status, base64.b64decode(stdout)), windows)
+        result = compare(name, (status, jvm), windows)
+        if result["result"] != "pass":
+            (differences / f"{name}.jvm.txt").write_bytes(jvm)
+            (differences / f"{name}.windows.txt").write_bytes(windows[1])
+            (differences / f"{name}.windows.err.txt").write_bytes(windows[2])
+        return result
 
     results = each(sorted(expected), one_run)
     (pack / "results.json").write_text(json.dumps(results, indent=1))

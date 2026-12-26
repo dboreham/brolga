@@ -118,7 +118,7 @@ The run of 2026-12-26 at `24140c1`, of 835 fixtures:
 
 Before the merge the same sweep, from WSL 2, gave 496 the same and 23 different of 519.
 
-The list has 32 fixtures, of which 8 may differ or not with the machine:
+The list had 32 fixtures then, of which 8 may differ or not with the machine:
 
 | Cause of a difference | Fixtures |
 | --- | --- |
@@ -128,7 +128,7 @@ The list has 32 fixtures, of which 8 may differ or not with the machine:
 | Symbolic links: refused without developer mode, and five fixtures differ where they are allowed | 5 |
 | File times: Windows keeps units of 100 ns, and keeps a time before 1970 | 3 |
 | The order of a folder's entries, or a drive that the machine has | 3 |
-| Not examined | 1 |
+| Opening a folder for writing gave "Permission denied" for "Is a directory" (`PrintFileConstructors`), since corrected | 1 |
 
 Of the five with symbolic links, the runner makes the links and the fixtures still differ. Only `FileAttributes548` was looked at: it changes permissions through an empty name, which the layer answers with "Function not implemented", and it prints permission bits that Windows does not keep. `Rewrite464Callbacks` gets `AccessDeniedException` where the JVM gets `FileAlreadyExistsException`, which may be how `mkdir`'s error is translated.
 

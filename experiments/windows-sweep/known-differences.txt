@@ -18,7 +18,6 @@ ForeignPaths                     prints a fact of the host
 HostFacts547                     prints a fact of the host
 JavaToolOptions                  prints a fact of the host
 LocaleSetCategoryFirst           the default locale is en_US here and en on the Linux JVM
-PrintFileConstructors            not examined
 ?RealNames548                    makes a symbolic link, which Windows allows only when elevated or in developer mode
 ?Rewrite464Callbacks             makes a symbolic link, which Windows allows only when elevated or in developer mode
 ScannerFind                      the default locale is en_US here and en on the Linux JVM

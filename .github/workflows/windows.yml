@@ -90,5 +90,7 @@ jobs:
         if: always()
         with:
           name: windows-results
-          path: pack/results.json
+          path: |
+            pack/results.json
+            pack/differences
           retention-days: 7
