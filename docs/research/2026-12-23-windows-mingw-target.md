@@ -130,7 +130,7 @@ The list had 32 fixtures then, of which 8 may differ or not with the machine:
 | The order of a folder's entries, or a drive that the machine has | 3 |
 | Opening a folder for writing gave "Permission denied" for "Is a directory" (`PrintFileConstructors`), since corrected | 1 |
 
-Of the five with symbolic links, the runner makes the links and the fixtures still differ. Only `FileAttributes548` was looked at: it changes permissions through an empty name, which the layer answers with "Function not implemented", and it prints permission bits that Windows does not keep. `Rewrite464Callbacks` gets `AccessDeniedException` where the JVM gets `FileAlreadyExistsException`, which may be how `mkdir`'s error is translated.
+The runner makes symbolic links, and the five fixtures still differed there. Their whole output, which the workflow now keeps, showed that links were not the cause, and showed six faults of the POSIX layer that are since corrected (`experiments/windows-sweep/README.md`, "Path errors"). What remains is the permission model, the case of names and the units of a file time.
 
 Also run by hand, and the same as the JVM: collection with a cycle forced on every allocation, `StackOverflowError` on the main thread and on tasks, and 2000 threads.
 

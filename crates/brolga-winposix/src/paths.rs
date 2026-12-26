@@ -8,20 +8,21 @@ use std::{ffi::CStr, mem, ptr};
 
 use libc::{c_char, c_int};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, CreateHardLinkW, DeleteFileW, FILE_ATTRIBUTE_DIRECTORY,
         FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FindClose,
         FindFirstFileW, FindNextFileW, GetFileAttributesW, GetFinalPathNameByHandleW,
-        INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_EXISTING, ReOpenFile,
-        RemoveDirectoryW, SetFileAttributesW, SetFileTime, WIN32_FIND_DATAW,
+        GetFullPathNameW, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+        OPEN_EXISTING, ReOpenFile, RemoveDirectoryW, SetFileAttributesW, SetFileTime,
+        WIN32_FIND_DATAW,
     },
 };
 
 use crate::{
-    errno::{fail, fail_win32},
+    errno::{errno_of, fail, fail_win32},
     file::{O_DIRECTORY, handle_of, open_wide, stat, stat_of_handle},
     mode_t,
 };
@@ -64,6 +65,106 @@ pub struct DIR {
     fd: c_int,
     path: Vec<u16>,
     entry: dirent,
+}
+
+/// The longest name of one entry, in UTF-16 units.
+const NAME_MAX: usize = 255;
+
+/// The shortest path that Windows may refuse in its plain form: a folder's path may have 248
+/// units, and a file's 260.
+const LONG_PATH: usize = 248;
+
+/// The `errno` for the Win32 error `code` of a call on `path`. Windows says only that a path is
+/// not found where POSIX says that a name is too long, or that a name before the last is a file.
+pub(crate) fn errno_at(path: &[u16], code: u32) -> c_int {
+    let error = errno_of(code);
+    if error != crate::ENOENT {
+        return error;
+    }
+    let names = path.strip_suffix(&[0]).unwrap_or(path);
+    if names
+        .split(|&unit| is_separator(unit))
+        .any(|name| name.len() > NAME_MAX)
+    {
+        return crate::ENAMETOOLONG;
+    }
+    if code != ERROR_PATH_NOT_FOUND {
+        return error;
+    }
+    // The nearest name above that exists decides.
+    let mut end = names.len();
+    loop {
+        while end > 0 && is_separator(names[end - 1]) {
+            end -= 1;
+        }
+        while end > 0 && !is_separator(names[end - 1]) {
+            end -= 1;
+        }
+        while end > 0 && is_separator(names[end - 1]) {
+            end -= 1;
+        }
+        if end == 0 {
+            return error;
+        }
+        let mut above = names[..end].to_vec();
+        above.push(0);
+        // SAFETY: `above` ends in a zero.
+        let attributes = unsafe { GetFileAttributesW(above.as_ptr()) };
+        if attributes != INVALID_FILE_ATTRIBUTES {
+            return if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                error
+            } else {
+                crate::ENOTDIR
+            };
+        }
+    }
+}
+
+/// Sets `errno` for a call on `path` from the calling thread's last Win32 error, and returns -1.
+pub(crate) fn fail_at<T: From<i8>>(path: &[u16]) -> T {
+    // SAFETY: Reads the thread's last error.
+    let code = unsafe { GetLastError() };
+    fail(errno_at(path, code))
+}
+
+/// `path`, which has no trailing zero, in the form in which Windows takes a path of any length:
+/// whole, with `\\?\` before it. A path that already has that form comes back as it is.
+fn long_form(path: Vec<u16>) -> Vec<u16> {
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    if path.starts_with(&prefix) {
+        return path;
+    }
+    let mut ended = path.clone();
+    ended.push(0);
+    let mut whole = vec![0u16; path.len() + 300];
+    loop {
+        // SAFETY: `ended` ends in a zero, and the buffer is this call's own, of the length given.
+        let length = unsafe {
+            GetFullPathNameW(
+                ended.as_ptr(),
+                whole.len() as u32,
+                whole.as_mut_ptr(),
+                ptr::null_mut(),
+            )
+        } as usize;
+        if length == 0 {
+            return path;
+        }
+        if length < whole.len() {
+            whole.truncate(length);
+            break;
+        }
+        whole.resize(length + 1, 0);
+    }
+    let share: Vec<u16> = r"\\".encode_utf16().collect();
+    let mut long = prefix;
+    if whole.starts_with(&share) {
+        long.extend(r"UNC\".encode_utf16());
+        long.extend_from_slice(&whole[share.len()..]);
+    } else {
+        long.extend_from_slice(&whole);
+    }
+    long
 }
 
 fn is_separator(unit: u16) -> bool {
@@ -207,6 +308,9 @@ pub(crate) unsafe fn wide_path_at(folder: c_int, path: *const c_char) -> Result<
         joined.extend_from_slice(&wide);
         wide = joined;
     }
+    if wide.len() >= LONG_PATH {
+        wide = long_form(wide);
+    }
     wide.push(0);
     Ok(wide)
 }
@@ -230,7 +334,7 @@ fn stat_wide(path: &[u16], follow: bool, out: &mut stat) -> c_int {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return fail_win32();
+        return fail_at(path);
     }
     let result = stat_of_handle(handle, out);
     // SAFETY: The handle is this call's own.
@@ -264,7 +368,7 @@ unsafe fn with_path(folder: c_int, path: *const c_char, call: impl FnOnce(&[u16]
     // SAFETY: The caller's path.
     match unsafe { wide_path_at(folder, path) } {
         Ok(path) if call(&path) != 0 => 0,
-        Ok(_) => fail_win32(),
+        Ok(path) => fail_at(&path),
         Err(error) => fail(error),
     }
 }
@@ -302,13 +406,18 @@ pub unsafe fn unlinkat(folder: c_int, path: *const c_char, flags: c_int) -> c_in
     // SAFETY: `path` ends in a zero.
     let attributes = unsafe { GetFileAttributesW(path.as_ptr()) };
     if attributes == INVALID_FILE_ATTRIBUTES {
-        return fail_win32();
+        return fail_at(&path);
     }
     let is_folder = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     let is_link = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     let as_folder = if flags & AT_REMOVEDIR != 0 {
         if !is_folder {
             return fail(crate::ENOTDIR);
+        }
+        // Windows removes the folder that `.` names, which POSIX refuses.
+        let names = &path[..path.len() - 1];
+        if names.rsplit(|&unit| is_separator(unit)).next() == Some(&[u16::from(b'.')]) {
+            return fail(crate::EINVAL);
         }
         true
     } else if is_folder && !is_link {
@@ -392,7 +501,7 @@ pub unsafe fn faccessat(folder: c_int, path: *const c_char, mode: c_int, _flags:
     // SAFETY: `path` ends in a zero.
     let attributes = unsafe { GetFileAttributesW(path.as_ptr()) };
     if attributes == INVALID_FILE_ATTRIBUTES {
-        return fail_win32();
+        return fail_at(&path);
     }
     let read_only =
         attributes & FILE_ATTRIBUTE_READONLY != 0 && attributes & FILE_ATTRIBUTE_DIRECTORY == 0;
@@ -421,7 +530,7 @@ fn open_listing(mut path: Vec<u16>, fd: c_int) -> *mut DIR {
         (FindFirstFileW(pattern.as_ptr(), &mut found), found)
     };
     if find == INVALID_HANDLE_VALUE {
-        fail_win32::<i8>();
+        fail_at::<i8>(&pattern);
         return ptr::null_mut();
     }
     path.push(0);

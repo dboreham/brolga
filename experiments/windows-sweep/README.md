@@ -43,6 +43,29 @@ first row after it was rerun alone. The new differences are file times (Windows 
 100 ns, and keeps a time before 1970), three more fixtures that make symbolic links, and one
 that takes `/x` for a folder that does not exist, where this machine has a drive `X:`.
 
+## Path errors
+
+The Windows runner may make symbolic links, so five fixtures run further there than from
+WSL 2. `sweep.py run` keeps what each differing fixture printed in `PACK/differences`, and the
+workflow uploads it. Read in full, the differences were not about links. Six were faults of
+the POSIX layer, corrected on 2026-12-26:
+
+| Call | Was | Is, as on Linux |
+| --- | --- | --- |
+| Any call on `file/a`, where `file` is a file | "No such file" | "Not a directory" |
+| Any call on a name longer than 255 | "No such file" | "File name too long" |
+| Any call on a path of 248 units or more | "No such file" | works: such a path goes to Windows whole, after `\\?\` |
+| Opening a folder for writing | "Permission denied", or "File exists" when elevated | "Is a directory" |
+| Making a new file where a dangling link is | made the link's target | "File exists" |
+| Removing the folder `d/.` | removed `d` | "Invalid argument" |
+
+The cases without links were compared with the JVM from WSL 2 and agree. The
+case with a link runs only on the runner.
+
+What still differs in those fixtures is Windows itself: a name is found whatever its case
+(`RealNames548`), a file has one read-only flag and no permission bits (`FilesCopyStream`,
+`FileAttributes548`), and a file time has units of 100 ns.
+
 ## The linker and the load address
 
 Whether Windows may load a program at an address it picks for each run (address space layout

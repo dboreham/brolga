@@ -9,8 +9,8 @@ use std::{mem, ptr, sync::Once};
 use libc::{c_char, c_int, c_uint, c_void, size_t, ssize_t};
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_FILE_EXISTS,
+        GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CREATE_NEW, CreateFileW, FILE_APPEND_DATA,
@@ -25,9 +25,9 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    errno::{errno_of, fail, fail_win32, set_errno},
+    errno::{fail, fail_win32, set_errno},
     mode_t, off_t,
-    paths::{AT_FDCWD, wide_path_at},
+    paths::{AT_FDCWD, errno_at, wide_path_at},
     signals::{MaskedWait, sigset_t},
     time::{CLOCK_MONOTONIC, clock_gettime},
     timespec,
@@ -199,7 +199,9 @@ pub(crate) fn open_wide(path: &[u16], flags: c_int, _mode: mode_t) -> c_int {
         (false, _, false) => OPEN_EXISTING,
     };
     let mut attributes = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS;
-    if flags & O_NOFOLLOW != 0 {
+    // A file that must be new is not made through a link, as `O_EXCL` has it.
+    let new = creates && flags & libc::O_EXCL != 0;
+    if flags & O_NOFOLLOW != 0 || new {
         attributes |= FILE_FLAG_OPEN_REPARSE_POINT;
     }
     // SAFETY: `path` ends in a zero, and the other arguments are plain values.
@@ -217,17 +219,22 @@ pub(crate) fn open_wide(path: &[u16], flags: c_int, _mode: mode_t) -> c_int {
     if handle == INVALID_HANDLE_VALUE {
         // SAFETY: Reads the thread's last error.
         let code = unsafe { GetLastError() };
-        // Windows refuses to replace or empty a folder as it would a file it may not write.
-        let writes_folder =
-            code == ERROR_ACCESS_DENIED && !path_only && flags & O_ACCMODE != libc::O_RDONLY && {
+        // Windows refuses to make, replace or empty a file where a folder is, with an error
+        // that depends on what the process may do.
+        let refused = matches!(
+            code,
+            ERROR_ACCESS_DENIED | ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS
+        );
+        let over_folder =
+            refused && !path_only && (new || flags & O_ACCMODE != libc::O_RDONLY) && {
                 // SAFETY: `path` ends in a zero.
                 let found = unsafe { GetFileAttributesW(path.as_ptr()) };
                 found != INVALID_FILE_ATTRIBUTES && found & FILE_ATTRIBUTE_DIRECTORY != 0
             };
-        return fail(if writes_folder {
-            crate::EISDIR
-        } else {
-            errno_of(code)
+        return fail(match (over_folder, new) {
+            (true, true) => crate::EEXIST,
+            (true, false) => crate::EISDIR,
+            (false, _) => errno_at(path, code),
         });
     }
     // SAFETY: A zeroed record is valid, and the call fills it for the handle just opened.
