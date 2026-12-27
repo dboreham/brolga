@@ -10,6 +10,7 @@ use std::{
     ffi::OsString,
     io,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use cranelift_module::DataDescription;
@@ -23,7 +24,7 @@ use crate::{CompilerError, Symbols};
 /// Every system whose binaries brolgac can read.
 const ALL: [&dyn Platform; 3] = [&linux::Linux, &MacOs, &Windows];
 
-/// The system the compiler runs on, which is the one it builds for.
+/// The system the compiler runs on.
 pub(crate) fn host() -> &'static dyn Platform {
     #[cfg(target_os = "linux")]
     return &linux::Linux;
@@ -31,32 +32,74 @@ pub(crate) fn host() -> &'static dyn Platform {
     return &MacOs;
 }
 
-/// The variable that names a system to build for other than the one the compiler runs on.
-pub const TARGET_VARIABLE: &str = "BROLGAC_TARGET";
+/// A machine and system a build can be for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The machine and system the compiler runs on.
+    Host,
+    /// Windows on x86-64, linked with MinGW-w64.
+    WindowsX64,
+}
 
-/// The one value [`TARGET_VARIABLE`] takes: Windows on x86-64, linked with MinGW-w64.
-pub const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnu";
+impl Target {
+    /// Every target of this compiler. The code generator has the machine it runs on and no
+    /// other, so only a compiler on x86-64 builds for Windows.
+    pub fn all() -> &'static [Target] {
+        if cfg!(target_arch = "x86_64") {
+            &[Target::Host, Target::WindowsX64]
+        } else {
+            &[Target::Host]
+        }
+    }
 
-/// Whether the build is for Windows and not for the system the compiler runs on.
-///
-/// # Panics
-/// When [`TARGET_VARIABLE`] names anything else.
-pub(crate) fn targets_windows() -> bool {
-    match std::env::var(TARGET_VARIABLE) {
-        Err(_) => false,
-        Ok(name) if name == WINDOWS_TARGET => true,
-        Ok(name) => panic!("{TARGET_VARIABLE} is {name}, and only {WINDOWS_TARGET} is known"),
+    /// The name `--target` takes and the settings record gives.
+    pub fn name(self) -> String {
+        match self {
+            Target::Host => target_lexicon::HOST.to_string(),
+            Target::WindowsX64 => "x86_64-pc-windows-gnu".to_owned(),
+        }
+    }
+
+    /// The target with that name, if this compiler builds for it.
+    pub fn named(name: &str) -> Option<Target> {
+        Self::all().iter().copied().find(|t| t.name() == name)
     }
 }
 
-/// The system the build is for: the one the compiler runs on, unless [`TARGET_VARIABLE`] names
-/// another.
+/// What the build is for, once [`select`] has said so.
+static SELECTED: OnceLock<Target> = OnceLock::new();
+
+/// Sets what every build of this process is for. Without it they are for [`Target::Host`].
+///
+/// # Panics
+/// When the process already builds for another target.
+pub fn select(target: Target) {
+    let selected = *SELECTED.get_or_init(|| target);
+    assert_eq!(selected, target, "one process builds for one target");
+}
+
+/// What the build is for.
+pub fn selected() -> Target {
+    SELECTED.get().copied().unwrap_or(Target::Host)
+}
+
+/// Whether the build is for Windows and not for the system the compiler runs on.
+pub(crate) fn targets_windows() -> bool {
+    selected() == Target::WindowsX64
+}
+
+/// The system the build is for.
 pub(crate) fn target() -> &'static dyn Platform {
     if targets_windows() { &Windows } else { host() }
 }
 
 /// The system whose binaries have the format `format`.
 pub(crate) fn of_binary(format: BinaryFormat) -> Option<&'static dyn Platform> {
+    // A Windows program is a PE image, whose object files are COFF.
+    let format = match format {
+        BinaryFormat::Pe => BinaryFormat::Coff,
+        other => other,
+    };
     ALL.into_iter().find(|p| p.binary_format() == format)
 }
 

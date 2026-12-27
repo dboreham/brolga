@@ -4,6 +4,15 @@
 use std::ptr;
 
 use libc::{c_char, c_int, c_void, size_t, time_t};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HANDLE},
+    Security::TOKEN_QUERY,
+    System::{
+        Threading::{GetCurrentProcess, OpenProcessToken},
+        WindowsProgramming::GetUserNameW,
+    },
+    UI::Shell::GetUserProfileDirectoryW,
+};
 
 use crate::{c_long, timespec};
 
@@ -217,11 +226,45 @@ pub unsafe fn getegid() -> gid_t {
     0
 }
 
-/// No user database is read: the result is null with no error, as for an unknown id.
-/// The one user there is: the name from `USERNAME` and the home folder from `USERPROFILE`, as
-/// a program sees that folder ([`crate::posix_path`]). Windows sets both for every process of
-/// a signed-in user. No entry when either is missing or
-/// does not fit.
+/// The name of the user the process runs as, as Windows gives it.
+fn account_name() -> Option<String> {
+    // The longest user name (`UNLEN`) and its end.
+    let mut name = [0u16; 257];
+    let mut length = name.len() as u32;
+    // SAFETY: `name` has room for `length` units, and the call writes the count it used.
+    if unsafe { GetUserNameW(name.as_mut_ptr(), &mut length) } == 0 {
+        return None;
+    }
+    // The count includes the end.
+    String::from_utf16(&name[..(length as usize).saturating_sub(1)]).ok()
+}
+
+/// The profile folder of the user the process runs as, in Windows's own form.
+fn profile_folder() -> Option<String> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: The process's own handle, and an out-pointer of this call.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    // The longest path in this form (`MAX_PATH`).
+    let mut folder = [0u16; 260];
+    let mut length = folder.len() as u32;
+    // SAFETY: `token` is open, and `folder` has room for `length` units.
+    let found = unsafe { GetUserProfileDirectoryW(token, folder.as_mut_ptr(), &mut length) };
+    // SAFETY: `token` is this call's own and is not used again.
+    unsafe { CloseHandle(token) };
+    if found == 0 {
+        return None;
+    }
+    // The count includes the end.
+    String::from_utf16(&folder[..(length as usize).saturating_sub(1)]).ok()
+}
+
+/// No user database is read: every id is the one user the process runs as. The name is
+/// `USERNAME` when the environment has one, as on the JVM, and otherwise the account's. The
+/// home folder is the account's profile folder whatever the environment says, as a program sees
+/// that folder ([`crate::posix_path`]). The result is null with no error, as for an unknown id,
+/// when Windows gives neither.
 pub unsafe fn getpwuid_r(
     _uid: uid_t,
     entry: *mut passwd,
@@ -231,11 +274,10 @@ pub unsafe fn getpwuid_r(
 ) -> c_int {
     // SAFETY: The caller's out-pointer.
     unsafe { *result = ptr::null_mut() };
-    let set = |value: Result<String, std::env::VarError>| value.ok().filter(|v| !v.is_empty());
-    let (Some(user), Some(home)) = (
-        set(std::env::var("USERNAME")),
-        set(std::env::var("USERPROFILE")),
-    ) else {
+    let named = std::env::var("USERNAME")
+        .ok()
+        .filter(|name| !name.is_empty());
+    let (Some(user), Some(home)) = (named.or_else(account_name), profile_folder()) else {
         return 0;
     };
     let home = crate::posix_path(&home);

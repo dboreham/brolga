@@ -20,7 +20,7 @@ mod no_switch;
 pub mod opt;
 mod output;
 pub mod perf;
-mod platform;
+pub mod platform;
 pub mod program_facts;
 pub mod project;
 pub mod reach;

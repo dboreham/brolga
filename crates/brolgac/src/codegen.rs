@@ -289,8 +289,9 @@ impl ObjectTarget {
     /// Windows on x86-64, at the baseline level whatever the machine the compiler runs on has.
     fn windows_x64(verify_codegen: VerifyCodegen) -> Result<Self, CompilerError> {
         let codegen_error = |e| CompilerError::Codegen(format!("{e}"));
-        let mut builder = cranelift_codegen::isa::lookup_by_name(platform::WINDOWS_TARGET)
-            .map_err(codegen_error)?;
+        let mut builder =
+            cranelift_codegen::isa::lookup_by_name(&platform::Target::WindowsX64.name())
+                .map_err(codegen_error)?;
         builder
             .enable(TargetCpu::Baseline.name())
             .map_err(|e| CompilerError::Codegen(e.to_string()))?;

@@ -12,7 +12,7 @@ gcc -shared -fPIC -O1 -o libprobe.so probe.c
 x86_64-w64-mingw32-gcc -shared -O1 -o probe.dll probe.c
 javac -d classes Calls.java
 java --enable-native-access=ALL-UNNAMED -cp classes Calls ./libprobe.so > jvm.out
-BROLGAC_TARGET=x86_64-pc-windows-gnu brolgac -cp classes --main Calls \
+brolgac -cp classes --main Calls --target=x86_64-pc-windows-gnu \
     --runtime=target/x86_64-pc-windows-gnu/release/libbrolga_rt.a -o calls.exe
 ./calls.exe probe.dll | diff - jvm.out
 ```

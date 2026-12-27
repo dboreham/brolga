@@ -17,9 +17,9 @@ use crate::{CompilerError, Symbols, project};
 
 pub(crate) struct Windows;
 
-/// Holds the settings record. An image's section header keeps eight bytes of a name, and GNU ld
-/// writes a longer one to the string table, where `object` finds it.
-const SETTINGS_SECTION: &str = ".brolga.settings";
+/// Holds the settings record. An image's section header keeps eight bytes of a name, and a
+/// stripped program has no string table for a longer one.
+const SETTINGS_SECTION: &str = ".brolga";
 
 /// The main thread's stack. Windows fixes it when the program starts, so it holds the largest
 /// stack a program may ask for without the linker's help: the default stack and the runtime's

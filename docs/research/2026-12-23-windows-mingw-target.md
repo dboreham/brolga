@@ -31,7 +31,7 @@ Issue #486 chose the MSVC toolchain and left MinGW as a possible second option. 
 | Experiments and their findings | `experiments/windows-*/` | five folders, each with a README |
 | A workflow that builds the fixtures on Linux and runs them on Windows | `.github/workflows/windows.yml` | new |
 
-The target is chosen by the environment variable `BROLGAC_TARGET=x86_64-pc-windows-gnu`, with the runtime archive given by `--runtime`. That is a stopgap: a real option has to be classified and named by the owner. The linker is `x86_64-w64-mingw32-gcc`, with `-static`, `--gc-sections` and a 16 MB stack.
+The target is chosen by the option `--target=x86_64-pc-windows-gnu`, which the owner decided on 2026-12-27 (#486), with the runtime archive given by `--runtime`. The settings record names the target. The linker is `x86_64-w64-mingw32-gcc`, with `-static`, `--gc-sections` and a 16 MB stack.
 
 Toolchain: Ubuntu 24.04's `mingw-w64` (GCC 13, GNU ld 2.41.90), Rust 1.101.0 with the `x86_64-pc-windows-gnu` target (1.100.1 before the merge), JDK 25.0.5, Windows 11 build 26300 by hand and Windows Server 2025 in the workflow.
 
@@ -159,7 +159,7 @@ After the merge, on 2026-12-25 and 26: `cargo fmt --check`, clippy for the works
 | FAIL | static, asan, corpus-run |
 | SKIP | compile-budget (`perf` is not installed) |
 
-- **static** fails on one thing, which is the owner's to settle: `public_surface.py` reports three environment variables that `tests/public-surface.toml` does not list, `BROLGAC_TARGET`, `USERNAME` and `USERPROFILE`. They were left unlisted.
+- **static** fails on one thing, which is the owner's to settle: `public_surface.py` reports one environment variable that `tests/public-surface.toml` does not list, `USERNAME`. A program reads it for `user.name`, as a Windows JVM does; `user.home` comes from Windows and not from `USERPROFILE`, also as on the JVM (probed with JDK 21 on 2026-12-27).
 - **asan** fails one test, `runtime::limit_settings_follow_the_environment`: with a stack limit of 2^48 bytes, AddressSanitizer stops at start-up with "Shadow memory range interleaves with an existing memory mapping". The same test fails the same way on unmodified `main` on this machine, so it is the machine and not this work.
 - **corpus-run** differs from its baseline in one line, the JDK's version string, which ends in `LTS` for the Temurin build used here.
 

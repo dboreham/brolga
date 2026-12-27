@@ -82,11 +82,10 @@ def one(name, out, out_pack=None):
     linux = run([str(work / "linux")], work)
     if linux[:2] != jvm[:2]:
         return {"name": name, "result": "skip", "why": "the Linux build differs from the JVM as run here"}
-    env = dict(os.environ, BROLGAC_TARGET=TARGET)
     built = run(
-        [str(BROLGAC), "-cp", str(classes), "--main", name, f"--runtime={WINDOWS_RUNTIME}",
-         "-o", str(work / "windows.exe")],
-        work, env,
+        [str(BROLGAC), "-cp", str(classes), "--main", name, f"--target={TARGET}",
+         f"--runtime={WINDOWS_RUNTIME}", "-o", str(work / "windows.exe")],
+        work,
     )
     if built[0] != 0:
         detail = built[2].decode(errors="replace")

@@ -44,6 +44,7 @@ pub enum CliOption {
     MaxHeap,
     StackSize,
     OptJava,
+    Target,
     TargetCpu,
     TrapProofs,
     NoStrip,
@@ -113,7 +114,7 @@ impl ValueKind {
 }
 
 impl CliOption {
-    pub const ALL: [CliOption; 40] = [
+    pub const ALL: [CliOption; 41] = [
         CliOption::Classpath,
         CliOption::Jar,
         CliOption::Main,
@@ -136,6 +137,7 @@ impl CliOption {
         CliOption::MaxHeap,
         CliOption::StackSize,
         CliOption::OptJava,
+        CliOption::Target,
         CliOption::TargetCpu,
         CliOption::TrapProofs,
         CliOption::NoStrip,
@@ -181,6 +183,7 @@ impl CliOption {
             CliOption::MaxHeap => &["--max-heap"],
             CliOption::StackSize => &["--stack-size"],
             CliOption::OptJava => &["--opt-java"],
+            CliOption::Target => &["--target"],
             CliOption::TargetCpu => &["--target-cpu"],
             CliOption::TrapProofs => &["--trap-proofs"],
             CliOption::NoStrip => &["--no-strip"],
@@ -210,6 +213,7 @@ impl CliOption {
             | CliOption::StackSize
             | CliOption::Throws
             | CliOption::Why
+            | CliOption::Target
             | CliOption::Jobs => ValueKind::Free,
             CliOption::SizeDrivers => ValueKind::InlineCount,
             CliOption::Classpath

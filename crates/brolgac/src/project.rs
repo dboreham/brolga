@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     codegen::TargetCpu,
     lowering::{Assertions, Limits, ProgramSettings},
-    platform,
+    platform::{self, Target},
     resources::ResourceSelection,
 };
 
@@ -365,16 +365,17 @@ impl Project {
     }
 
     /// The settings record a binary carries: the compiler version, whether a project file
-    /// applied, the CPU level the code needs, every setting as written with `main` as the build
+    /// applied, the target and the CPU level the code needs, every setting as written with `main` as the build
     /// resolved it, and the overrides. A class path entry that is absolute or climbs out with `..` appears as its
     /// last component. So the record holds no time and no path of the machine that built it,
     /// and the same sources with the same settings carry the same bytes wherever they live.
-    pub fn record(&self, main: Option<&str>, target_cpu: TargetCpu) -> String {
+    pub fn record(&self, main: Option<&str>, target: Target, target_cpu: TargetCpu) -> String {
         #[derive(Serialize)]
         #[serde(rename_all = "kebab-case")]
         struct Record<'a> {
             compiler: &'a str,
             project_file: bool,
+            target: String,
             target_cpu: &'a str,
             program: ProgramTable,
             #[serde(skip_serializing_if = "<[Override]>::is_empty")]
@@ -391,6 +392,7 @@ impl Project {
         toml::to_string(&Record {
             compiler: concat!("brolgac ", env!("CARGO_PKG_VERSION")),
             project_file: self.file.is_some(),
+            target: target.name(),
             target_cpu: target_cpu.name(),
             program,
             overrides: &overrides,
@@ -413,7 +415,7 @@ pub fn read_record(path: &Path) -> Result<String, ProjectError> {
     };
     let file = object::File::parse(&*bytes).map_err(|e| invalid(e.to_string()))?;
     let name = platform::of_binary(file.format())
-        .ok_or_else(|| invalid("not a Linux or macOS binary".to_owned()))?
+        .ok_or_else(|| invalid("not a Linux, macOS or Windows binary".to_owned()))?
         .settings_section();
     let section = file
         .section_by_name(name)
@@ -563,7 +565,7 @@ mod tests {
         );
         assert!(
             !project
-                .record(None, TargetCpu::Baseline)
+                .record(None, Target::Host, TargetCpu::Baseline)
                 .contains("overrides")
         );
     }
@@ -601,10 +603,16 @@ mod tests {
             assertions: Some(true),
             ..Default::default()
         };
-        let a = Project::resolve(Some(("/x/brolga.toml".into(), file.clone())), &cli)
-            .record(Some("Foo"), TargetCpu::Baseline);
-        let b = Project::resolve(Some(("/y/brolga.toml".into(), file)), &cli)
-            .record(Some("Foo"), TargetCpu::Baseline);
+        let a = Project::resolve(Some(("/x/brolga.toml".into(), file.clone())), &cli).record(
+            Some("Foo"),
+            Target::Host,
+            TargetCpu::Baseline,
+        );
+        let b = Project::resolve(Some(("/y/brolga.toml".into(), file)), &cli).record(
+            Some("Foo"),
+            Target::Host,
+            TargetCpu::Baseline,
+        );
         assert_eq!(a, b, "the record holds no path of the file itself");
         assert!(
             !a.contains("/x") && a.contains("classpath = [\"build\"]"),
@@ -612,6 +620,18 @@ mod tests {
         );
         assert!(a.contains("main = \"Foo\""), "{a}");
         assert!(a.contains("[[overrides]]"), "{a}");
+    }
+
+    #[test]
+    fn the_record_names_the_target() {
+        let project = Project::resolve(None, &ProgramTable::default());
+        for &target in Target::all() {
+            let record = project.record(None, target, TargetCpu::Baseline);
+            assert!(
+                record.contains(&format!("target = \"{}\"", target.name())),
+                "{record}"
+            );
+        }
     }
 
     #[test]
@@ -624,12 +644,12 @@ mod tests {
         };
         assert!(
             project
-                .record(None, TargetCpu::Baseline)
+                .record(None, Target::Host, TargetCpu::Baseline)
                 .contains(&format!("target-cpu = \"{baseline}\"")),
         );
         assert!(
             project
-                .record(None, TargetCpu::Native)
+                .record(None, Target::Host, TargetCpu::Native)
                 .contains("target-cpu = \"native\""),
         );
     }
@@ -641,8 +661,11 @@ mod tests {
             classpath: Some(vec!["/home/someone/app/build".into(), "./out".into()]),
             ..Default::default()
         };
-        let record = Project::resolve(Some(("/x/brolga.toml".into(), file)), &cli)
-            .record(None, TargetCpu::Baseline);
+        let record = Project::resolve(Some(("/x/brolga.toml".into(), file)), &cli).record(
+            None,
+            Target::Host,
+            TargetCpu::Baseline,
+        );
         assert!(
             record.contains("classpath = [\"build\", \"./out\"]"),
             "{record}"

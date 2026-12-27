@@ -30,6 +30,12 @@ names = [
 
 [[approved]]
 sort = "option"
+by = "#486"
+why = "The machine and system a program is built for."
+names = ["--target"]
+
+[[approved]]
+sort = "option"
 by = "0007"
 names = [
     "--trap-proofs",
