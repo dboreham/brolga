@@ -6,7 +6,7 @@ index 0a85972..a6d4fca 100644
          }
          synchronized (whole) {
              Object[] now = array;
--            if (!sameElements(a, now) && indexOf(e, now, 0, now.length) >= 0) {
+-            if (!sameElements(a, now) && find(e, now, 0, now.length) >= 0) {
 -                return false;
 -            }
              Object[] next = Arrays.copyOf(now, now.length + 1);

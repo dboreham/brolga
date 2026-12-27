@@ -1023,18 +1023,15 @@ public final class String implements Serializable, Comparable<String>, CharSeque
 
     // brolgac: formatting goes through java.util.Formatter.
     public static String format(String format, Object... args) {
-        java.util.Formatter.__jrtDates();
-        return __jrtFormat(format, args);
+        return new java.util.Formatter().format(format, args).toString();
     }
 
     public static String format(java.util.Locale l, String format, Object... args) {
-        java.util.Formatter.__jrtDates();
-        return __jrtFormat(l, format, args);
+        return new java.util.Formatter(l).format(format, args).toString();
     }
 
     public String formatted(Object... args) {
-        java.util.Formatter.__jrtDates();
-        return __jrtFormatted(args);
+        return new java.util.Formatter().format(this, args).toString();
     }
 
     public static String __jrtFormat(String format, Object... args) {

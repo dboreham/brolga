@@ -140,7 +140,7 @@ def memory(theme, runs, title):
 
 
 def limits(theme, results, title):
-    """The most requests a second each server answers, as bars for one and four cores."""
+    """The maximum throughput of each server, as bars for one and four cores."""
     c = Chart(theme, title, 1)
     groups = [("One core", "one"), ("Four cores", "four")]
     y = c.legend(NAMES, 20) + 24
@@ -194,7 +194,7 @@ def main():
     out = pathlib.Path(sys.argv[2])
     for theme in THEMES:
         (out / f"http-limit-{theme}.svg").write_text(
-            limits(theme, results["limits"], "Most requests a second an HTTP server answers"))
+            limits(theme, results["limits"], "Maximum throughput of an HTTP server"))
         (out / f"http-full-load-four-{theme}.svg").write_text(
             full_load(theme, results["full_load"]["four"], "Requests a second over memory of an HTTP server on four cores"))
         for cores in ("one", "four"):

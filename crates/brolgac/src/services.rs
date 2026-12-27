@@ -1034,6 +1034,8 @@ mod tests {
                         "java.time.chrono.Chronology",
                         "java.nio.file.spi.FileTypeDetector",
                         "com.sun.net.httpserver.spi.HttpServerProvider",
+                        "java.net.spi.URLStreamHandlerProvider",
+                        "java.net.ContentHandlerFactory",
                         "java.lang.System$LoggerFinder",
                     ]
                 );

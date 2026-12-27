@@ -43,12 +43,17 @@ final class Connection implements Runnable, ByteSource {
     private int from;
     private int to;
     private int state = PARKED;
+    /** While a rest is read away: when it has to be done, and how many bytes it may still take. */
+    private long deadline;
+    private long allowed = -1;
     /** Whether an exchange has it. */
     private boolean taken = true;
     /** Whether that exchange's request is going out, before which nothing can answer it. */
     private boolean asked = true;
     private boolean closed;
     private IOException failure;
+    /** How long it may stay idle in its pool; its owner may set another before release. */
+    int idleMillis;
     /** The selector was asked for the request, and is not asked again for its socket. */
     private static final class Channel extends Socket implements SocksCheck.Direct {}
 
@@ -56,6 +61,7 @@ final class Connection implements Runnable, ByteSource {
         this.pool = pool;
         this.key = key;
         this.label = label;
+        idleMillis = pool.idleMillis;
     }
 
     /** Makes the socket, which takes a file descriptor. It can fail where no connect has been tried. */
@@ -99,7 +105,7 @@ final class Connection implements Runnable, ByteSource {
                 if (closed) {
                     return;
                 }
-                socket.setSoTimeout(taken ? 0 : pool.idleMillis);
+                socket.setSoTimeout(taken ? 0 : idleMillis);
             } finally {
                 lock.unlock();
             }
@@ -205,14 +211,33 @@ final class Connection implements Runnable, ByteSource {
 
     /** Waits for the first bytes of an answer; false if the stream ends instead. */
     boolean awaitAnswer() throws IOException {
+        return awaitAnswer(0);
+    }
+
+    /** As above, waiting at most {@code millis} for the first byte and each read after it. */
+    boolean awaitAnswer(int millis) throws IOException {
+        boolean interrupted = false;
         lock.lock();
         try {
+            long left = millis * 1_000_000L;
             while (state == PARKED && !closed) {
-                changed.awaitUninterruptibly();
+                if (millis == 0) {
+                    changed.awaitUninterruptibly();
+                } else if (left <= 0) {
+                    throw new SocketTimeoutException("Read timed out");
+                } else {
+                    long from = System.nanoTime();
+                    try {
+                        changed.awaitNanos(left);
+                    } catch (InterruptedException kept) {
+                        interrupted = true;
+                    }
+                    left -= System.nanoTime() - from;
+                }
             }
             if (state == ANSWERING) {
                 // The idle time limit is the pool's and not the answer's.
-                socket.setSoTimeout(0);
+                socket.setSoTimeout(millis);
                 return true;
             }
             if (failure != null) {
@@ -221,7 +246,20 @@ final class Connection implements Runnable, ByteSource {
             return false;
         } finally {
             lock.unlock();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
+    }
+
+    /** The time limit of each read of an answer that has begun, in milliseconds, 0 for none. */
+    void readLimit(int millis) throws IOException {
+        socket.setSoTimeout(millis);
+    }
+
+    /** How many bytes of an answer that has begun can be read without waiting. */
+    int available() throws IOException {
+        return to - from + input.available();
     }
 
     /**
@@ -229,6 +267,7 @@ final class Connection implements Runnable, ByteSource {
      * past the answer are never the next one's: they end the connection.
      */
     void release() {
+        allowed = -1;
         boolean extra;
         try {
             extra = from < to || input.available() > 0;
@@ -257,7 +296,23 @@ final class Connection implements Runnable, ByteSource {
         }
     }
 
+    /**
+     * Bounds all reading until {@link #release}: it has {@code millis} in total and at most
+     * {@code bytes}, whatever they frame, and an {@code IOException} ends it.
+     */
+    void bound(int millis, long bytes) {
+        deadline = System.nanoTime() + millis * 1_000_000L;
+        allowed = bytes;
+    }
+
     private boolean fill() throws IOException {
+        if (allowed >= 0) {
+            long left = (deadline - System.nanoTime()) / 1_000_000;
+            if (left <= 0 || allowed == 0) {
+                throw new IOException("The rest of the body is too long to read away");
+            }
+            socket.setSoTimeout((int) left);
+        }
         if (from < to) {
             return true;
         }
@@ -272,7 +327,13 @@ final class Connection implements Runnable, ByteSource {
 
     @Override
     public int read() throws IOException {
-        return fill() ? buffer[from++] & 0xff : -1;
+        if (!fill()) {
+            return -1;
+        }
+        if (allowed > 0) {
+            allowed--;
+        }
+        return buffer[from++] & 0xff;
     }
 
     @Override
@@ -281,6 +342,10 @@ final class Connection implements Runnable, ByteSource {
             return -1;
         }
         int count = Math.min(len, to - from);
+        if (allowed >= 0) {
+            count = (int) Math.min(count, allowed);
+            allowed -= count;
+        }
         System.arraycopy(buffer, from, b, off, count);
         from += count;
         return count;

@@ -20,15 +20,38 @@
 
 package java.net;
 
+import java.io.IOException;
 import java.util.Locale;
 import java.util.Objects;
 
-/**
- * What a {@link URL} asks of its protocol. The members that open a connection or name a
- * {@code java.net.InetAddress} are not here, so hosts compare by name.
- */
+/** What a {@link URL} asks of its protocol. No host is resolved to compare or hash a URL. */
 public abstract class URLStreamHandler {
     public URLStreamHandler() {
+    }
+
+    protected abstract URLConnection openConnection(URL u) throws IOException;
+
+    protected URLConnection openConnection(URL u, Proxy p) throws IOException {
+        if (u == null) {
+            throw new IllegalArgumentException("null url");
+        }
+        if (p == null) {
+            throw new IllegalArgumentException("null proxy");
+        }
+        throw new UnsupportedOperationException("Method not implemented.");
+    }
+
+    /** The address of the URL's host, or null. {@link #equals} and {@link #hashCode} do not ask. */
+    protected InetAddress getHostAddress(URL u) {
+        String host = u.getHost();
+        if (host == null || host.isEmpty()) {
+            return null;
+        }
+        try {
+            return InetAddress.getByName(host);
+        } catch (UnknownHostException e) {
+            return null;
+        }
     }
 
     /**

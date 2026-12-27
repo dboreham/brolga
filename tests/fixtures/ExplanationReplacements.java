@@ -271,7 +271,8 @@ public class ExplanationReplacements {
 
     // BEGIN replacement: URIAndURL
     static void exampleURIAndURL() throws Exception {
-        System.out.println(java.net.URI.create("https://example.com/data.bin").toURL().getPath());
+        java.net.URLConnection connection = java.net.URI.create("http://localhost:8080/").toURL().openConnection();
+        connection.setUseCaches(false);
     }
     // END replacement: URIAndURL
 

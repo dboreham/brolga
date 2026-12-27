@@ -15,7 +15,7 @@
 
 `Option.SHOW_HIDDEN_FRAMES` exists and adds no frames. The API documentation lets a JVM hide frames that are specific to its implementation, and the option shows them. Here there are none to show.
 
-The library's own helper methods, whose names begin with `__jrt`, never appear in a trace or a walk. That holds in every program, so a trace doesn't depend on what the optimizer did.
+No trace or walk shows the name of a library method that begins with `__jrt`; a program's own methods keep their names. A library method that stands for one the source calls appears under that method's name and descriptor, such as `String.<init>` for `new String(...)`. Every other one is left out. That holds in every program, so a trace doesn't depend on what the optimizer did.
 
 ## Evidence
 

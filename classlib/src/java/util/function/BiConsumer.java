@@ -19,11 +19,15 @@
  */
 package java.util.function;
 
+import java.util.Objects;
+
 @FunctionalInterface
 public interface BiConsumer<T, U> {
     void accept(T t, U u);
 
+    // brolgac: a null argument is refused at the call.
     default BiConsumer<T, U> andThen(BiConsumer<? super T, ? super U> after) {
+        Objects.requireNonNull(after);
         return (t, u) -> {
             this.accept(t, u);
             after.accept(t, u);

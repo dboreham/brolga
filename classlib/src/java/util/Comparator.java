@@ -37,7 +37,9 @@ public interface Comparator<T> {
         return (a, b) -> compare(b, a);
     }
 
+    // brolgac: the factories and combining methods here refuse a null argument at the call.
     default Comparator<T> thenComparing(Comparator<? super T> other) {
+        Objects.requireNonNull(other);
         return (a, b) -> {
             int r = compare(a, b);
             if (r == 0) {
@@ -54,6 +56,7 @@ public interface Comparator<T> {
 
     default <U extends Comparable<? super U>> Comparator<T> thenComparing(
             Function<? super T, ? extends U> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
         return (a, b) -> {
             int r = compare(a, b);
             if (r == 0) {
@@ -66,6 +69,7 @@ public interface Comparator<T> {
     }
 
     default Comparator<T> thenComparingInt(ToIntFunction<? super T> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
         return (a, b) -> {
             int r = compare(a, b);
             if (r == 0) {
@@ -76,6 +80,7 @@ public interface Comparator<T> {
     }
 
     default Comparator<T> thenComparingLong(ToLongFunction<? super T> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
         return (a, b) -> {
             int r = compare(a, b);
             if (r == 0) {
@@ -86,6 +91,7 @@ public interface Comparator<T> {
     }
 
     default Comparator<T> thenComparingDouble(ToDoubleFunction<? super T> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
         return (a, b) -> {
             int r = compare(a, b);
             if (r == 0) {
@@ -97,11 +103,14 @@ public interface Comparator<T> {
 
     static <T, U> Comparator<T> comparing(Function<? super T, ? extends U> keyExtractor,
             Comparator<? super U> keyComparator) {
+        Objects.requireNonNull(keyExtractor);
+        Objects.requireNonNull(keyComparator);
         return (a, b) -> keyComparator.compare(keyExtractor.apply(a), keyExtractor.apply(b));
     }
 
     static <T, U extends Comparable<? super U>> Comparator<T> comparing(
             Function<? super T, ? extends U> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
         return (a, b) -> {
             U k = keyExtractor.apply(a);
             U m = keyExtractor.apply(b);
@@ -117,23 +126,29 @@ public interface Comparator<T> {
         return Collections.reverseOrder();
     }
 
+    // brolgac: a null comparator counts all non-null values as equal, in nullsLast too.
     static <T> Comparator<T> nullsFirst(Comparator<? super T> comparator) {
-        return (a, b) -> a == null && b == null ? 0 : a == null ? -1 : b == null ? 1 : comparator.compare(a, b);
+        return (a, b) -> a == null && b == null ? 0 : a == null ? -1 : b == null ? 1
+                : comparator == null ? 0 : comparator.compare(a, b);
     }
 
     static <T> Comparator<T> nullsLast(Comparator<? super T> comparator) {
-        return (a, b) -> a == null && b == null ? 0 : a == null ? 1 : b == null ? -1 : comparator.compare(a, b);
+        return (a, b) -> a == null && b == null ? 0 : a == null ? 1 : b == null ? -1
+                : comparator == null ? 0 : comparator.compare(a, b);
     }
 
     static <T> Comparator<T> comparingInt(ToIntFunction<? super T> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
         return (a, b) -> Integer.compare(keyExtractor.applyAsInt(a), keyExtractor.applyAsInt(b));
     }
 
     static <T> Comparator<T> comparingLong(ToLongFunction<? super T> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
         return (a, b) -> Long.compare(keyExtractor.applyAsLong(a), keyExtractor.applyAsLong(b));
     }
 
     static <T> Comparator<T> comparingDouble(ToDoubleFunction<? super T> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
         return (a, b) -> Double.compare(keyExtractor.applyAsDouble(a), keyExtractor.applyAsDouble(b));
     }
 }

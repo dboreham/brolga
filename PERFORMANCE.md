@@ -90,7 +90,9 @@ brolgac also builds its class library once after it is installed, which took 3.9
 
 A small shop on the JDK's own HTTP server, measured on 2026-12-26. Every request looks up 60 products, sorts them and answers with JSON. Native Image runs three times here: built by the Community Edition, by Oracle GraalVM, and by Oracle GraalVM with profile-guided optimization (PGO), which the Community Edition doesn't have. OpenJDK runs twice, with its default heap and with at most 100 MB (`-Xmx100m`).
 
-The bars show the most requests a second each one answers.
+### Maximum throughput
+
+The bars show how many requests a second each server answers at full load. All of its 128 connections send the next request as soon as they have an answer. Answers take longer there than under a normal load, which the next section shows. The number is the median of three rounds.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/performance/http-limit-dark.svg">
@@ -98,6 +100,8 @@ The bars show the most requests a second each one answers.
 </picture>
 
 On one core, brolga answers 28% more than the Community Edition's Native Image, about as many as Oracle's, and 6 to 7% fewer than Native Image with PGO and OpenJDK. With four cores it falls far behind, because threads in a brolga program take turns on one core. A 100 MB heap costs OpenJDK nothing on one core and about 6% on four.
+
+### Latency as the load rises
 
 The next chart shows end-to-end latency over five minutes on one core: the time from the moment a request is due until the client has the whole response. The load starts at 5,000 requests a second and rises every minute.
 
@@ -110,6 +114,8 @@ The next chart shows end-to-end latency over five minutes on one core: the time 
 - At 35,000 requests a second OpenJDK and Native Image with PGO keep up. brolga is at its limit, with a p50 of 25 ms. For the other two, requests arrive faster than they can be answered, so the wait grows by the second.
 - Up to 20,000 a second, brolga's p99 is 0.6 to 0.8 ms. The others are at 0.1 to 0.6 ms once they are warm.
 - In its first minute, OpenJDK's p99 is 0.17 seconds, while it warms up.
+
+### Memory
 
 Memory during the same five minutes:
 

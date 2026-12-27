@@ -429,7 +429,7 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
 
     public PrintStream format(Locale l, String format, Object... args) {
         Formatter.__jrtDates();
-        return __jrtFormat(l, format, args);
+        return formatTo(l, format, args);
     }
 
     public PrintStream __jrtPrintf(String format, Object... args) {
@@ -441,14 +441,19 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
     }
 
     public PrintStream __jrtFormat(String format, Object... args) {
-        return __jrtFormat(Locale.getDefault(Locale.Category.FORMAT), format, args);
+        return formatTo(Locale.getDefault(Locale.Category.FORMAT), format, args);
     }
 
     public PrintStream __jrtFormat(Locale l, String format, Object... args) {
+        return formatTo(l, format, args);
+    }
+
+    // Not named "format", so a trace has as many frames of that name as the JVM's (fixture WrittenNames).
+    private PrintStream formatTo(Locale l, String format, Object[] args) {
         synchronized (this) {
             // FormatTargets: a closed stream only notes the error. Each write does the flushing.
             if (writable()) {
-                new Formatter(this, l).__jrtFormat(format, args);
+                new Formatter(this, l).__jrtFormat(l, format, args);
             }
         }
         return this;

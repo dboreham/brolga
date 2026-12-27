@@ -20,15 +20,18 @@
 
 package java.net;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.Serializable;
 import java.util.Locale;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
+import brolga.internal.ClassPathProviders;
+
 /**
- * A Uniform Resource Locator, as the JDK API documentation describes it, without the members that
- * open a connection. Where the documentation leaves a form to the implementation, fixtures
+ * A Uniform Resource Locator, as the JDK API documentation describes it. Where the documentation leaves a form to the implementation, fixtures
  * {@code UrlParsing} and {@code UrlOperations} hold what the JVM does.
  */
 public final class URL implements Serializable {
@@ -198,6 +201,31 @@ public final class URL implements Serializable {
         }
     }
 
+    /**
+     * A {@code file} URL of a path, for {@link java.io.File#toURL}. It names no other protocol's
+     * handler, so a program that only reads files through it links none.
+     */
+    public static URL __jrtFile(String path) {
+        return new URL(path, UrlHandlers.FILE);
+    }
+
+    /** As the constructor does with the protocol {@code file} and an empty host. */
+    private URL(String file, URLStreamHandler handler) {
+        int hash = file.indexOf('#');
+        if (hash >= 0) {
+            ref = file.substring(hash + 1);
+            file = file.substring(0, hash);
+        }
+        int mark = file.lastIndexOf('?');
+        this.protocol = "file";
+        this.handler = handler;
+        this.file = file;
+        path = mark < 0 ? file : file.substring(0, mark);
+        query = mark < 0 ? null : file.substring(mark + 1);
+        host = "";
+        authority = "";
+    }
+
     public static URL of(URI uri, URLStreamHandler handler) throws MalformedURLException {
         if (!uri.isAbsolute()) {
             throw new IllegalArgumentException("URI is not absolute");
@@ -252,6 +280,10 @@ public final class URL implements Serializable {
         }
         if (factory != null && !fixedHandler(protocol)) {
             found = factory.createURLStreamHandler(protocol);
+        }
+        // Providers are not asked about the protocols of the program's own files.
+        if (found == null && !fixedHandler(protocol) && !protocol.equals("jar")) {
+            found = ClassPathProviders.urlStreamHandler(protocol);
         }
         if (found == null) {
             found = UrlHandlers.builtIn(protocol);
@@ -340,6 +372,29 @@ public final class URL implements Serializable {
 
     public boolean sameFile(URL other) {
         return handler.sameFile(this, other);
+    }
+
+    public URLConnection openConnection() throws IOException {
+        return handler.openConnection(this);
+    }
+
+    public URLConnection openConnection(Proxy proxy) throws IOException {
+        if (proxy == null) {
+            throw new IllegalArgumentException("proxy can not be null");
+        }
+        return handler.openConnection(this, proxy);
+    }
+
+    public final InputStream openStream() throws IOException {
+        return openConnection().getInputStream();
+    }
+
+    public final Object getContent() throws IOException {
+        return openConnection().getContent();
+    }
+
+    public final Object getContent(Class<?>[] classes) throws IOException {
+        return openConnection().getContent(classes);
     }
 
     public URI toURI() throws URISyntaxException {

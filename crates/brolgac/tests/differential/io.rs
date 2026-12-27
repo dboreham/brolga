@@ -18,16 +18,20 @@ use super::common::{
     assert_fixture_parity_all_modes, assert_fixture_parity_keeping_ir,
     assert_fixture_parity_with_args, assert_fixture_parity_with_stdin,
     assert_native_output_all_modes, assert_same_output, build_fixture_natively,
-    collect_files_with_ext, compile_java_stages, compile_program_to_executable_with_opts,
-    fixtures_dir, iso_8859_15_locale_is_installed, javac_with_stdlib, jit_arguments,
-    join_rethrowing, optimizer_runs, run_fixture_natively, run_tool, runtime_staticlib,
-    stdlib_classes, under_asan, under_gc_stress, workspace_root,
+    collect_files_with_ext, compile_and_run_classpath, compile_java_stages,
+    compile_program_to_executable_with_opts, fixtures_dir, iso_8859_15_locale_is_installed,
+    java_classpath, javac_with_stdlib, jit_arguments, join_rethrowing, optimizer_runs,
+    run_fixture_natively, run_tool, runtime_staticlib, stdlib_classes, under_asan, under_gc_stress,
+    workspace_root,
 };
 use crate::{
     oracle,
     platform::on_linux,
     test_program::{self, TestProgram},
 };
+
+#[path = "io/deadline.rs"]
+mod deadline;
 
 #[path = "io/relay.rs"]
 mod relay;
@@ -275,6 +279,280 @@ fn url_parsing_matches_openjdk() {
 fn url_operations_match_openjdk() {
     assert_fixture_parity_all_modes("UrlOperations", &[("LC_ALL", "C.UTF-8")]);
 }
+
+/// What a subclass of `URLConnection` is asked, and its flags, properties and refusals.
+#[test]
+fn url_connection_state_matches_openjdk() {
+    assert_fixture_parity_all_modes("UrlConnectionState", &URL_ENV);
+}
+
+#[test]
+fn file_urls_read_files_and_folders_as_openjdk_does() {
+    assert_fixture_parity_all_modes("UrlFile", &URL_ENV);
+}
+
+#[test]
+fn content_types_are_guessed_as_openjdk_guesses_them() {
+    assert_fixture_parity_all_modes("UrlContentTypes", &URL_ENV);
+}
+
+#[test]
+fn content_types_are_read_from_first_bytes_as_openjdk_reads_them() {
+    assert_fixture_parity_all_modes("UrlContentStarts", &URL_ENV);
+}
+
+#[test]
+fn a_programs_own_url_handler_opens_connections_as_on_openjdk() {
+    assert_fixture_parity_all_modes("UrlOwnHandler", &URL_ENV);
+}
+
+#[test]
+fn url_content_comes_from_the_handler_openjdk_picks() {
+    assert_fixture_parity_all_modes("UrlContent", &URL_ENV);
+}
+
+#[test]
+fn a_content_handler_factory_set_late_is_not_asked_about_earlier_types() {
+    assert_fixture_parity_all_modes("UrlContentLateFactory", &URL_ENV);
+}
+
+#[test]
+fn url_connections_differ_from_openjdk_where_intended() {
+    assert_native_output_all_modes(
+        "UrlConnectionDifferences",
+        include_str!("../../../../tests/fixtures/UrlConnectionDifferences.expected"),
+    );
+}
+
+#[test]
+fn http_url_requests_and_answer_heads_match_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpHeaders", &URL_ENV);
+}
+
+#[test]
+fn http_url_errors_and_state_checks_match_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpErrors", &URL_ENV);
+}
+
+#[test]
+fn http_url_connections_are_kept_and_ended_as_on_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpConnections", &URL_ENV);
+}
+
+#[test]
+fn http_url_request_bodies_match_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpBodies", &URL_ENV);
+}
+
+#[test]
+fn http_url_waits_for_continue_as_on_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpContinue", &URL_ENV);
+}
+
+#[test]
+fn url_request_fields_are_sent_and_redirected_as_on_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlRequestFields", &URL_ENV);
+}
+
+#[test]
+fn file_url_hosts_are_local_as_on_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlFileHosts", &URL_ENV);
+}
+
+#[test]
+fn http_url_limits_are_as_on_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpLimits", &URL_ENV);
+}
+
+#[test]
+fn http_url_redirects_are_followed_as_on_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpRedirects", &URL_ENV);
+}
+
+#[test]
+fn http_url_cookies_go_through_the_handler_as_on_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpCookies", &URL_ENV);
+}
+
+#[test]
+fn http_url_basic_authentication_matches_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpAuth", &URL_ENV);
+}
+
+#[test]
+fn http_url_connections_take_an_authenticator_when_openjdk_does() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpSetAuthenticator", &URL_ENV);
+}
+
+#[test]
+fn http_url_connections_keep_nothing_of_a_dropped_authenticator() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_native_output_all_modes(
+        "UrlHttpAuthenticators",
+        include_str!("../../../../tests/fixtures/UrlHttpAuthenticators.expected"),
+    );
+}
+
+#[test]
+fn http_url_content_keeps_nothing_of_a_type_without_a_handler() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_native_output_all_modes(
+        "UrlHttpContentTypes",
+        include_str!("../../../../tests/fixtures/UrlHttpContentTypes.expected"),
+    );
+}
+
+#[test]
+fn http_url_proxies_and_properties_match_openjdk() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_fixture_parity_all_modes("UrlHttpProxy", &URL_ENV);
+}
+
+#[test]
+fn status_lines_of_a_programs_own_connection_are_read_as_on_openjdk() {
+    assert_fixture_parity_all_modes("UrlStatusLines", UTF_8_LOCALE);
+}
+
+#[test]
+fn header_dates_of_a_programs_own_connection_are_read_as_on_openjdk() {
+    assert_fixture_parity_all_modes("UrlHeaderDates", &[]);
+}
+
+#[test]
+fn http_urls_refuse_ambiguous_answers_and_unsafe_requests() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_native_output_all_modes(
+        "UrlHttpStrict",
+        include_str!("../../../../tests/fixtures/UrlHttpStrict.expected"),
+    );
+}
+
+#[test]
+fn an_https_url_connection_fails_when_it_connects() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_native_output_all_modes(
+        "UrlHttps",
+        include_str!("../../../../tests/fixtures/UrlHttps.expected"),
+    );
+}
+
+#[test]
+fn url_connections_for_jar_ftp_and_jrt_fail_when_they_are_opened() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    assert_native_output_all_modes(
+        "UrlOtherProtocols",
+        include_str!("../../../../tests/fixtures/UrlOtherProtocols.expected"),
+    );
+}
+
+/// The providers of URL handlers and content handlers that service files list.
+#[test]
+fn listed_url_and_content_handler_providers_are_asked_as_on_openjdk() {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    let sources = fixtures_dir().join("urlproviders");
+    compile_java_stages(&[vec![sources.join("UrlProviders.java")]], workdir.path());
+    let services = workdir.path().join("META-INF/services");
+    fs::create_dir_all(&services).expect("services folder");
+    for service in [
+        "java.net.ContentHandlerFactory",
+        "java.net.spi.URLStreamHandlerProvider",
+    ] {
+        fs::copy(sources.join(service), services.join(service)).expect("copy a service file");
+    }
+    // The compiler reads service files from the class path it is given, as the binary does.
+    assert_eq!(
+        compile_and_run_classpath(workdir.path(), ".", Some("UrlProviders")),
+        java_classpath(workdir.path(), ".", "UrlProviders"),
+    );
+}
+
+/// Without a way to set a factory, the listed ones are still asked once for each type.
+#[test]
+fn listed_content_handler_factories_that_decline_are_asked_once_for_a_type() {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    let source = fixtures_dir().join("urlproviders/UrlDeclinedTypes.java");
+    compile_java_stages(&[vec![source]], workdir.path());
+    let services = workdir.path().join("META-INF/services");
+    fs::create_dir_all(&services).expect("services folder");
+    fs::write(
+        services.join("java.net.ContentHandlerFactory"),
+        "UrlDeclinedTypes$First\nUrlDeclinedTypes$Second\n",
+    )
+    .expect("write a service file");
+    assert_eq!(
+        compile_and_run_classpath(workdir.path(), ".", Some("UrlDeclinedTypes")),
+        java_classpath(workdir.path(), ".", "UrlDeclinedTypes"),
+    );
+}
+
+/// A factory the program sets is asked about an image or sound type; a listed one is not.
+#[test]
+fn listed_content_handler_factories_are_not_asked_about_image_and_sound_types() {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    let source = fixtures_dir().join("urlproviders/UrlListedMediaTypes.java");
+    compile_java_stages(&[vec![source]], workdir.path());
+    let services = workdir.path().join("META-INF/services");
+    fs::create_dir_all(&services).expect("services folder");
+    fs::write(
+        services.join("java.net.ContentHandlerFactory"),
+        "UrlListedMediaTypes$Listed\n",
+    )
+    .expect("write a service file");
+    assert_eq!(
+        compile_and_run_classpath(workdir.path(), ".", Some("UrlListedMediaTypes")),
+        java_classpath(workdir.path(), ".", "UrlListedMediaTypes"),
+    );
+}
+
+const URL_ENV: [(&str, &str); 2] = [("LC_ALL", "C.UTF-8"), ("TZ", "Europe/Berlin")];
 
 /// The whole names of `java.net.IDN`: every dot, flag and length, the ACE prefix, and names far
 /// longer than a label.

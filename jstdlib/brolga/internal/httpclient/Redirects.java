@@ -28,7 +28,7 @@ final class Redirects {
         if (!moved) {
             return null;
         }
-        Optional<String> location = answer.headers.firstValue("location");
+        Optional<String> location = answer.headers().firstValue("location");
         if (location.isEmpty()) {
             throw new IOException("Invalid redirection");
         }

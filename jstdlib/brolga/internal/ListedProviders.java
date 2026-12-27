@@ -1,6 +1,11 @@
 package brolga.internal;
 
+import brolga.internal.net.ContentTypes;
 import com.sun.net.httpserver.spi.HttpServerProvider;
+import java.net.ContentHandler;
+import java.net.ContentHandlerFactory;
+import java.net.URLStreamHandler;
+import java.net.spi.URLStreamHandlerProvider;
 import java.nio.file.spi.FileTypeDetector;
 import java.time.chrono.Chronology;
 import java.time.zone.ZoneRulesProvider;
@@ -48,6 +53,42 @@ public final class ListedProviders {
             detectors.add(detector);
         }
         return detectors;
+    }
+
+    /** Whether a URL handler provider is being asked, which must not ask for another. */
+    private static final ThreadLocal<Boolean> ASKING = new ThreadLocal<>();
+
+    public static URLStreamHandler urlStreamHandler(
+            ServiceLoader<URLStreamHandlerProvider> listed, String protocol) {
+        if (ASKING.get() != null) {
+            throw new Error("Circular loading of URL stream handler providers detected");
+        }
+        ASKING.set(true);
+        try {
+            for (URLStreamHandlerProvider provider : listed) {
+                URLStreamHandler handler = provider.createURLStreamHandler(protocol);
+                if (handler != null) {
+                    return handler;
+                }
+            }
+            return null;
+        } finally {
+            ASKING.remove();
+        }
+    }
+
+    /** Null when no factory is listed, {@link ContentTypes#DECLINED} when all return null. */
+    public static ContentHandler contentHandler(
+            ServiceLoader<ContentHandlerFactory> listed, String type) {
+        ContentHandler none = null;
+        for (ContentHandlerFactory factory : listed) {
+            ContentHandler handler = factory.createContentHandler(type);
+            if (handler != null) {
+                return handler;
+            }
+            none = ContentTypes.DECLINED;
+        }
+        return none;
     }
 
     /** The first provider, or the one of the name the system property gave. */

@@ -79,6 +79,8 @@ public class LibraryNoSwitch {
         System.out.println(map.merge(two, one, (a, b) -> yielding(a)));
         System.out.println(map.remove(one, two) + " " + map.remove(one, one) + " " + map.remove(two));
         map.put(one, one);
+        map.putAll(java.util.Map.of(two, two));
+        System.out.println(map.get(two));
         map.clear();
         System.out.println(map.size() + " " + map.isEmpty());
     }

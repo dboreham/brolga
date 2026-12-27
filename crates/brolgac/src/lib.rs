@@ -51,7 +51,8 @@ use brolga_frontend::{
     FrontendError, IndexedLibrary, KnownFacts, LiftedProgram, ProgramMetadata, is_library_class,
     java_dialect::JavaConstClassOp,
     lift_class_bytes, lift_program_bytes, lift_program_bytes_for_check_with_stdlib,
-    lift_program_with_library,
+    lift_program_with_library, mangle_method_symbol, shown,
+    shown_names::NAMED_ELSEWHERE,
     spliterator_streams::{
         SPLITERATOR, SPLITERATOR_DESCRIPTOR, STREAM, STREAM_DESCRIPTOR, spliterator_stream_symbol,
     },
@@ -796,6 +797,15 @@ fn lay_out_emitted_classes(layout: &ProgramLayout, lifted: &LiftedProgram, reach
     let layouts = layout.view(&lifted.metadata);
     for class in emitted_classes(lifted, reach) {
         layouts.class(class);
+    }
+    // Traces name these after another class, whose record the frame table then needs.
+    for &(owner, name, descriptor) in NAMED_ELSEWHERE {
+        if reach
+            .methods
+            .contains(&mangle_method_symbol(owner, name, descriptor))
+        {
+            layouts.class(shown(owner, name, descriptor).owner);
+        }
     }
 }
 

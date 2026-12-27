@@ -6,7 +6,7 @@ use std::{
 };
 
 use brolga_frontend::descriptor::{JvmType, parse_field_descriptor, parse_method_descriptor};
-use brolga_frontend::{Finding, FindingKind, SupertypeEdge};
+use brolga_frontend::{Finding, FindingKind, SupertypeEdge, shown_names::member};
 use ristretto_classfile::ClassFile;
 use serde_json::{Value, to_string_pretty as json_to_string_pretty, to_value as json_to_value};
 
@@ -660,13 +660,9 @@ pub fn format_finding(finding: &Finding, parents: &Parents) -> String {
     let place = if matches!(finding.kind, FindingKind::FinalizerNeverRuns { .. }) {
         String::new()
     } else {
-        let class = finding.location.class.replace('/', ".");
-        let method = &finding.location.method_name;
-        let at = if method.is_empty() {
-            class
-        } else {
-            format!("{class}.{method}")
-        };
+        let shown = finding.location.shown();
+        let class = shown.owner.replace('/', ".");
+        let at = shown.member(&class, "");
         match finding.location.line {
             Some(line) => format!("{at}, line {line}: "),
             None => format!("{at}: "),
@@ -694,12 +690,8 @@ pub fn format_finding(finding: &Finding, parents: &Parents) -> String {
         } => {
             let parameters =
                 java_parameters(descriptor).unwrap_or_else(|| "(invalid signature)".to_owned());
-            format!(
-                "{}.{}{} is not available",
-                owner.rsplit('/').next().expect("an owner has a name"),
-                name,
-                parameters
-            )
+            let class = owner.rsplit('/').next().expect("an owner has a name");
+            format!("{} is not available", member(class, name, &parameters))
         }
         FindingKind::UnresolvedField { owner, name, .. } => format!(
             "{}.{} is not available",
@@ -773,12 +765,7 @@ pub fn ranked_subject(kind: &FindingKind) -> String {
             name,
             descriptor,
             ..
-        } => format!(
-            "{}.{}{}",
-            owner.replace('/', "."),
-            name,
-            java_descriptor(descriptor)
-        ),
+        } => member(&owner.replace('/', "."), name, &java_descriptor(descriptor)),
         FindingKind::UnresolvedField { owner, name, .. } => {
             format!("{}.{}", owner.replace('/', "."), name)
         }
@@ -1531,7 +1518,12 @@ mod tests {
                 "planned",
                 "Planned",
             ),
-            ("java/net/URL", "openStream", "planned", "Planned"),
+            (
+                "java/net/URLConnection",
+                "getPermission",
+                "undecided",
+                "See #942",
+            ),
             ("java/lang/Class", "forName", "undecided", "See #104"),
             (
                 "java/lang/invoke/MethodHandles$Lookup",
@@ -1590,7 +1582,12 @@ mod tests {
                 "HijrahCalendar",
                 "on purpose",
             ),
-            ("java/net/URL", "openStream", "URIAndURL", "#438"),
+            (
+                "java/net/URLConnection",
+                "getPermission",
+                "URIAndURL",
+                "#942",
+            ),
             (
                 "java/util/concurrent/Executors",
                 "newSingleThreadScheduledExecutor",
@@ -1667,7 +1664,7 @@ mod tests {
         );
         assert_eq!(
             super::cause(
-                &unresolved("java/net/URL", "openConnection", None),
+                &unresolved("java/net/JarURLConnection", "getJarFile", None),
                 &Parents::new()
             ),
             Some("URIAndURL")

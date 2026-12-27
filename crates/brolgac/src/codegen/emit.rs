@@ -1158,16 +1158,7 @@ impl<'a, 'b> CodegenCx<'a, 'b> {
             Some(id) => self.data_address(id),
             None => self.builder.ins().iconst(ptr_ty, 0),
         };
-        let entries_len = self.builder.ins().iconst(ptr_ty, tables.entries_len as i64);
-        let offsets_ptr = match tables.offsets_data {
-            Some(id) => self.data_address(id),
-            None => self.builder.ins().iconst(ptr_ty, 0),
-        };
-        let offsets_len = self.builder.ins().iconst(ptr_ty, tables.offsets_len as i64);
-        self.call_runtime_void(
-            "jrt_gc_init_stack_maps",
-            &[entries_ptr, entries_len, offsets_ptr, offsets_len],
-        )?;
+        self.call_runtime_void("jrt_gc_init_stack_maps_v2", &[entries_ptr])?;
         let frame_table = tables
             .frame_table
             .expect("the frame table is emitted before the C-ABI `main`");

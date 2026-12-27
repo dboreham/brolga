@@ -6,6 +6,7 @@ use std::{
     process::Command,
 };
 
+use brolga_frontend::shown_names::CONCATENATION;
 use brolgac::opt::ProofChecks;
 use brolgac::{Assertions, CompileArtifacts, OptConfig, ProgramSettings};
 use tempfile::TempDir;
@@ -525,7 +526,8 @@ fn a_throwing_to_string_never_runs_while_a_string_builder_is_open() {
                 assert!(!open, "a function ends with a builder open");
             }
             let builder_call = |name: &str| {
-                line.contains("\"__jrt/StringBuilder\"") && line.contains(&format!("\"{name}\""))
+                line.contains(&format!("\"{CONCATENATION}\""))
+                    && line.contains(&format!("\"{name}\""))
             };
             if builder_call("concat") {
                 assert!(!open, "concat runs inside a builder");
@@ -769,7 +771,7 @@ fn a_byte_array_view_in_a_static_field_is_read_and_written_in_place() {
         assert_eq!(ir.matches("java.view_store").count(), 1, "{method}\n{ir}");
         assert_eq!(ir.matches("java.array_get").count(), 2, "{method}\n{ir}");
         assert!(
-            !ir.contains("java.invoke_static builtin.string \"brolga"),
+            !ir.contains("java.invoke_static builtin.string \"brolga/"),
             "{method}\n{ir}"
         );
     }
@@ -823,7 +825,7 @@ fn an_indexed_handle_in_a_static_field_is_read_and_written_in_place() {
         assert_eq!(ir.matches(access).count(), 1, "{method}\n{ir}");
         assert_eq!(ir.matches(read).count(), reads, "{method}\n{ir}");
         assert!(
-            !ir.contains("java.invoke_static builtin.string \"brolga")
+            !ir.contains("java.invoke_static builtin.string \"brolga/")
                 && !ir.contains("java/nio/ByteBufferViews\""),
             "{method}\n{ir}"
         );

@@ -1,24 +1,32 @@
 package java.net;
 
+import java.io.IOException;
+
+import brolga.internal.httpclient.UrlHttpConnection;
+
 /** The handlers of the protocols the JVM knows without a factory. */
 final class UrlHandlers {
     private UrlHandlers() {
     }
 
+    /** The one handler of {@code file}, which no factory or provider replaces. */
+    static final URLStreamHandler FILE = new FileHandler();
+
     static URLStreamHandler builtIn(String protocol) {
         return switch (protocol) {
-            case "http" -> new General(80);
-            case "https" -> new General(443);
+            case "http" -> new Web(80);
+            case "https" -> new Web(443);
             case "ftp" -> new General(21);
             case "jrt", "jmod" -> new General(-1);
-            case "file" -> new FileHandler();
+            case "file" -> FILE;
             case "jar" -> new Jar();
             case "mailto" -> new Mailto();
             default -> null;
         };
     }
 
-    private static final class General extends URLStreamHandler {
+    /** {@code ftp}, {@code jrt} and {@code jmod}, which are not planned (decision 0249). */
+    private static class General extends URLStreamHandler {
         private final int defaultPort;
 
         General(int defaultPort) {
@@ -29,9 +37,52 @@ final class UrlHandlers {
         protected int getDefaultPort() {
             return defaultPort;
         }
+
+        @Override
+        protected URLConnection openConnection(URL u) throws IOException {
+            return openConnection(u, null);
+        }
+
+        @Override
+        protected URLConnection openConnection(URL u, Proxy p) throws IOException {
+            throw new IOException(u.getProtocol() + " is not supported");
+        }
+    }
+
+    /** {@code http}, and {@code https}, whose connection fails when it connects. */
+    private static final class Web extends General {
+        Web(int defaultPort) {
+            super(defaultPort);
+        }
+
+        @Override
+        protected URLConnection openConnection(URL u) {
+            return new UrlHttpConnection(u, null);
+        }
+
+        @Override
+        protected URLConnection openConnection(URL u, Proxy p) {
+            return new UrlHttpConnection(u, p);
+        }
     }
 
     private static final class FileHandler extends URLStreamHandler {
+        /** A file of this machine: no host, {@code localhost} or {@code ~} (probe UcFile2). */
+        @Override
+        protected URLConnection openConnection(URL u) throws IOException {
+            String host = u.getHost();
+            if (host != null && !host.isEmpty() && !host.equals("~")
+                    && !host.equalsIgnoreCase("localhost")) {
+                throw new MalformedURLException("Unsupported non-local file URL");
+            }
+            return new FileUrlConnection(u);
+        }
+
+        @Override
+        protected URLConnection openConnection(URL u, Proxy p) throws IOException {
+            return openConnection(u);
+        }
+
         /** No host and {@code localhost} are one host here (fixture {@code UrlOperations}). */
         @Override
         protected boolean hostsEqual(URL u1, URL u2) {
@@ -47,6 +98,16 @@ final class UrlHandlers {
 
     /** {@code jar:<url>!/<entry>}: a relative reference names another entry. */
     private static final class Jar extends URLStreamHandler {
+        @Override
+        protected URLConnection openConnection(URL u) throws IOException {
+            return openConnection(u, null);
+        }
+
+        @Override
+        protected URLConnection openConnection(URL u, Proxy p) throws IOException {
+            throw new IOException("jar is not supported yet");
+        }
+
         /**
          * An entry's path is the whole reference, {@code ?} and all: it is merged and its dot
          * segments resolved first, and only {@link #setFile} splits off a query (fixture
@@ -178,6 +239,17 @@ final class UrlHandlers {
 
     /** {@code mailto:} takes its whole part as the file, and it must not be empty. */
     private static final class Mailto extends URLStreamHandler {
+        /** No mail is sent: input and output are refused, as by any connection without them. */
+        @Override
+        protected URLConnection openConnection(URL u) {
+            return new URLConnection(u) {
+                @Override
+                public void connect() {
+                    connected = true;
+                }
+            };
+        }
+
         @Override
         protected void parseURL(URL u, String spec, int start, int limit) {
             // Nothing but white space is no address (fixture UrlParsing).

@@ -476,6 +476,10 @@ public final class JapaneseDate
             if (getLong(f) == newValue) {  // validates unsupported fields
                 return this;
             }
+            // Refused here, as the JVM does, before a date is built.
+            if (f == ChronoField.YEAR) {
+                getChronology().range(f).checkValidIntValue(newValue, f);
+            }
             switch (f) {
                 case YEAR_OF_ERA:
                 case ERA: {

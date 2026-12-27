@@ -11,7 +11,7 @@ use std::{
 use brolga_frontend::{
     CallKind, CheckedClassInfo, CheckedMethodInfo, Finding, FindingCategory, FindingKind,
     FindingLocation, KnownFacts, LiftedProgram, MethodId, lift_program_bytes_for_check_with_stdlib,
-    mangle_method_symbol, shown_name,
+    mangle_method_symbol, shown,
 };
 use pliron::context::Context;
 use serde::Serialize;
@@ -179,7 +179,10 @@ pub struct MissingClassReport {
 /// Findings and analysis status for a single concrete method.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MethodReport {
+    /// Empty, and left out of the JSON, for a step of the library, as is the descriptor.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub descriptor: String,
     /// True when lifting aborted on a frontend finding so the rest of the method could not be
     /// lifted or lowered.
@@ -746,30 +749,27 @@ pub fn build_check_report(
             .copied()
             .expect("every checked class must be classified");
 
-        // Findings are located by the shown name, under which a variant and the method it
-        // stands in for are one.
-        let mut sorted_methods = cls.methods.clone();
-        for method in &mut sorted_methods {
-            method.name = shown_name(&cls.name, &method.name).to_owned();
-        }
-        sorted_methods.sort_by(|a, b| {
-            a.name
-                .cmp(&b.name)
-                .then_with(|| a.descriptor.cmp(&b.descriptor))
-        });
-        sorted_methods.dedup_by(|later, kept| {
-            let same = (&later.name, &later.descriptor) == (&kept.name, &kept.descriptor);
-            if same {
-                kept.partially_analyzed |= later.partially_analyzed;
-            }
-            same
+        // Listed in the order of the names the report prints. A method is still its own where
+        // another shows the same name.
+        let mut sorted_methods: Vec<_> = cls
+            .methods
+            .iter()
+            .map(|method| (shown(&cls.name, &method.name, &method.descriptor), method))
+            .collect();
+        sorted_methods.sort_by(|(a, x), (b, y)| {
+            (a.name, &a.descriptor, &x.name, &x.descriptor).cmp(&(
+                b.name,
+                &b.descriptor,
+                &y.name,
+                &y.descriptor,
+            ))
         });
 
         let mut method_reports = Vec::with_capacity(sorted_methods.len());
         let mut cls_methods_clean = 0usize;
         let mut cls_finding_count = 0usize;
 
-        for m in sorted_methods {
+        for (shown, m) in sorted_methods {
             let method_id = MethodId {
                 class: cls.name.clone(),
                 name: m.name.clone(),
@@ -815,8 +815,8 @@ pub fn build_check_report(
             }
 
             method_reports.push(MethodReport {
-                name: m.name,
-                descriptor: m.descriptor,
+                name: shown.name.to_owned(),
+                descriptor: shown.descriptor.into_owned(),
                 partially_analyzed: m.partially_analyzed,
                 findings: m_findings,
             });
@@ -1134,14 +1134,19 @@ fn format_class_reports(
                 continue;
             }
             any_method_findings = true;
+            // A step of the library with no name is given as its class.
+            let method = if m.name.is_empty() {
+                cls.class.clone()
+            } else {
+                format!("{}{}", m.name, m.descriptor)
+            };
             if m.partially_analyzed {
                 let _ = writeln!(
                     out,
-                    "    {}{}: [checking stopped at the first unsupported operation]",
-                    m.name, m.descriptor
+                    "    {method}: [checking stopped at the first unsupported operation]"
                 );
             } else {
-                let _ = writeln!(out, "    {}{}:", m.name, m.descriptor);
+                let _ = writeln!(out, "    {method}:");
             }
             for f in &m.findings {
                 let _ = writeln!(out, "      {}", crate::explain::format_finding(f, parents));

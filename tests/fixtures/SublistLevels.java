@@ -250,14 +250,14 @@ public class SublistLevels {
         fromInside();
         splitters();
         disjoint();
-        manyLevels();
+        manyLevels(args.length == 0 ? 100_000 : Integer.parseInt(args[0]));
     }
 
     /** Each list is the rest of the one before, as a recursive walk over head and tail makes them. */
-    static void manyLevels() {
+    static void manyLevels(int length) {
         System.out.println("many levels");
         List<Integer> list = new ArrayList<>();
-        for (int i = 0; i < 100_000; i++) {
+        for (int i = 0; i < length; i++) {
             list.add(i);
         }
         List<Integer> rest = list;
@@ -267,7 +267,7 @@ public class SublistLevels {
             rest = rest.subList(1, rest.size());
         }
         rest.set(0, -1);
-        System.out.println(sum + " " + rest + " " + rest.indexOf(99_999) + " " + list.get(99_997));
+        System.out.println(sum + " " + rest + " " + rest.indexOf(length - 1) + " " + list.get(length - 3));
         List<Integer> view = list;
         for (int i = 0; i < 1_000; i++) {
             view = view.subList(1, view.size());

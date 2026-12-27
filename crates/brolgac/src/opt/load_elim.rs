@@ -68,7 +68,7 @@ use brolga_frontend::{
         JavaSwitchOp, JavaThrowOp, JavaUnaryOp, JavaUnwindReturnOp, JavaUpcastOp, JavaViewLoadOp,
         JavaViewStoreOp,
     },
-    shown_name,
+    shown,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -1068,9 +1068,12 @@ impl<'a> FuncPass<'a> {
             LoadKiller::ClassInit {
                 class: label.class_name(ctx),
             }
-        } else if let Some((owner, name, _)) = crate::perf::callee(ctx, at) {
-            let name = shown_name(&owner, &name).to_owned();
-            LoadKiller::Call { owner, name }
+        } else if let Some((owner, name, descriptor)) = crate::perf::callee(ctx, at) {
+            let shown = shown(&owner, &name, &descriptor);
+            LoadKiller::Call {
+                owner: shown.owner.to_owned(),
+                name: shown.name.to_owned(),
+            }
         } else {
             LoadKiller::Other {
                 op: Operation::get_opid(at, ctx).to_string(),

@@ -21,6 +21,7 @@ A program that uses a missing class or member does not build, and the compiler n
 | Not planned | Use instead |
 | --- | --- |
 | JNI (`native` methods) | `java.lang.foreign` to call native code |
+| Connections to `ftp:` and `jrt:` addresses | A JVM |
 | `TypeVariable.getGenericDeclaration` | The class whose `getTypeParameters` lists the variable, kept beside the variable |
 | Reflection | Code generated at build time, as an annotation processor writes it, which calls the members directly and runs on a JVM too |
 | Hijrah calendar | A JVM |
@@ -60,7 +61,7 @@ A program that uses a missing class or member does not build, and the compiler n
 | File watching | [#428](https://github.com/brolgac/brolga/issues/428) |
 | ACL and DOS file attributes | [#429](https://github.com/brolgac/brolga/issues/429) |
 | `https` in the HTTP client | [#798](https://github.com/brolgac/brolga/issues/798) |
-| Connections through `URL` | [#438](https://github.com/brolgac/brolga/issues/438) |
+| `https` through `URL` | [#942](https://github.com/brolgac/brolga/issues/942) |
 | `javax.crypto` | [#439](https://github.com/brolgac/brolga/issues/439) |
 | XML (DOM, SAX and JAXP) | [#440](https://github.com/brolgac/brolga/issues/440) |
 | JNDI (`javax.naming`) | [#441](https://github.com/brolgac/brolga/issues/441) |
@@ -123,6 +124,7 @@ Where a program can print or do something other than on OpenJDK. Each decision r
 | Streams | When a collection changes under its stream, tree sets, tree map key sets, `PriorityQueue`, `Vector` and `ArrayDeque` can throw `ConcurrentModificationException` earlier than on OpenJDK, and `ArrayDeque` can throw it where OpenJDK does not. | [0077](decisions/0077-jvm-failures-its-documentation-rules-out-are-not-copied.md) | [java.util.ConcurrentModificationException](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/ConcurrentModificationException.html) |
 | Streams | When a `LinkedList`, a `Vector` or a synchronized or checked list changes while `anyMatch` or another short-circuiting operation is on its last element, no `ConcurrentModificationException` is thrown. OpenJDK throws one. | [0077](decisions/0077-jvm-failures-its-documentation-rules-out-are-not-copied.md) | [java.util.ConcurrentModificationException](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/ConcurrentModificationException.html) |
 | Streams | A `HashSet` that grows while `toList`, `toArray` or `sorted` reads it throws `ConcurrentModificationException`. OpenJDK throws `ArrayIndexOutOfBoundsException`. | [0077](decisions/0077-jvm-failures-its-documentation-rules-out-are-not-copied.md) | [java.util.ConcurrentModificationException](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/ConcurrentModificationException.html) |
+| Streams | `StreamSupport.intStream`, `longStream` and `doubleStream` refuse a null supplier with a `NullPointerException` at the call. OpenJDK makes a stream that throws `IllegalStateException` when it is used. | [0210](decisions/0210-the-specification-comes-before-openjdks-implementation.md) | [java.util.stream.StreamSupport](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/stream/StreamSupport.html) |
 | `java.util.Calendar` and `GregorianCalendar` | A calendar's `toString` has another format than OpenJDK's. | [0066](decisions/0066-calendar-on-the-date-arithmetic.md) | [java.util.Calendar](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Calendar.html) |
 | `java.util.Calendar` and `GregorianCalendar` | A calendar's `hashCode` is another number than OpenJDK's. | [0066](decisions/0066-calendar-on-the-date-arithmetic.md) | [java.lang.Object](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html) |
 | `java.util.Scanner` | After a number method, `Scanner.match` has a `groupCount()` of 0, where OpenJDK has the groups of a number pattern. The `start()` and `end()` of every match count from the start of the input. OpenJDK counts within a buffer of 1,024 characters, so its positions agree until it first drops input it has read from that buffer. | [0052](decisions/0052-scanner-written-here.md) | — |

@@ -298,23 +298,34 @@ pub fn with_gc_roots<const N: usize, R>(
     f(&mut handle)
 }
 
-/// Compiler-emitted safepoint metadata entry (24 bytes, 8-byte aligned).
-/// Field layout is part of the ABI contract with `brolgac/src/codegen.rs`.
+/// One call's roots, relative to its function and stack pointer (16 bytes).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SafepointEntry {
-    pub func_addr: *const u8, // offset 0
-    pub code_offset: u32,     // offset 8
-    pub frame_span: u32,      // offset 12
-    pub offsets_start: u32,   // offset 16
-    pub offsets_len: u32,     // offset 20
+    pub code_offset: u32,
+    pub frame_span: u32,
+    pub offsets_start: u32,
+    pub offsets_len: u32,
 }
 
+/// One function address and its contiguous range of calls (16 bytes).
+#[repr(C)]
 #[derive(Clone, Copy)]
-struct ResolvedSafepoint {
-    pc: usize,
-    frame_span: u32,
-    offsets_start: u32,
-    offsets_len: u32,
+pub struct SafepointFunction {
+    pub func_addr: *const u8,
+    pub calls_start: u32,
+    pub calls_len: u32,
+}
+
+/// The compiler's immutable stack maps, borrowed until `reset_runtime` (48 bytes).
+#[repr(C)]
+pub struct SafepointTable {
+    pub functions: *const SafepointFunction,
+    pub functions_len: usize,
+    pub calls: *const SafepointEntry,
+    pub calls_len: usize,
+    pub offsets: *const u32,
+    pub offsets_len: usize,
 }
 
 /// Hidden 8-byte GC prefix placed immediately before every heap object payload, slab or large.
@@ -1101,10 +1112,12 @@ pub(crate) struct GcState {
     empty_count: usize,
     top_frame: *mut GcRootFrame,
     pub(crate) stack_top_fp: usize,
+    process_heap: bool,
     /// Where stack traces end instead of at `stack_top_fp`, or 0. The collector walks past it.
     pub(crate) trace_top_fp: usize,
-    safepoints: Vec<ResolvedSafepoint>,
-    safepoint_offsets: Vec<u32>,
+    safepoint_functions: std::borrow::Cow<'static, [SafepointFunction]>,
+    safepoints: &'static [SafepointEntry],
+    safepoint_offsets: &'static [u32],
     global_roots: Vec<*mut *mut JrtObjectHeader>,
     /// Interned strings, keyed by their UTF-16 code units.
     interned_strings: Option<HashMap<Vec<u16>, Interned>>,
@@ -1166,9 +1179,11 @@ impl GcState {
             empty_count: 0,
             top_frame: ptr::null_mut(),
             stack_top_fp: 0,
+            process_heap: false,
             trace_top_fp: 0,
-            safepoints: Vec::new(),
-            safepoint_offsets: Vec::new(),
+            safepoint_functions: std::borrow::Cow::Borrowed(&[]),
+            safepoints: &[],
+            safepoint_offsets: &[],
             global_roots: Vec::new(),
             interned_strings: None,
             class_objects: None,
@@ -1294,8 +1309,28 @@ pub(crate) fn current_frame_pointer() -> usize {
     0
 }
 
+/// Keeps the process heap until the OS reclaims it. Resets still drop the whole state,
+/// and sanitizer builds retain thread teardown so leaked allocations stay visible.
+struct ThreadHeap(std::mem::ManuallyDrop<UnsafeCell<GcState>>);
+
+impl ThreadHeap {
+    fn get(&self) -> *mut GcState {
+        self.0.get()
+    }
+}
+
+impl Drop for ThreadHeap {
+    fn drop(&mut self) {
+        // SAFETY: TLS destruction has exclusive access to its heap.
+        if cfg!(jrt_asan) || !unsafe { &*self.get() }.process_heap {
+            // SAFETY: The wrapped state has not been dropped. ManuallyDrop prevents a second drop.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.0) };
+        }
+    }
+}
+
 thread_local! {
-    static GC: UnsafeCell<GcState> = const { UnsafeCell::new(GcState::new_const()) };
+    static GC: ThreadHeap = const { ThreadHeap(std::mem::ManuallyDrop::new(UnsafeCell::new(GcState::new_const()))) };
 }
 
 /// Sets the stress interval for this thread's heap: 0 turns stress off whatever the environment
@@ -2565,17 +2600,31 @@ fn mark_frames(state: &GcState, stack_top_fp: usize, entry_fp: usize, worklist: 
 /// map says references lie above it.
 #[inline(always)]
 fn frame_roots(state: &GcState, fp: usize, ret_pc: usize) -> Option<(usize, &[u32])> {
-    let idx = state
-        .safepoints
-        .binary_search_by_key(&ret_pc, |s| s.pc)
-        .ok()?;
-    let entry = state.safepoints[idx];
+    let entry = find_safepoint(&state.safepoint_functions, state.safepoints, ret_pc)?;
     let start = entry.offsets_start as usize;
     let end = start + (entry.offsets_len as usize);
     Some((
         fp - (entry.frame_span as usize),
         &state.safepoint_offsets[start..end],
     ))
+}
+
+fn find_safepoint<'a>(
+    functions: &[SafepointFunction],
+    calls: &'a [SafepointEntry],
+    ret_pc: usize,
+) -> Option<&'a SafepointEntry> {
+    let index = functions
+        .partition_point(|f| f.func_addr.addr() < ret_pc)
+        .checked_sub(1)?;
+    let function = &functions[index];
+    let offset = u32::try_from(ret_pc - function.func_addr.addr()).ok()?;
+    let start = function.calls_start as usize;
+    let calls = &calls[start..start + function.calls_len as usize];
+    let index = calls
+        .binary_search_by_key(&offset, |call| call.code_offset)
+        .ok()?;
+    Some(&calls[index])
 }
 
 /// Marks the references of the frame `fp` at the call that returns to `ret_pc`, and returns
@@ -3255,25 +3304,98 @@ pub unsafe extern "C" fn jrt_gc_register_global_root(slot: *mut *mut JrtObjectHe
     });
 }
 
-/// Registers the compiler-emitted Cranelift safepoint table and records `c_main`'s frame pointer
-/// as the upper bound for native stack-frame walking.
+/// Checks ranges in checked builds, then indexes functions by their final code addresses.
+fn index_safepoints<'a>(
+    functions: &'a [SafepointFunction],
+    calls: &[SafepointEntry],
+    offsets: &[u32],
+    checks: bool,
+) -> std::borrow::Cow<'a, [SafepointFunction]> {
+    if cfg!(debug_assertions) || checks {
+        let mut next_call = 0;
+        let mut next_offset = 0;
+        for function in functions {
+            assert!(
+                !function.func_addr.is_null(),
+                "a stack map names a function"
+            );
+            assert_eq!(
+                function.calls_start as usize, next_call,
+                "stack map call ranges have no gaps"
+            );
+            assert!(function.calls_len > 0, "a stack map function has calls");
+            next_call = next_call
+                .checked_add(function.calls_len as usize)
+                .expect("call range fits");
+            let function_calls = &calls[function.calls_start as usize..next_call];
+            let mut previous = 0;
+            for call in function_calls {
+                assert!(
+                    call.code_offset > previous,
+                    "stack map calls are strictly ordered"
+                );
+                previous = call.code_offset;
+                assert_eq!(
+                    call.offsets_start as usize, next_offset,
+                    "stack map root ranges have no gaps"
+                );
+                next_offset = next_offset
+                    .checked_add(call.offsets_len as usize)
+                    .expect("root range fits");
+                for &offset in &offsets[call.offsets_start as usize..next_offset] {
+                    assert!(
+                        offset as usize + size_of::<usize>() <= call.frame_span as usize,
+                        "a stack map root fits in its frame"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            next_call,
+            calls.len(),
+            "every stack map call belongs to a function"
+        );
+        assert_eq!(
+            next_offset,
+            offsets.len(),
+            "every root belongs to a stack map call"
+        );
+    }
+    if functions
+        .windows(2)
+        .all(|pair| pair[0].func_addr.addr() < pair[1].func_addr.addr())
+    {
+        std::borrow::Cow::Borrowed(functions)
+    } else {
+        // Linkers and the JIT need not preserve emission order. Only this directory is copied.
+        let mut sorted = functions.to_vec();
+        sorted.sort_unstable_by_key(|f| f.func_addr.addr());
+        assert!(
+            sorted
+                .windows(2)
+                .all(|pair| pair[0].func_addr != pair[1].func_addr),
+            "stack map functions have distinct addresses"
+        );
+        std::borrow::Cow::Owned(sorted)
+    }
+}
+
+/// Registers immutable stack maps and records `c_main`'s frame pointer.
 ///
 /// # Safety
-/// `entries` must be valid for `entries_len` `SafepointEntry` elements (or null if `entries_len == 0`),
-/// and `offsets` must be valid for `offsets_len` `u32` elements (or null if `offsets_len == 0`).
+/// A non-null `table` and all slices it describes must remain valid until `reset_runtime`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn jrt_gc_init_stack_maps(
-    entries: *const SafepointEntry,
-    entries_len: usize,
-    offsets: *const u32,
-    offsets_len: usize,
-) {
+pub unsafe extern "C" fn jrt_gc_init_stack_maps_v2(table: *const SafepointTable) {
     crate::pauses::arm();
+    let checks = with_gc(|state| {
+        state.process_heap = true;
+        state.stack_check.is_some()
+    });
     #[cfg(not(windows))]
     let init_fp = current_frame_pointer();
     #[cfg(not(windows))]
     let main_fp = if init_fp != 0 {
-        // SAFETY: `init_fp` is this function's active frame pointer; `[init_fp]` is `c_main`'s FP.
+        // SAFETY: `init_fp` is this function's active frame pointer; its first word is the caller.
         unsafe { *(init_fp as *const usize) }
     } else {
         0
@@ -3284,33 +3406,25 @@ pub unsafe extern "C" fn jrt_gc_init_stack_maps(
         .expect("a runtime function has an unwind entry")
         .fp;
 
-    let mut resolved = Vec::with_capacity(entries_len);
-    if entries_len > 0 && !entries.is_null() {
-        // SAFETY: Caller guarantees `entries` points to `entries_len` valid static entries.
-        let slice = unsafe { slice::from_raw_parts(entries, entries_len) };
-        for e in slice {
-            let pc = (e.func_addr as usize).wrapping_add(e.code_offset as usize);
-            resolved.push(ResolvedSafepoint {
-                pc,
-                frame_span: e.frame_span,
-                offsets_start: e.offsets_start,
-                offsets_len: e.offsets_len,
-            });
-        }
-        resolved.sort_unstable_by_key(|s| s.pc);
+    if table.is_null() {
+        with_gc(|state| state.stack_top_fp = main_fp);
+        return;
     }
-
-    let offset_pool = if offsets_len > 0 && !offsets.is_null() {
-        // SAFETY: Caller guarantees `offsets` points to `offsets_len` valid static `u32` offsets.
-        unsafe { slice::from_raw_parts(offsets, offsets_len) }.to_vec()
-    } else {
-        Vec::new()
+    // SAFETY: The caller supplies a descriptor and arrays valid until reset.
+    let (functions, calls, offsets) = unsafe {
+        let table = &*table;
+        (
+            slice::from_raw_parts(table.functions, table.functions_len),
+            slice::from_raw_parts(table.calls, table.calls_len),
+            slice::from_raw_parts(table.offsets, table.offsets_len),
+        )
     };
-
+    let functions = index_safepoints(functions, calls, offsets, checks);
     with_gc(|state| {
         state.stack_top_fp = main_fp;
-        state.safepoints = resolved;
-        state.safepoint_offsets = offset_pool;
+        state.safepoint_functions = functions;
+        state.safepoints = calls;
+        state.safepoint_offsets = offsets;
     });
 }
 
@@ -4073,6 +4187,195 @@ pub const FRAME_HEADER_WORD: u64 = SLOT_MARKED as u64;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod stack_map_lookup {
+        use super::*;
+
+        fn directory() -> [SafepointFunction; 2] {
+            [
+                SafepointFunction {
+                    func_addr: ptr::without_provenance(0x1000),
+                    calls_start: 0,
+                    calls_len: 2,
+                },
+                SafepointFunction {
+                    func_addr: ptr::without_provenance(0x2000),
+                    calls_start: 2,
+                    calls_len: 1,
+                },
+            ]
+        }
+
+        fn calls() -> [SafepointEntry; 3] {
+            [10, 40, 20].map(|code_offset| SafepointEntry {
+                code_offset,
+                frame_span: 32,
+                offsets_start: 0,
+                offsets_len: 0,
+            })
+        }
+
+        #[test]
+        fn first_and_last_calls_are_found_exactly() {
+            let functions = directory();
+            let calls = calls();
+            let indexed = index_safepoints(&functions, &calls, &[], true);
+            assert!(matches!(indexed, std::borrow::Cow::Borrowed(_)));
+            for (pc, offset) in [(0x100a, 10), (0x1028, 40), (0x2014, 20)] {
+                assert_eq!(
+                    find_safepoint(&indexed, &calls, pc).unwrap().code_offset,
+                    offset
+                );
+            }
+            for pc in [
+                0,
+                0xfff,
+                0x1000,
+                0x1009,
+                0x100b,
+                0x1027,
+                0x1029,
+                0x1800,
+                0x2000,
+                0x2015,
+                usize::MAX,
+            ] {
+                assert!(
+                    find_safepoint(&indexed, &calls, pc).is_none(),
+                    "address {pc:x} has no map"
+                );
+            }
+        }
+
+        #[test]
+        fn a_call_that_ends_a_function_returns_to_the_start_of_the_next() {
+            let functions = directory();
+            let mut calls = calls();
+            calls[1].code_offset = 0x1000;
+            let indexed = index_safepoints(&functions, &calls, &[], true);
+            let found = find_safepoint(&indexed, &calls, 0x2000).unwrap();
+            assert_eq!(found.code_offset, 0x1000);
+        }
+
+        #[test]
+        fn reordered_functions_keep_their_calls() {
+            let mut functions = directory();
+            functions[0].func_addr = ptr::without_provenance(0x2000);
+            functions[1].func_addr = ptr::without_provenance(0x1000);
+            let calls = calls();
+            let indexed = index_safepoints(&functions, &calls, &[], true);
+            assert!(matches!(indexed, std::borrow::Cow::Owned(_)));
+            assert_eq!(
+                find_safepoint(&indexed, &calls, 0x1014)
+                    .unwrap()
+                    .code_offset,
+                20
+            );
+            assert_eq!(
+                find_safepoint(&indexed, &calls, 0x2028)
+                    .unwrap()
+                    .code_offset,
+                40
+            );
+        }
+
+        #[test]
+        #[should_panic(expected = "stack map calls are strictly ordered")]
+        fn unordered_calls_are_rejected() {
+            let functions = directory();
+            let mut calls = calls();
+            calls.swap(0, 1);
+            index_safepoints(&functions, &calls, &[], true);
+        }
+
+        #[test]
+        #[should_panic(expected = "stack map call ranges have no gaps")]
+        fn a_call_range_gap_is_rejected() {
+            let mut functions = directory();
+            functions[1].calls_start += 1;
+            index_safepoints(&functions, &calls(), &[], true);
+        }
+
+        #[test]
+        #[should_panic(expected = "stack map root ranges have no gaps")]
+        fn a_root_range_gap_is_rejected() {
+            let functions = directory();
+            let mut calls = calls();
+            calls[0].offsets_start = 1;
+            index_safepoints(&functions, &calls, &[0], true);
+        }
+
+        #[test]
+        #[should_panic(expected = "stack map functions have distinct addresses")]
+        fn duplicate_function_addresses_are_rejected() {
+            let mut functions = directory();
+            functions[1].func_addr = functions[0].func_addr;
+            index_safepoints(&functions, &calls(), &[], true);
+        }
+
+        #[cfg(not(debug_assertions))]
+        #[test]
+        fn unchecked_registration_only_indexes_the_directory() {
+            let functions = directory();
+            let mut calls = calls();
+            calls[0].offsets_start = u32::MAX;
+            let indexed = index_safepoints(&functions, &calls, &[], false);
+            assert!(matches!(indexed, std::borrow::Cow::Borrowed(_)));
+        }
+
+        #[test]
+        fn reset_discards_borrowed_stack_maps_before_the_module_is_freed() {
+            let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            for checks in [false, true] {
+                crate::reset_runtime();
+                if checks {
+                    // SAFETY: This is one of the runtime's static check tables.
+                    unsafe { jrt_arm_stack_check(ptr::from_ref(&JRT_STACK_CHECK)) };
+                }
+                let functions = vec![SafepointFunction {
+                    func_addr: ptr::without_provenance(0x1000),
+                    calls_start: 0,
+                    calls_len: 1,
+                }];
+                let calls = vec![SafepointEntry {
+                    code_offset: 10,
+                    frame_span: 32,
+                    offsets_start: 0,
+                    offsets_len: 1,
+                }];
+                let offsets = vec![0];
+                let table = SafepointTable {
+                    functions: functions.as_ptr(),
+                    functions_len: functions.len(),
+                    calls: calls.as_ptr(),
+                    calls_len: calls.len(),
+                    offsets: offsets.as_ptr(),
+                    offsets_len: offsets.len(),
+                };
+                // SAFETY: The descriptor and its arrays stay alive until reset completes.
+                unsafe { jrt_gc_init_stack_maps_v2(&table) };
+                with_gc(|state| {
+                    assert!(matches!(
+                        state.safepoint_functions,
+                        std::borrow::Cow::Borrowed(_)
+                    ));
+                    assert_eq!(state.safepoint_functions.as_ptr(), functions.as_ptr());
+                    assert_eq!(state.safepoints.as_ptr(), calls.as_ptr());
+                    assert_eq!(state.safepoint_offsets.as_ptr(), offsets.as_ptr());
+                    assert!(state.process_heap);
+                });
+                crate::reset_runtime();
+                drop((functions, calls, offsets));
+                with_gc(|state| {
+                    assert!(state.safepoint_functions.is_empty());
+                    assert!(state.safepoints.is_empty());
+                    assert!(state.safepoint_offsets.is_empty());
+                    assert!(state.stack_check.is_none());
+                    assert!(!state.process_heap);
+                });
+            }
+        }
+    }
 
     mod slab_lifecycle {
         use super::*;
@@ -6537,8 +6840,8 @@ mod tests {
             elem_euler_out: 0,
         };
 
-        // Run on a dedicated thread that exits without calling `reset_runtime()`, mirroring an
-        // AOT process exiting from `main`. Filling slab 1 completely (16 slots of 4096 B) and
+        // Run on a dedicated thread that exits without calling `reset_runtime()`.
+        // Filling slab 1 completely (16 slots of 4096 B) and
         // spilling into slab 2 leaves slab 1 unreachable from `JRT_GC_ALLOC.free_lists`; the large
         // array is only linked from `GcState::large_head`.
         let (worker_bytes_live, worker_fast_threshold, worker_exc_addr) =
@@ -6546,6 +6849,7 @@ mod tests {
                 with_gc(|s| {
                     s.counts = &WORKER;
                     s.stress_interval = Some(0);
+                    s.process_heap = cfg!(jrt_asan);
                 });
                 let slots_per_slab = SLAB_SIZE / SIZE_CLASSES[NUM_SIZE_CLASSES - 1];
                 for _ in 0..=slots_per_slab {

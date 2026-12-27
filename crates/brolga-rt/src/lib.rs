@@ -6574,9 +6574,9 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
                 gc::jrt_gc_register_global_root,
                 MayThrow::No,
             ),
-            rt4(
-                "jrt_gc_init_stack_maps",
-                gc::jrt_gc_init_stack_maps,
+            rt1(
+                "jrt_gc_init_stack_maps_v2",
+                gc::jrt_gc_init_stack_maps_v2,
                 MayThrow::No,
             ),
             rt0("jrt_gc_collect", gc::jrt_gc_collect, MayThrow::No),

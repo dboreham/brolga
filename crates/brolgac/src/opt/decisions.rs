@@ -94,6 +94,8 @@ pub enum EscapeUse {
     /// Passed to a call, as receiver or argument.
     PassedToCall {
         owner: String,
+        /// Empty, and left out of JSON, for a step of the library with no name.
+        #[serde(skip_serializing_if = "String::is_empty")]
         name: String,
     },
     Returned,
@@ -181,6 +183,8 @@ pub enum LoadKiller {
     /// A call, which may write any field that is not stable and any array element.
     Call {
         owner: String,
+        /// Empty, and left out of JSON, for a step of the library with no name.
+        #[serde(skip_serializing_if = "String::is_empty")]
         name: String,
     },
     /// The first use of a class, which may run its initializer.
@@ -445,6 +449,10 @@ impl fmt::Display for EscapeUse {
             Self::PassedToCall { owner, name } if name == "<init>" => {
                 write!(f, "passed to the {} constructor", java_name(owner))
             }
+            // A step of the library with no name.
+            Self::PassedToCall { owner, name } if name.is_empty() => {
+                write!(f, "passed to a method of {}", java_name(owner))
+            }
             Self::PassedToCall { owner, name } => {
                 write!(f, "passed to {}.{name}", java_name(owner))
             }
@@ -501,6 +509,9 @@ impl fmt::Display for LoadKiller {
                 write!(f, "the store to static field {}.{name}", java_name(owner))
             }
             Self::ArrayStore => f.write_str("the store to an array of the same element type"),
+            Self::Call { owner, name } if name.is_empty() => {
+                write!(f, "a call into {}", java_name(owner))
+            }
             Self::Call { owner, name } => write!(f, "the call to {}.{name}", java_name(owner)),
             Self::ClassInit { class } => write!(
                 f,

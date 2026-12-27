@@ -1,6 +1,7 @@
 //! Closed-world class and interface hierarchy metadata extracted from JVM class files.
 
 use crate::resolve::package_of;
+use crate::shown_names::CONCATENATION;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{borrow::Cow, collections::BTreeSet, sync::OnceLock};
 
@@ -1620,12 +1621,7 @@ const ARRAYS: &str = "java/util/Arrays";
 /// The native methods the null-check pass trusts never to return null. A test checks that
 /// lowering sends every call of each to the runtime.
 pub const NATIVE_NONNULL_RETURNS: &[NativeNonnullReturn] = &[
-    native(
-        "__jrt/StringBuilder",
-        "finish",
-        "(J)Ljava/lang/String;",
-        true,
-    ),
+    native(CONCATENATION, "finish", "(J)Ljava/lang/String;", true),
     native(STRING, "valueOf", "(I)Ljava/lang/String;", true),
     native(STRING, "valueOf", "(J)Ljava/lang/String;", true),
     native(STRING, "valueOf", "(F)Ljava/lang/String;", true),
@@ -1681,7 +1677,7 @@ pub const NATIVE_NONNULL_RETURNS: &[NativeNonnullReturn] = &[
 /// Whether a static call is a string concatenation, which returns a new string or throws. Its
 /// descriptor lists the pieces, so `NATIVE_NONNULL_RETURNS` can't name it.
 pub fn is_concatenation(owner: &str, name: &str) -> bool {
-    owner == "__jrt/StringBuilder" && name == "concat"
+    owner == CONCATENATION && name == "concat"
 }
 
 fn seed_native_nonnull_returns(nullness: &mut NullnessMetadata) {

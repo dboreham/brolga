@@ -2261,10 +2261,10 @@ public final class Arrays {
         } else {
             visited.add(a);
             if (a.length > 0) {
-                deepToString(a[0], out, visited);
+                appendDeep(a[0], out, visited);
                 for (int i = 1; i < a.length; ++i) {
                     out.append(", ");
-                    deepToString(a[i], out, visited);
+                    appendDeep(a[i], out, visited);
                 }
             }
             visited.remove(visited.size() - 1);
@@ -2272,7 +2272,7 @@ public final class Arrays {
         out.append(']');
     }
 
-    private static void deepToString(Object a, StringBuilder out, List<Object[]> visited) {
+    private static void appendDeep(Object a, StringBuilder out, List<Object[]> visited) {
         if (a instanceof Object[]) {
             deepToString((Object[]) a, out, visited);
         } else if (a instanceof boolean[]) {

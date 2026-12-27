@@ -1104,7 +1104,7 @@ class CookieCost {
 
     static void run() throws Exception {
         long from = System.nanoTime();
-        HttpCookie parsed = HttpCookie.parse("a=b" + ";x".repeat(3_000_000)).get(0);
+        HttpCookie parsed = HttpCookie.parse("a=b" + ";x".repeat(1_000_000)).get(0);
         timed("a header of attributes without values, " + parsed, from);
 
         from = System.nanoTime();

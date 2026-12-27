@@ -75,12 +75,12 @@ pub fn twin(owner: &str, name: &str, descriptor: &str, receiver: bool) -> Option
     })
 }
 
-/// The method the program calls, for a twin. Any other name is its own.
-pub(crate) fn written_name<'a>(owner: &str, name: &'a str) -> &'a str {
+/// The method the program calls, for a call that runs as `twin`.
+pub(crate) fn replaced_by(owner: &str, twin: &str) -> Option<&'static str> {
     TWINS
         .iter()
-        .find(|(class, _, twin)| (*class, *twin) == (owner, name))
-        .map_or(name, |&(_, method, _)| method)
+        .find(|(class, _, t)| (*class, *t) == (owner, twin))
+        .map(|&(_, method, _)| method)
 }
 
 /// Whether a format may hold a date and time conversion: a `%`, then any characters an argument
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn every_twin_is_shown_as_its_method() {
         for (class, method, twin) in TWINS {
-            assert_eq!(written_name(class, twin), method);
+            assert_eq!(replaced_by(class, twin), Some(method));
         }
     }
 

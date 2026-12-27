@@ -41,6 +41,10 @@ struct Op {
 #[derive(Default)]
 pub(crate) struct Fake {
     ops: Table<Op>,
+    pub(crate) starts: usize,
+    pub(crate) finishes: usize,
+    pub(crate) cancels: usize,
+    connect_results: BTreeMap<RawFd, Result<(), Errno>>,
     /// What can be read from each descriptor.
     incoming: BTreeMap<RawFd, VecDeque<u8>>,
     /// How many connections wait at each.
@@ -87,6 +91,11 @@ impl Fake {
     pub(crate) fn arrive(&mut self, fd: RawFd, bytes: &[u8]) {
         self.incoming.entry(fd).or_default().extend(bytes);
         self.ready(fd, Direction::In);
+    }
+
+    pub(crate) fn connected(&mut self, fd: RawFd, result: Result<(), Errno>) {
+        self.connect_results.insert(fd, result);
+        self.ready(fd, Direction::Out);
     }
 
     pub(crate) fn offer(&mut self, fd: RawFd) {
@@ -161,7 +170,11 @@ impl Fake {
                 }
                 Some(Ok(Output::Count(count)))
             }
-            Request::Connect(_) | Request::Write(_) | Request::Urgent(_) => None,
+            Request::Connect(_) => self
+                .connect_results
+                .remove(&fd)
+                .map(|r| r.map(|()| Output::Done)),
+            Request::Write(_) | Request::Urgent(_) => None,
         }
     }
 
@@ -190,6 +203,7 @@ impl Backend for Fake {
     type Socket = FakeSocket;
 
     fn start(&mut self, on: Source, request: Request) -> Step<FakeSocket> {
+        self.starts += 1;
         let mut rest = Vec::new();
         let mut sent = 0;
         let direction = match request {
@@ -221,6 +235,7 @@ impl Backend for Fake {
     }
 
     fn finish(&mut self, id: OpId) -> Option<Result<Output<FakeSocket>, Errno>> {
+        self.finishes += 1;
         let mut op = self.ops.remove(id.0).expect("an operation under way");
         let result = if self.jobs.iter().any(|&(job, _)| job == id) {
             None
@@ -249,6 +264,7 @@ impl Backend for Fake {
     }
 
     fn cancel(&mut self, id: OpId) -> Cancel {
+        self.cancels += 1;
         if self.slow_cancel {
             self.ops.get_mut(id.0).expect("an operation").cancelled = true;
             Cancel::Later

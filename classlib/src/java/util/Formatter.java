@@ -158,7 +158,7 @@ public final class Formatter implements Closeable, Flushable {
 
     public Formatter format(Locale l, String format, Object... args) {
         __jrtDates();
-        return __jrtFormat(l, format, args);
+        return print(l, format, args);
     }
 
     public Formatter __jrtFormat(String format, Object... args) {
@@ -166,6 +166,11 @@ public final class Formatter implements Closeable, Flushable {
     }
 
     public Formatter __jrtFormat(Locale l, String format, Object... args) {
+        return print(l, format, args);
+    }
+
+    // The body under a name of its own, so a trace has as many "format" frames as the JVM's (fixture WrittenNames).
+    private Formatter print(Locale l, String format, Object[] args) {
         requireOpen();
         List<Object> pieces = directives(format);
         Printer printer = new Printer(this, l, args);

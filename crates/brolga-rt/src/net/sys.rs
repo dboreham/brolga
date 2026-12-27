@@ -427,23 +427,27 @@ pub(crate) fn connect_result(fd: RawFd) -> Option<Result<(), Errno>> {
         events: libc::POLLOUT,
         revents: 0,
     };
-    // SAFETY: `poll` is one live entry.
-    let polled = unsafe { libc::poll(&mut poll, 1, 0) };
-    connect_polled(polled, errno, || {
-        option(fd, libc::SOL_SOCKET, libc::SO_ERROR)
-    })
+    connect_polled(
+        || {
+            // SAFETY: `poll` is one live entry.
+            done(unsafe { libc::poll(&mut poll, 1, 0) })
+        },
+        || option(fd, libc::SOL_SOCKET, libc::SO_ERROR),
+    )
 }
 
-/// A failed readiness query completes with an error; only zero can await another event.
+/// Retries interrupted readiness queries; only zero can await another event.
 fn connect_polled(
-    polled: i32,
-    error: impl FnOnce() -> Errno,
+    mut poll: impl FnMut() -> Result<i32, Errno>,
     option: impl FnOnce() -> Result<i32, Errno>,
 ) -> Option<Result<(), Errno>> {
-    match polled {
-        0 => return None,
-        ..0 => return Some(Err(error())),
-        _ => {}
+    loop {
+        match poll() {
+            Err(libc::EINTR) => continue,
+            Err(error) => return Some(Err(error)),
+            Ok(0) => return None,
+            Ok(_) => break,
+        }
     }
     Some(match option() {
         Ok(0) => Ok(()),
@@ -601,16 +605,12 @@ mod tests {
     }
 
     #[test]
-    fn connect_poll_failures_always_finish_with_an_error() {
+    fn connect_poll_failures_other_than_interruptions_finish_with_an_error() {
         for polled in [-2, -1, 0, 1, 2] {
-            for error in 1..=255 {
+            for error in (1..=255).filter(|&error| error != libc::EINTR) {
                 for socket in [Ok(0), Ok(libc::ECONNREFUSED), Err(libc::EINVAL)] {
                     let got = connect_polled(
-                        polled,
-                        || {
-                            assert!(polled < 0);
-                            error
-                        },
+                        || if polled < 0 { Err(error) } else { Ok(polled) },
                         || {
                             assert!(polled > 0);
                             socket
@@ -626,6 +626,38 @@ mod tests {
                     };
                     assert_eq!(got, expected);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_connect_polls_retry_before_reporting_readiness_or_failure() {
+        for outcome in [Ok(0), Ok(1), Err(libc::EINVAL)] {
+            for socket in [Ok(0), Ok(libc::ECONNREFUSED), Err(libc::EINVAL)] {
+                let mut attempts = 0;
+                let result = connect_polled(
+                    || {
+                        attempts += 1;
+                        if attempts <= 3 {
+                            Err(libc::EINTR)
+                        } else {
+                            outcome
+                        }
+                    },
+                    || {
+                        assert_eq!(outcome, Ok(1));
+                        socket
+                    },
+                );
+                let expected = match outcome {
+                    Ok(0) => None,
+                    Ok(_) => {
+                        Some(socket.and_then(|error| if error == 0 { Ok(()) } else { Err(error) }))
+                    }
+                    Err(error) => Some(Err(error)),
+                };
+                assert_eq!(result, expected);
+                assert_eq!(attempts, 4);
             }
         }
     }

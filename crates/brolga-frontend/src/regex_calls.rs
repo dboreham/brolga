@@ -5,14 +5,11 @@
 const STRING: &str = "java/lang/String";
 const PATTERN: &str = "java/util/regex/Pattern";
 
-/// What a variant calls in place of `Pattern.compile(String)`, with the same descriptor.
-const KEPT: &str = "__jrtKept";
-
 /// A method that takes a regular expression, and the variants of it, which have its descriptor.
 pub struct RegexCall {
-    owner: &'static str,
-    name: &'static str,
-    descriptor: &'static str,
+    pub(crate) owner: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) descriptor: &'static str,
     /// The variant that keeps the compiled pattern.
     pub kept: &'static str,
     /// The variant that searches for plain text and never names `Pattern`.
@@ -52,7 +49,7 @@ const fn replacing_call(name: &'static str, kept: &'static str, plain: &'static 
     }
 }
 
-const CALLS: [RegexCall; 7] = [
+pub(crate) const CALLS: [RegexCall; 7] = [
     string_call(
         "matches",
         "(Ljava/lang/String;)Z",
@@ -137,19 +134,12 @@ pub fn is_literal_replacement(replacement: &[u16]) -> bool {
         .any(|&unit| unit == u16::from(b'$') || unit == u16::from(b'\\'))
 }
 
-/// The name the program wrote for a call, or `compile` for the helper that stands for it.
-pub(crate) fn written_name<'a>(owner: &str, name: &'a str) -> &'a str {
-    if is_helper(owner, name) {
-        return "compile";
-    }
+/// The name the program wrote for a call that runs as `variant`.
+pub(crate) fn replaced_by(owner: &str, variant: &str) -> Option<&'static str> {
     CALLS
         .iter()
-        .find(|call| call.owner == owner && (call.kept == name || call.plain == name))
-        .map_or(name, |call| call.name)
-}
-
-pub(crate) fn is_helper(owner: &str, name: &str) -> bool {
-    (owner, name) == (PATTERN, KEPT)
+        .find(|call| call.owner == owner && (call.kept == variant || call.plain == variant))
+        .map(|call| call.name)
 }
 
 /// The call that takes a regular expression, if this is one.

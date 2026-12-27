@@ -2151,7 +2151,7 @@ fn wrong_fact_behind_a_folded_null_comparison_aborts() {
 }
 
 /// The null-check pass trusts its native list without proof, so each entry must be a method with
-/// no Java body: declared `native` in the library, or on the synthetic `__jrt` class, which has
+/// no Java body: declared `native` in the library, or on the synthetic concatenation class, which has
 /// no class file.
 #[test]
 fn trusted_nonnull_returns_are_native() {
@@ -2165,7 +2165,7 @@ fn trusted_nonnull_returns_are_native() {
         let named = |c: &&ClassFile| c.class_name().is_ok_and(|n| n.to_rust_string() == m.owner);
         let Some(class) = classes.iter().find(named) else {
             assert!(
-                m.owner.starts_with("__jrt/"),
+                m.owner == brolga_frontend::shown_names::CONCATENATION,
                 "{} has no class file",
                 m.owner
             );

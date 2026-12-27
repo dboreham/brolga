@@ -512,7 +512,7 @@ final class Exchange<T> implements Runnable {
             }
             drain(used, upload, body, keep);
             disarm();
-            previous = new Response<>(current.request, answer.status, answer.headers, null,
+            previous = new Response<>(current.request, answer.status, answer.headers(), null,
                     used.label, previous);
             message = next;
         }
@@ -666,7 +666,7 @@ final class Exchange<T> implements Runnable {
     private boolean deliver(Connection used, Upload upload, AnswerReader.Head answer,
             AnswerReader.Body body, boolean keep) throws Throwable {
         String label = used.label;
-        Info info = new Info(answer.status, answer.headers);
+        Info info = new Info(answer.status, answer.headers());
         HttpRequest request = message.request;
         Response<T> redirects = previous;
         HttpResponse.BodySubscriber<T> to =

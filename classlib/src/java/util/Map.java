@@ -39,11 +39,14 @@ public interface Map<K, V> {
             return (a, b) -> a.getValue().compareTo(b.getValue());
         }
 
+        // brolgac: both factories that take a comparator refuse a null one at the call.
         static <K, V> Comparator<Map.Entry<K, V>> comparingByKey(Comparator<? super K> comp) {
+            Objects.requireNonNull(comp);
             return (a, b) -> comp.compare(a.getKey(), b.getKey());
         }
 
         static <K, V> Comparator<Map.Entry<K, V>> comparingByValue(Comparator<? super V> comp) {
+            Objects.requireNonNull(comp);
             return (a, b) -> comp.compare(a.getValue(), b.getValue());
         }
 

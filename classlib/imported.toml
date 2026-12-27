@@ -1121,6 +1121,16 @@ licences = ["Apache-2.0"]
 edited = true
 
 [[file]]
+class = "java.net.HttpURLConnection"
+path = "java/net/HttpURLConnection.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/net/THttpURLConnection.java"
+upstream_sha256 = "8bc7a192e1de2a4f50a10c2f5eda99af6e8d8b0f054ce497062630795c03e9c7"
+import_sha256 = "c93bb21173e6abe6af0895e98b7c6c8cc0f9415e4607431891b75ce518153305"
+header_sha256 = "985cb63b2703758439486862b9f27e00dbfe437a49df0fe3f4eadc1670c75d75"
+licences = ["Apache-2.0"]
+edited = true
+
+[[file]]
 class = "java.net.MalformedURLException"
 path = "java/net/MalformedURLException.java"
 upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TMalformedURLException.java"
@@ -1171,6 +1181,16 @@ licences = ["Apache-2.0"]
 edited = true
 
 [[file]]
+class = "java.net.URLConnection"
+path = "java/net/URLConnection.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TURLConnection.java"
+upstream_sha256 = "1a350ae6fd8c3aa03987d17ffcc1097de3ee656dc711ef938468d42024f868ef"
+import_sha256 = "c0df18aecd258525c6c684a5d8960b0d5a60809f8167a8e6b268a54260402a6b"
+header_sha256 = "985cb63b2703758439486862b9f27e00dbfe437a49df0fe3f4eadc1670c75d75"
+licences = ["Apache-2.0"]
+edited = true
+
+[[file]]
 class = "java.net.URLDecoder"
 path = "java/net/URLDecoder.java"
 upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TURLDecoder.java"
@@ -1206,6 +1226,16 @@ path = "java/net/URLStreamHandlerFactory.java"
 upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TURLStreamHandlerFactory.java"
 upstream_sha256 = "fa7b4eec70e1cd49132a40ae3467ef42234b6475133a479a9e8bea1fdc5b092d"
 import_sha256 = "90c0f9c15187af82d0b7e688dfc89136d8821962e85e1bfcb13f6c1933ab7b6e"
+header_sha256 = "985cb63b2703758439486862b9f27e00dbfe437a49df0fe3f4eadc1670c75d75"
+licences = ["Apache-2.0"]
+edited = false
+
+[[file]]
+class = "java.net.UnknownServiceException"
+path = "java/net/UnknownServiceException.java"
+upstream = "classlib/src/main/java/org/teavm/classlib/java/net/TUnknownServiceException.java"
+upstream_sha256 = "ff28a108c417dc4bccf222eeb987125cea59ab8ab58b02b6c2689f25e7f8d1f0"
+import_sha256 = "20ade73f5c1c898ce9c50da48aa36f95c627ff4e9a11cae5b2b1e63149230ffe"
 header_sha256 = "985cb63b2703758439486862b9f27e00dbfe437a49df0fe3f4eadc1670c75d75"
 licences = ["Apache-2.0"]
 edited = false
@@ -4298,7 +4328,7 @@ upstream_sha256 = "46787e5f45cd1732ae68c93f92fffb945c4b3c4fc28f6e444be20c2d129da
 import_sha256 = "85e91770c4a96652653344bc49c7ae76847669f3af2366fbc77bd45b09477dde"
 header_sha256 = "909033dc17b0d7a7de26de5342a1db1ee47f97e8465fa88899ca5891f5b6eafb"
 licences = ["Apache-2.0"]
-edited = false
+edited = true
 
 [[file]]
 class = "java.util.function.IntFunction"

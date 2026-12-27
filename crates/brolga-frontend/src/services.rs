@@ -48,8 +48,10 @@ const ZONE_RULES_PROVIDER: &str = "java/time/zone/ZoneRulesProvider";
 const CHRONOLOGY: &str = "java/time/chrono/Chronology";
 const FILE_TYPE_DETECTOR: &str = "java/nio/file/spi/FileTypeDetector";
 const HTTP_SERVER_PROVIDER: &str = "com/sun/net/httpserver/spi/HttpServerProvider";
+const URL_HANDLER_PROVIDER: &str = "java/net/spi/URLStreamHandlerProvider";
+const CONTENT_HANDLER_FACTORY: &str = "java/net/ContentHandlerFactory";
 
-pub const PROVIDER_HOOKS: [ProviderHook; 5] = [
+pub const PROVIDER_HOOKS: [ProviderHook; 7] = [
     ProviderHook {
         name: "registerZoneRulesProviders",
         service: ZONE_RULES_PROVIDER,
@@ -80,15 +82,29 @@ pub const PROVIDER_HOOKS: [ProviderHook; 5] = [
         params: "Ljava/lang/String;",
         ret: "Lcom/sun/net/httpserver/spi/HttpServerProvider;",
     },
+    ProviderHook {
+        name: "urlStreamHandler",
+        service: URL_HANDLER_PROVIDER,
+        params: "Ljava/lang/String;",
+        ret: "Ljava/net/URLStreamHandler;",
+    },
+    ProviderHook {
+        name: "contentHandler",
+        service: CONTENT_HANDLER_FACTORY,
+        params: "Ljava/lang/String;",
+        ret: "Ljava/net/ContentHandler;",
+    },
 ];
 
 /// The services [`PROVIDER_HOOKS`] load, whose service files every class path compile reads. When
 /// one is listed, the service table holds them all.
-pub const HOOKED_SERVICES: [&str; 4] = [
+pub const HOOKED_SERVICES: [&str; 6] = [
     ZONE_RULES_PROVIDER,
     CHRONOLOGY,
     FILE_TYPE_DETECTOR,
     HTTP_SERVER_PROVIDER,
+    URL_HANDLER_PROVIDER,
+    CONTENT_HANDLER_FACTORY,
 ];
 
 /// The `ServiceLoader.load` overloads the lifter resolves. The table has a method with each

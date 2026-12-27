@@ -1,11 +1,12 @@
 # URIAndURL
 
-This library has `java.net.URI`, `URL`, `URLEncoder`, `URLDecoder` and `IDN`, but not connections through a `URL`. So a `URL` can be made and taken apart, and `openConnection`, `openStream` and `getContent` are missing.
+`URL.openConnection`, `openStream` and `getContent` work for `file` and `http` addresses. `JarURLConnection`, `HttpsURLConnection`, `ResponseCache` and `URLConnection.getPermission` do not exist. `https` is not supported yet either: the program builds, and connecting fails with an `IOException`.
 
-Fetching what an address names needs a JVM. A file is read with `Files` from the `Path` of its `file:` URI.
+Use a connection as a `URLConnection` or a `HttpURLConnection`. For an `https` address, send to a proxy on the loopback address that adds TLS.
 
 ```java
 static void exampleURIAndURL() throws Exception {
-    System.out.println(java.net.URI.create("https://example.com/data.bin").toURL().getPath());
+    java.net.URLConnection connection = java.net.URI.create("http://localhost:8080/").toURL().openConnection();
+    connection.setUseCaches(false);
 }
 ```

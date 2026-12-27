@@ -16,8 +16,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
-use brolga_frontend::shown_names::is_helper;
-use brolga_frontend::{FindingLocation, MethodId, shown_name};
+use brolga_frontend::{FindingLocation, MethodId, shown};
 use serde::Serialize;
 
 use crate::services::FACTORY;
@@ -134,12 +133,10 @@ impl GraphNode {
             Self::Root => "entry".to_owned(),
             Self::Method {
                 method: Some(m), ..
-            } => format!(
-                "{}.{}{}",
-                m.class,
-                shown_name(&m.class, &m.name),
-                m.descriptor
-            ),
+            } => {
+                let shown = shown(&m.class, &m.name, &m.descriptor);
+                shown.member(shown.owner, &shown.descriptor)
+            }
             Self::Method { symbol, .. } => symbol.clone(),
             Self::Initialized(class) => format!("{class} initialized"),
             Self::Instantiated(class) => format!("{class} instantiated"),
@@ -233,7 +230,7 @@ impl ReachGraph {
             GraphNode::Site { .. } => Shown::Hidden(None),
             GraphNode::Method {
                 method: Some(m), ..
-            } if is_helper(&m.class, &m.name) => Shown::Hidden(None),
+            } if shown(&m.class, &m.name, &m.descriptor).step => Shown::Hidden(None),
             node @ GraphNode::Method {
                 method: Some(m), ..
             } => {
@@ -716,16 +713,21 @@ pub fn chain<'a>(
         last_kind = kind;
         let helper = matches!(
             &graph.nodes[to as usize],
-            GraphNode::Method { method: Some(m), .. } if is_helper(&m.class, &m.name)
+            GraphNode::Method { method: Some(m), .. }
+                if shown(&m.class, &m.name, &m.descriptor).step
         );
         match graph.shown(names, to) {
-            Shown::Location if in_helper => {}
             Shown::Location => {
                 let GraphNode::Reference { location: at, .. } = &graph.nodes[to as usize] else {
                     unreachable!("only a reference is a location");
                 };
-                location = Some(at.clone());
-                pruned = graph.pruned.contains(&to);
+                // What a reference inside a helper needs still goes to the next step.
+                if in_helper {
+                    pruned |= graph.pruned.contains(&to);
+                } else {
+                    location = Some(at.clone());
+                    pruned = graph.pruned.contains(&to);
+                }
                 if let Some(&trigger) = graph.needs_fact.get(&to) {
                     needs.push(graph.other_cause(names, &search, trigger));
                 }
@@ -1216,6 +1218,50 @@ mod tests {
                 target: "other".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn a_reference_inside_a_helper_still_names_the_fact_it_needs() {
+        let mut g = graph(2, &[]);
+        g.nodes.extend([
+            GraphNode::Method {
+                symbol: "helper".to_owned(),
+                method: Some(MethodId {
+                    class: "java/util/Helper".to_owned(),
+                    name: "__jrtWhole".to_owned(),
+                    descriptor: "()V".to_owned(),
+                }),
+            },
+            GraphNode::Reference {
+                location: FindingLocation {
+                    class: "java/util/Helper".to_owned(),
+                    method_name: "__jrtWhole".to_owned(),
+                    method_descriptor: "()V".to_owned(),
+                    bytecode_offset: Some(3),
+                    line: None,
+                },
+                callee: "app/C.run()V".to_owned(),
+            },
+            method("C"),
+            method("Trigger"),
+        ]);
+        g.edges = vec![
+            (0, 1, EdgeKind::Main),
+            (1, 2, EdgeKind::Call),
+            (2, 3, EdgeKind::Body),
+            (3, 4, EdgeKind::Call),
+            (1, 5, EdgeKind::Call),
+        ];
+        g.needs_fact.insert(3, 5);
+        let WhyAnswer::Reached { chain: steps, .. } =
+            chain(&g, &BTreeMap::new(), "app/C", ["app/C"])
+        else {
+            panic!("app/C is reached");
+        };
+        let last = steps.last().expect("a step");
+        assert_eq!(last.location, None, "{steps:#?}");
+        let needs: Vec<&str> = last.needs.iter().map(|n| n.to.as_str()).collect();
+        assert_eq!(needs, ["app/Trigger.run()V"], "{steps:#?}");
     }
 
     /// A dispatched method whose call is in code that runs only once a fact holds, and which

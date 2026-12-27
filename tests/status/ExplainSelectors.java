@@ -1,4 +1,4 @@
-import java.net.URLConnection;
+import java.net.JarURLConnection;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.StringConcatFactory;
 import java.time.chrono.HijrahDate;
@@ -10,7 +10,7 @@ import javax.xml.crypto.dsig.XMLSignatureFactory;
 public class ExplainSelectors {
     public static void main(String[] args) throws Exception {
         System.out.println(HijrahDate.now());
-        System.out.println(URLConnection.class);
+        System.out.println(JarURLConnection.class);
         System.out.println(Executors.newSingleThreadScheduledExecutor());
         System.out.println(CompletableFuture.delayedExecutor(1, java.util.concurrent.TimeUnit.SECONDS));
         System.out.println(Class.forName(args[0]));

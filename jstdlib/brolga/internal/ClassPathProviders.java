@@ -1,6 +1,8 @@
 package brolga.internal;
 
 import com.sun.net.httpserver.spi.HttpServerProvider;
+import java.net.ContentHandler;
+import java.net.URLStreamHandler;
 import java.nio.file.spi.FileTypeDetector;
 import java.time.chrono.Chronology;
 import java.util.List;
@@ -34,6 +36,16 @@ public final class ClassPathProviders {
     /** A new instance of each file type detector, in class path order. */
     public static List<FileTypeDetector> fileTypeDetectors() {
         return List.of();
+    }
+
+    /** The handler the class path's providers make for a protocol, or null. */
+    public static URLStreamHandler urlStreamHandler(String protocol) {
+        return null;
+    }
+
+    /** The handler the class path's factories make for a content type, or null. */
+    public static ContentHandler contentHandler(String type) {
+        return null;
     }
 
     /** The class path's server provider, the one {@code named} if that is not null, or null. */

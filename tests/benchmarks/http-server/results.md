@@ -27,7 +27,7 @@ Profile-guided optimization exists only in Oracle GraalVM. A profile turns on `-
 - Latency is end to end, as the client sees it: from the moment the request was due until the whole response has arrived. A server that falls behind can't hide it, and requests from one step can still wait in the next.
 - CPU is a share of one core, so four cores can reach 400%. OpenJDK chooses its serial collector on one core.
 
-## The most each server answers
+## Maximum throughput
 
 Requests a second with 128 connections that never pause. Each of the three rounds starts a fresh server, runs for 20 seconds and counts the last 5.
 

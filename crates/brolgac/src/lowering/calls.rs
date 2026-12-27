@@ -6,6 +6,7 @@ use brolga_frontend::{
     hierarchy::{Visibility, is_concatenation},
     is_library_class,
     java_dialect::DispatchKind,
+    shown,
 };
 use rustc_hash::FxHashSet;
 
@@ -359,12 +360,26 @@ fn unresolved(
     descriptor: &str,
 ) -> CallTarget {
     let check_interfaces = call_kind == CallKind::Interface;
+    // The finding names the call that the source makes.
+    let written = shown(owner, name, descriptor);
+    let call_kind = if written.name == "<init>" {
+        CallKind::Special
+    } else {
+        call_kind
+    };
+    let missing_class = find_missing_class(metadata, owner, check_interfaces).map(|missing| {
+        if missing == owner {
+            written.owner.to_owned()
+        } else {
+            missing
+        }
+    });
     CallTarget::Unresolved(FindingKind::UnresolvedMethod {
         call_kind,
-        owner: owner.to_owned(),
-        name: name.to_owned(),
-        descriptor: descriptor.to_owned(),
-        missing_class: find_missing_class(metadata, owner, check_interfaces),
+        owner: written.owner.to_owned(),
+        name: written.name.to_owned(),
+        descriptor: written.descriptor.into_owned(),
+        missing_class,
     })
 }
 

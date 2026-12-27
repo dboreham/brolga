@@ -716,26 +716,37 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
 
     @Override
     public V put(K key, V value) {
-        return put(key, value, false);
-    }
-
-    @Override
-    public V putIfAbsent(K key, V value) {
-        return put(key, value, true);
-    }
-
-    private V put(K key, V value, boolean onlyIfAbsent) {
+        // Both are refused before the key is asked for its hash code.
         if (key == null || value == null) {
             throw new NullPointerException();
         }
         int hash = spread(key.hashCode());
         Node<K, V> p = findForWrite(key, hash);
+        if (p == null) {
+            insert(hash, key, value);
+            return null;
+        }
+        // The mapping keeps its key and its place.
+        V old = p.value;
+        p.value = value;
+        return old;
+    }
+
+    @Override
+    public V putIfAbsent(K key, V value) {
+        return putAbsent(key, value);
+    }
+
+    // What a key set adds by: a subclass's putIfAbsent() is not called, as on the JVM.
+    private V putAbsent(K key, V value) {
+        if (key == null || value == null) {
+            throw new NullPointerException();
+        }
+        int hash = spread(key.hashCode());
+        // As a write, also when the key turns out present: a computation of it is waited for.
+        Node<K, V> p = findForWrite(key, hash);
         if (p != null) {
-            V old = p.value;
-            if (!onlyIfAbsent) {
-                p.value = value;
-            }
-            return old;
+            return p.value;
         }
         insert(hash, key, value);
         return null;
@@ -746,9 +757,22 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
         putEach(m);
     }
 
+    // Stores without calling put, so that a subclass's override is not run by putAll or by the
+    // constructor, as a JVM probe shows. What was stored before a failure stays.
     private void putEach(Map<? extends K, ? extends V> m) {
-        for (Map.Entry<? extends K, ? extends V> e : m.entrySet()) {
-            put(e.getKey(), e.getValue(), false);
+        for (var entry : m.entrySet()) {
+            K key = entry.getKey();
+            V value = entry.getValue();
+            if (key == null || value == null) {
+                throw new NullPointerException();
+            }
+            int hash = spread(key.hashCode());
+            Node<K, V> p = findForWrite(key, hash);
+            if (p == null) {
+                insert(hash, key, value);
+            } else {
+                p.value = value;
+            }
         }
     }
 
@@ -1085,7 +1109,7 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
             if (mappedValue == null) {
                 throw new UnsupportedOperationException();
             }
-            return map.put(k, mappedValue, true) == null;
+            return map.putAbsent(k, mappedValue) == null;
         }
 
         @Override

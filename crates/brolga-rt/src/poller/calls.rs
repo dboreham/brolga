@@ -161,16 +161,29 @@ impl<B: Backend> Calls<B> {
                 }
                 None => return Turn::Park,
             },
-            (State::Waiting(op), Some(failure)) => match self.backend.cancel(op) {
-                Cancel::Now => {
+            (State::Waiting(op), Some(failure)) => {
+                // A deadline ends the wait, but a ready operation still owns its result.
+                let ready = if failure == Failure::TimedOut {
+                    self.backend.finish(op)
+                } else {
+                    None
+                };
+                if let Some(result) = ready {
                     self.owners.remove(&op);
-                    Err(failure)
+                    result.map_err(Failure::Os)
+                } else {
+                    match self.backend.cancel(op) {
+                        Cancel::Now => {
+                            self.owners.remove(&op);
+                            Err(failure)
+                        }
+                        Cancel::Later => {
+                            call.state = State::Cancelling(op, failure);
+                            return Turn::Drain;
+                        }
+                    }
                 }
-                Cancel::Later => {
-                    call.state = State::Cancelling(op, failure);
-                    return Turn::Drain;
-                }
-            },
+            }
             (State::Cancelling(op, failure), _) => match self.backend.finish(op) {
                 Some(result) => {
                     self.owners.remove(&op);
@@ -478,14 +491,22 @@ mod tests {
             // A poll at the end of a round readies tasks that the next round runs, so one round
             // that resumes nothing does not say that everything is at rest.
             let mut quiet = 0;
-            while quiet < 2 {
+            for _ in 0..200 {
                 let before = self.resumes;
                 if self.sched.yield_now() {
                     assert!(self.run(main), "the main task is ready");
                 }
+                // A last look can finish before the readiness event is collected.
+                if self.calls.backend.has_events() {
+                    self.poll(Some(0));
+                }
                 let rested = self.resumes == before && !self.calls.backend.has_events();
                 quiet = if rested { quiet + 1 } else { 0 };
+                if quiet == 2 {
+                    return;
+                }
             }
+            panic!("the tasks never settle");
         }
 
         /// Parks the main task for good, so that the scheduler has to wait for the others.
@@ -706,6 +727,241 @@ mod tests {
         w.settle();
         assert_eq!((w.count(a), first.bytes()), (1, b"a".to_vec()));
         assert_eq!((w.count(b), second.bytes()), (1, b"b".to_vec()));
+        w.finish();
+    }
+
+    #[test]
+    fn a_timeout_looks_once_for_a_read_before_cancelling() {
+        for ready in [false, true] {
+            for slow in [false, true] {
+                let mut w = World::new();
+                w.fake().slow_cancel = slow;
+                let memory = Memory::new(&[0]);
+                let task = w.call(on(3), IN, Request::Read(memory.buffer()), until(10));
+                if ready {
+                    w.fake().arrive(3, b"ab");
+                }
+                let before = w.fake().finishes;
+                w.clock.0.set(10);
+                w.settle();
+                assert_eq!(w.fake().finishes - before, 1);
+                assert_eq!(w.fake().starts, 1);
+                assert_eq!(w.fake().cancels, usize::from(!ready));
+                if ready {
+                    assert_eq!((w.count(task), memory.bytes()), (1, b"a".to_vec()));
+                    let next = Memory::new(&[0]);
+                    let after = w.call(on(3), IN, Request::Read(next.buffer()), PLATFORM);
+                    assert_eq!((w.count(after), next.bytes()), (1, b"b".to_vec()));
+                } else if slow {
+                    assert!(w.is_parked(task));
+                    let op = w.fake().unsettled()[0];
+                    w.fake().settle(op, false);
+                    w.settle();
+                    assert_eq!(w.failure(task), Failure::TimedOut);
+                } else {
+                    assert_eq!(w.failure(task), Failure::TimedOut);
+                }
+                w.finish();
+            }
+        }
+    }
+
+    #[test]
+    fn a_timeout_returns_an_accepted_connection_exactly_once() {
+        for slow in [false, true] {
+            let mut w = World::new();
+            w.fake().slow_cancel = slow;
+            let task = w.call(on(3), IN, Request::Accept, until(10));
+            w.fake().offer(3);
+            w.clock.0.set(10);
+            w.settle();
+            assert!(matches!(w.ended[&task], Ok(Output::Accepted(_, _))));
+            assert_eq!((w.fake().made, w.fake().cancels), (1, 0));
+            let next = w.call(on(3), IN, Request::Accept, until(20));
+            w.clock.0.set(20);
+            w.settle();
+            if slow {
+                let op = w.fake().unsettled()[0];
+                w.fake().settle(op, false);
+                w.settle();
+            }
+            assert_eq!(w.failure(next), Failure::TimedOut);
+            w.finish();
+        }
+    }
+
+    #[test]
+    fn a_timeout_returns_a_connect_result_including_its_error() {
+        for result in [Ok(()), Err(libc::ECONNREFUSED)] {
+            let mut w = World::new();
+            let task = w.call(
+                on(3),
+                OUT,
+                Request::Connect("127.0.0.1:1".parse().unwrap()),
+                until(10),
+            );
+            w.fake().connected(3, result);
+            w.clock.0.set(10);
+            w.settle();
+            match result {
+                Ok(()) => assert!(matches!(w.ended[&task], Ok(Output::Done))),
+                Err(error) => assert_eq!(w.failure(task), Failure::Os(error)),
+            }
+            assert_eq!((w.fake().finishes, w.fake().cancels), (1, 0));
+            w.finish();
+        }
+    }
+
+    #[test]
+    fn a_timeout_finishes_a_ready_write_and_cancels_an_incomplete_one() {
+        for room in [1, 2] {
+            let mut w = World::new();
+            let memory = Memory::new(b"ab");
+            let task = w.call(on(3), OUT, Request::Write(memory.buffer()), until(10));
+            w.fake().open_room(3, room);
+            w.clock.0.set(10);
+            w.settle();
+            if room == 2 {
+                assert_eq!(w.count(task), 2);
+            } else {
+                assert_eq!(w.failure(task), Failure::TimedOut);
+            }
+            assert_eq!(&w.fake().written[&3], &b"ab"[..room]);
+            assert_eq!(w.fake().finishes, 1);
+            w.finish();
+        }
+    }
+
+    #[test]
+    fn close_and_interrupt_do_not_take_a_ready_result_on_timeout() {
+        for close in [false, true] {
+            let mut w = World::new();
+            let memory = Memory::new(&[0]);
+            let task = w.call(
+                on(3),
+                IN,
+                Request::Read(memory.buffer()),
+                How {
+                    wait: IoWait::Virtual,
+                    deadline: Timeout::At(10),
+                },
+            );
+            w.fake().arrive(3, b"q");
+            if close {
+                w.close(on(3));
+            } else {
+                w.sched.interrupt(task);
+            }
+            w.clock.0.set(10);
+            w.settle();
+            assert_eq!(
+                w.failure(task),
+                if close {
+                    Failure::Closed
+                } else {
+                    Failure::Interrupted
+                }
+            );
+            assert_eq!(w.fake().finishes, 0);
+            assert_eq!(memory.bytes(), [0]);
+            w.finish();
+        }
+    }
+
+    #[test]
+    fn a_signal_does_not_hide_a_result_at_the_deadline() {
+        let mut w = World::new();
+        let memory = Memory::new(&[0]);
+        let task = w.call(on(3), IN, Request::Read(memory.buffer()), until(10));
+        w.fake().arrive(3, b"s");
+        w.fake().signal(15);
+        w.clock.0.set(10);
+        w.settle();
+        assert_eq!((w.count(task), memory.bytes()), (1, b"s".to_vec()));
+        w.poll(Some(0));
+        assert_eq!(w.signals, [15]);
+        w.finish();
+    }
+
+    #[test]
+    fn a_queued_timeout_leaves_ready_bytes_for_the_head() {
+        let mut w = World::new();
+        let first = Memory::new(&[0]);
+        let second = Memory::new(&[0]);
+        let head = w.call(on(3), IN, Request::Read(first.buffer()), PLATFORM);
+        let behind = w.call(on(3), IN, Request::Read(second.buffer()), until(10));
+        w.fake().arrive(3, b"ab");
+        w.clock.0.set(10);
+        w.settle();
+        assert_eq!(w.failure(behind), Failure::TimedOut);
+        assert_eq!((w.count(head), first.bytes()), (1, b"a".to_vec()));
+        assert_eq!(second.bytes(), [0]);
+        assert_eq!(
+            (w.fake().starts, w.fake().finishes, w.fake().cancels),
+            (1, 1, 0)
+        );
+        let third = Memory::new(&[0]);
+        let next = w.call(on(3), IN, Request::Read(third.buffer()), PLATFORM);
+        assert_eq!((w.count(next), third.bytes()), (1, b"b".to_vec()));
+        w.finish();
+    }
+
+    #[test]
+    fn two_timed_readers_and_acceptors_keep_the_queued_timeout() {
+        for accepting in [false, true] {
+            let mut w = World::new();
+            let first = Memory::new(&[0]);
+            let second = Memory::new(&[0]);
+            let request = |buffer| {
+                if accepting {
+                    Request::Accept
+                } else {
+                    Request::Read(buffer)
+                }
+            };
+            let head = w.call(on(3), IN, request(first.buffer()), until(10));
+            let queued = w.call(on(3), IN, request(second.buffer()), until(10));
+            if accepting {
+                w.fake().offer(3);
+                w.fake().offer(3);
+            } else {
+                w.fake().arrive(3, b"ab");
+            }
+            w.clock.0.set(10);
+            w.settle();
+            assert_eq!(w.failure(queued), Failure::TimedOut);
+            assert_eq!((w.fake().starts, w.fake().finishes), (1, 1));
+            if accepting {
+                assert!(matches!(w.ended[&head], Ok(Output::Accepted(_, _))));
+            } else {
+                assert_eq!((w.count(head), first.bytes()), (1, b"a".to_vec()));
+                assert_eq!(second.bytes(), [0]);
+            }
+            let next = w.call(on(3), IN, request(second.buffer()), PLATFORM);
+            if accepting {
+                assert!(matches!(w.ended[&next], Ok(Output::Accepted(_, _))));
+                assert_eq!(w.fake().made, 2);
+            } else {
+                assert_eq!((w.count(next), second.bytes()), (1, b"b".to_vec()));
+            }
+            w.finish();
+        }
+    }
+
+    #[test]
+    fn a_close_after_the_timeout_wake_still_wins_over_ready_data() {
+        let mut w = World::new();
+        let memory = Memory::new(&[0]);
+        let task = w.call(on(3), IN, Request::Read(memory.buffer()), until(10));
+        w.fake().arrive(3, b"c");
+        w.clock.0.set(10);
+        assert!(w.sched.yield_now());
+        w.close(on(3));
+        assert!(w.run(w.sched.main()));
+        w.settle();
+        assert_eq!(w.failure(task), Failure::Closed);
+        assert_eq!(w.fake().finishes, 0);
+        assert_eq!(memory.bytes(), [0]);
         w.finish();
     }
 

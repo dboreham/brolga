@@ -9,7 +9,7 @@ use std::{
 
 use brolga_frontend::{
     ChainId, MessageId, MethodIdx, NullAction, NullSource, RUNTIME_GLUE_PACKAGE, is_library_class,
-    mangle_class_meta_symbol, mangle_method_symbol, shown_name, shown_names::is_helper,
+    mangle_class_meta_symbol, mangle_method_symbol, shown, shown_names,
 };
 use brolga_rt::{
     c_calls::{CCallSite, CCallSites},
@@ -267,20 +267,30 @@ pub(super) fn emit_c_call_sites<M: Module>(
     let mut sites: Vec<(FuncId, u32, usize, usize)> = Vec::new();
     for function in functions {
         for &(return_offset, chain) in &function.to_c {
-            let frame = frames.chains.get(chain);
-            let (class, name, file) = shown_method(frames, frame.method);
+            // The innermost frame that a trace shows.
+            let mut frame = frames.chains.get(chain);
+            let mut method = shown_method(frames, frame.method);
+            while method.step
+                && let Some(caller) = frame.caller
+            {
+                frame = frames.chains.get(caller);
+                method = shown_method(frames, frame.method);
+            }
+            let TraceMethod {
+                class,
+                printed,
+                file,
+                ..
+            } = method;
             let place = match (file, frame.line) {
                 (Some(file), Some(line)) => format!("{file}:{line}"),
                 (Some(file), None) => file,
                 (None, _) => "Unknown Source".to_owned(),
             };
             let start = lines.len();
-            writeln!(
-                lines,
-                "{WAITING}: {}.{name}({place})",
-                class.replace('/', ".")
-            )
-            .expect("writing to a string succeeds");
+            // A step that no visible frame called gives its class alone.
+            let name = shown_names::member(&class.replace('/', "."), &printed, "");
+            writeln!(lines, "{WAITING}: {name}({place})").expect("writing to a string succeeds");
             sites.push((function.func_id, return_offset, start, lines.len() - start));
         }
     }
@@ -339,24 +349,36 @@ pub(super) fn emit_c_call_sites<M: Module>(
     Ok(id)
 }
 
-/// The class, name and source file a trace shows for a method. The Java body of a built-in
-/// class's method is named as that method, so it is not hidden with the rest of the runtime glue,
-/// and the variant of a regex method is named as the method the program called.
-fn shown_method(frames: &JrtFrames, idx: MethodIdx) -> (String, String, Option<String>) {
+/// How a trace shows a method.
+struct TraceMethod {
+    class: String,
+    /// The name the table holds. A step keeps its own, which no trace prints.
+    name: String,
+    /// The name a line of text prints, empty for a step with none.
+    printed: String,
+    descriptor: String,
+    file: Option<String>,
+    /// Whether it is a step of the library that a trace leaves out.
+    step: bool,
+}
+
+/// How a trace shows method `idx`. The Java body of a built-in class's method is named as that
+/// method, so it is not hidden with the rest of the runtime glue.
+fn shown_method(frames: &JrtFrames, idx: MethodIdx) -> TraceMethod {
     let id = frames.chains.method(idx);
     let symbol = mangle_method_symbol(&id.class, &id.name, &id.descriptor);
-    match frames.helper_methods.get(&symbol) {
-        Some((class, name)) => (class.clone(), name.clone(), None),
-        None => {
-            // A helper keeps its own name, which is how a trace knows to leave it out.
-            let name = if is_helper(&id.class, &id.name) {
-                &id.name
-            } else {
-                shown_name(&id.class, &id.name)
-            };
-            let file = frames.source_files.get(&id.class).cloned();
-            (id.class.clone(), name.to_owned(), file)
-        }
+    let (class, name, file) = match frames.helper_methods.get(&symbol) {
+        Some((class, name)) => (class, name, None),
+        None => (&id.class, &id.name, frames.source_files.get(&id.class)),
+    };
+    let shown = shown(class, name, &id.descriptor);
+    TraceMethod {
+        class: shown.owner.to_owned(),
+        name: if shown.step { name } else { shown.name }.to_owned(),
+        printed: shown.name.to_owned(),
+        descriptor: shown.descriptor.into_owned(),
+        file: file.cloned(),
+        step: shown.step,
     }
 }
 
@@ -517,14 +539,19 @@ impl<'a> TableBuilder<'a> {
         if let Some(&index) = self.method_index.get(&idx) {
             return index;
         }
-        let (class, name, file) = shown_method(self.frames_in, idx);
+        let TraceMethod {
+            class,
+            name,
+            descriptor,
+            file,
+            step,
+            ..
+        } = shown_method(self.frames_in, idx);
         let mut flags = 0;
         if is_library_class(&class) {
             flags |= METHOD_LIBRARY;
         }
-        // The JDK has no counterpart of the library's `__jrt` methods.
-        let no_counterpart = is_library_class(&class) && name.starts_with("__jrt");
-        if class.starts_with(RUNTIME_GLUE_PACKAGE) || no_counterpart {
+        if class.starts_with(RUNTIME_GLUE_PACKAGE) || step {
             flags |= METHOD_HIDDEN;
         }
         if self.frames_in.logger_classes.contains(&class) {
@@ -538,10 +565,7 @@ impl<'a> TableBuilder<'a> {
         };
         let index = len_u32(self.methods.len());
         self.methods.push(record);
-        self.named.push(TableMethod {
-            descriptor: self.frames_in.chains.method(idx).descriptor.clone(),
-            class,
-        });
+        self.named.push(TableMethod { descriptor, class });
         self.method_index.insert(idx, index);
         index
     }

@@ -49,7 +49,7 @@ final class Cookies {
     /** What {@code put} throws comes out as an {@code IOException}. */
     void answered(Message message, AnswerReader.Head answer) throws IOException {
         try {
-            handler.put(message.uri, answer.headers.map());
+            handler.put(message.uri, answer.headers().map());
         } catch (RuntimeException failed) {
             throw new IOException(failed);
         }

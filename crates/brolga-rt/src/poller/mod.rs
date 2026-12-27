@@ -283,7 +283,8 @@ pub(crate) trait Backend {
     /// Tries `request`, and keeps it as an operation when it cannot finish now.
     fn start(&mut self, on: Source, request: Request) -> Step<Self::Socket>;
 
-    /// The result of `op`, which ends it, or `None` while it is still under way.
+    /// The result of `op`, which ends it, or `None` while it is still under way. Never waits;
+    /// a timeout can ask once before an event is collected. A readiness backend tries the call.
     fn finish(&mut self, op: OpId) -> Option<Result<Output<Self::Socket>, Errno>>;
 
     fn cancel(&mut self, op: OpId) -> Cancel;

@@ -1,0 +1,9 @@
+== https
+  method: GET
+  connect: ! java.io.IOException: https is not supported yet
+  code: ! java.io.IOException: https is not supported yet
+  in: ! java.io.IOException: https is not supported yet / java.io.IOException: https is not supported yet
+  field: null
+  length: -1
+  stream: ! java.io.IOException: https is not supported yet
+  content: ! java.io.IOException: https is not supported yet

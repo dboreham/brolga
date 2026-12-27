@@ -66,10 +66,12 @@ The same in a build report and in every place a check report holds a finding (`p
 | `gap` | string, for a covered feature or `MissingFromLibrary` | `intentional` when a decision leaves it out, `planned` when an issue tracks implementation, or `undecided` when neither settles it. A covered undecided gap can have a tracking issue; its `feature_line` says `See #…`. The `MissingFromLibrary` fallback has `undecided` without a `feature_line` |
 | `message` | string | a human-readable diagnostic for the kind. Text output may use shorter wording and Java type names; tools match on `kind`, not on this |
 | `location.class` | string | the class, as a JVM internal name (`com/example/App`) |
-| `location.method_name` | string | the method, or `""` for a finding about a class, such as a reserved package |
-| `location.method_descriptor` | string | the method's descriptor, or `""` |
+| `location.method_name` | string | the method, or `""` for a finding about a class, such as a reserved package, or for a step inside the library that has no name |
+| `location.method_descriptor` | string | the method's descriptor, or `""` when `method_name` is. Both keys are always present |
 | `location.bytecode_offset` | integer or `null` | the instruction's byte offset in the method's code |
 | `location.line` | integer or `null` | the source line, when the class file has a line number table |
+
+A location gives the names a report prints. Counts go by the method itself, so a class's `methods` can hold two entries with the same name and descriptor, such as a library method and the variant the compiler calls in its place.
 
 The kinds and their fields are those of `FindingKind` in `crates/brolga-frontend/src/finding.rs`. A test there serializes one finding of every kind and fails when a kind is added without one.
 

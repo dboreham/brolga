@@ -422,7 +422,7 @@ public class File implements Serializable, Comparable<File> {
         if (absolute.isDirectory() && !name.endsWith(separator)) {
             name += separator;
         }
-        return new URL("file", "", name);
+        return URL.__jrtFile(name);
     }
 
     public Path toPath() {

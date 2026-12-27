@@ -1,0 +1,18 @@
+java.net.UnknownServiceException: content of type image/gif is not supported
+java.net.UnknownServiceException: content of type image/png is not supported
+java.net.UnknownServiceException: content of type image/jpeg is not supported
+java.net.UnknownServiceException: content of type image/x-xbitmap is not supported
+java.net.UnknownServiceException: content of type image/x-xpixmap is not supported
+java.net.UnknownServiceException: content of type audio/basic is not supported
+java.net.UnknownServiceException: content of type audio/wav is not supported
+java.net.UnknownServiceException: content of type audio/x-wav is not supported
+java.net.UnknownServiceException: content of type audio/x-aiff is not supported
+java.net.UnknownServiceException: content of type audio/aiff is not supported
+java.net.UnknownServiceException: content of type image/gif is not supported
+.h
+1
+_x
+a
+b
+C
+Z

@@ -8892,8 +8892,6 @@ fn the_http_client_without_a_file_descriptor_fails_with_no_connect_exception() {
 /// publishers or the regular expressions, and a server carries none of the client.
 #[test]
 fn the_http_client_links_only_what_a_program_asks_for() {
-    use object::{Object, ObjectSymbol};
-
     let work = TempDir::new().expect("temp dir");
     let client = "public class Gets { public static void main(String[] args) throws Exception { \
          System.out.println(java.net.http.HttpClient.newHttpClient().send(\
@@ -8919,27 +8917,64 @@ fn the_http_client_links_only_what_a_program_asks_for() {
             &["brolga_internal_httpclient", "java_net_http"][..],
         ),
     ] {
-        let path = work.path().join(format!("{class}.java"));
-        fs::write(&path, source).expect("write the source");
-        let (_classes, binaries) = javac_with_stdlib(&[path]);
-        let exe = work.path().join(class);
-        let opt = OptConfig {
-            symbols: brolgac::Symbols::Kept,
-            ..test_build(OptConfig::all_enabled())
-        };
-        compile_program_to_executable_with_opts(&binaries, class, runtime_staticlib(), &exe, opt)
-            .expect("compiles");
-        let bytes = fs::read(&exe).expect("read the executable");
-        let file = object::File::parse(&*bytes).expect("an ELF file");
-        for part in absent {
-            let linked: Vec<&str> = file
-                .symbols()
-                .filter_map(|s| s.name().ok())
-                .filter(|name| name.starts_with("jm_") && name.contains(part))
-                .take(3)
-                .collect();
-            assert!(linked.is_empty(), "{class} links {part}: {linked:?}");
-        }
+        assert_links_no(work.path(), class, source, absent);
+    }
+}
+
+/// Fails where the program's executable holds a compiled method whose name has one of `absent`.
+fn assert_links_no(work: &Path, class: &str, source: &str, absent: &[&str]) {
+    use object::{Object, ObjectSymbol};
+
+    let path = work.join(format!("{class}.java"));
+    fs::write(&path, source).expect("write the source");
+    let (_classes, binaries) = javac_with_stdlib(&[path]);
+    let exe = work.join(class);
+    let opt = OptConfig {
+        symbols: brolgac::Symbols::Kept,
+        ..test_build(OptConfig::all_enabled())
+    };
+    compile_program_to_executable_with_opts(&binaries, class, runtime_staticlib(), &exe, opt)
+        .expect("compiles");
+    let bytes = fs::read(&exe).expect("read the executable");
+    let file = object::File::parse(&*bytes).expect("an ELF file");
+
+    // A Mach-O file puts an underscore before each name.
+    let methods: Vec<&str> = file
+        .symbols()
+        .filter_map(|s| s.name().ok())
+        .filter(|name| name.trim_start_matches('_').starts_with("jm_"))
+        .collect();
+    assert!(!methods.is_empty(), "{class} has no compiled methods");
+
+    for part in absent {
+        let linked: Vec<_> = methods
+            .iter()
+            .filter(|name| name.contains(part))
+            .take(3)
+            .collect();
+        assert!(linked.is_empty(), "{class} links {part}: {linked:?}");
+    }
+}
+
+#[test]
+fn a_url_links_http_only_where_a_program_can_open_a_connection() {
+    if !on_linux("needs a macOS expectation: `URL` connections have run on Linux alone") {
+        return;
+    }
+    let work = TempDir::new().expect("temp dir");
+    let parses = "public class Parses { public static void main(String[] args) throws Exception { \
+         System.out.println(java.net.URI.create(args[0]).toURL().getHost()); } }";
+    let own = "public class Own { public static void main(String[] args) throws Exception { \
+         System.out.println(java.net.URL.of(java.net.URI.create(args[0]), \
+         new java.net.URLStreamHandler() { protected java.net.URLConnection openConnection(\
+         java.net.URL u) { return null; } }).getPath()); } }";
+    for (class, source) in [("Parses", parses), ("Own", own)] {
+        assert_links_no(
+            work.path(),
+            class,
+            source,
+            &["brolga_internal_httpclient", "java_net_Socket"],
+        );
     }
 }
 

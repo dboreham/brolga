@@ -51,10 +51,10 @@ final class Authentication {
      * Where credentials belong: an origin and, for a server, the directory's path, which begins
      * and ends with a slash. A proxy's has the empty path.
      */
-    private record Place(String origin, String path) {}
+    record Place(String origin, String path) {}
 
     /** What was accepted at the place or at the nearest directory above it, or null. */
-    private String known(Place place) {
+    String known(Place place) {
         lock.lock();
         try {
             Directory at = accepted.get(place.origin);
@@ -75,7 +75,7 @@ final class Authentication {
         }
     }
 
-    private void accept(Place place, String field) {
+    void accept(Place place, String field) {
         lock.lock();
         try {
             Directory at = accepted.computeIfAbsent(place.origin, ignored -> new Directory());
@@ -177,7 +177,7 @@ final class Authentication {
                 return null;
             }
             String name = status == 401 ? "WWW-Authenticate" : "Proxy-Authenticate";
-            List<String> challenges = answer.headers.allValues(name);
+            List<String> challenges = answer.headers().allValues(name);
             if (challenges.isEmpty()) {
                 throw new IOException(name + " header missing for response code " + status);
             }
@@ -258,7 +258,7 @@ final class Authentication {
      * before it, if there is one; percent-encoded dots are names (fixture
      * {@code HttpClientAuthentication}).
      */
-    private static String resolved(String directory) {
+    static String resolved(String directory) {
         ArrayList<String> segments = new ArrayList<>();
         for (String segment : directory.split("/")) {
             int size = segments.size();
@@ -275,7 +275,7 @@ final class Authentication {
         return path.toString();
     }
 
-    private static boolean isBasic(String challenge) {
+    static boolean isBasic(String challenge) {
         if (!challenge.regionMatches(true, 0, "Basic", 0, 5)) {
             return false;
         }
@@ -290,7 +290,7 @@ final class Authentication {
      * The first parameter of a challenge with the name, or null. A value is a token or a quoted
      * string, in which a backslash takes the next character as it is.
      */
-    private static String parameter(String challenge, String wanted) {
+    static String parameter(String challenge, String wanted) {
         int length = challenge.length();
         int at = 5;
         while (at < length) {

@@ -372,6 +372,9 @@ java/lang/reflect/AnnotatedElement getDeclaredAnnotationsByType (Ljava/lang/Clas
 java/lang/reflect/AnnotatedElement isAnnotationPresent (Ljava/lang/Class;)Z virtual public
 java/lang/reflect/TypeVariable getAnnotatedBounds ()[Ljava/lang/reflect/AnnotatedType; virtual public
 java/lang/reflect/TypeVariable getGenericDeclaration ()Ljava/lang/reflect/GenericDeclaration; virtual public
+java/net/HttpURLConnection getHeaderField (I)Ljava/lang/String; virtual public
+java/net/HttpURLConnection getHeaderFieldKey (I)Ljava/lang/String; virtual public
+java/net/HttpURLConnection getPermission ()Ljava/security/Permission; virtual public
 java/net/Inet4Address equals (Ljava/lang/Object;)Z virtual public
 java/net/Inet4Address getAddress ()[B virtual public
 java/net/Inet4Address isMCNodeLocal ()Z virtual public
@@ -388,14 +391,7 @@ java/net/ServerSocket setSocketFactory (Ljava/net/SocketImplFactory;)V static pu
 java/net/Socket getChannel ()Ljava/nio/channels/SocketChannel; virtual public
 java/net/Socket setSocketImplFactory (Ljava/net/SocketImplFactory;)V static public
 java/net/StandardSocketOptions IP_MULTICAST_IF Ljava/net/SocketOption; static public
-java/net/URL getContent ()Ljava/lang/Object; virtual public
-java/net/URL getContent ([Ljava/lang/Class;)Ljava/lang/Object; virtual public
-java/net/URL openConnection ()Ljava/net/URLConnection; virtual public
-java/net/URL openConnection (Ljava/net/Proxy;)Ljava/net/URLConnection; virtual public
-java/net/URL openStream ()Ljava/io/InputStream; virtual public
-java/net/URLStreamHandler getHostAddress (Ljava/net/URL;)Ljava/net/InetAddress; virtual protected
-java/net/URLStreamHandler openConnection (Ljava/net/URL;)Ljava/net/URLConnection; virtual protected
-java/net/URLStreamHandler openConnection (Ljava/net/URL;Ljava/net/Proxy;)Ljava/net/URLConnection; virtual protected
+java/net/URLConnection getPermission ()Ljava/security/Permission; virtual public
 java/net/http/HttpClient newWebSocketBuilder ()Ljava/net/http/WebSocket$Builder; virtual public
 java/net/http/HttpClient sslContext ()Ljavax/net/ssl/SSLContext; virtual public
 java/net/http/HttpClient sslParameters ()Ljavax/net/ssl/SSLParameters; virtual public

@@ -17,7 +17,7 @@ use brolga_frontend::{
         JavaParamFactCheckOp, JavaPutFieldOp, JavaPutStaticOp, JavaRefCmpOp, JavaReturnOp,
         JavaSwitchOp, JavaThrowOp, JavaUnaryOp, JavaUnaryOpKind, JavaUpcastOp, jvm_type_to_pliron,
     },
-    shown_name,
+    shown,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -212,18 +212,21 @@ enum Outcome {
 
 /// How a use of the allocation that scalar replacement cannot rewrite lets it escape.
 fn escaping_use(ctx: &Context, user: Ptr<Operation>) -> EscapeUse {
-    let call = |owner: String, name: String| {
-        let name = shown_name(&owner, &name).to_owned();
-        EscapeUse::PassedToCall { owner, name }
+    let call = |owner: String, name: String, descriptor: String| {
+        let shown = shown(&owner, &name, &descriptor);
+        EscapeUse::PassedToCall {
+            owner: shown.owner.to_owned(),
+            name: shown.name.to_owned(),
+        }
     };
     if let Some(op) = Operation::get_op::<JavaInvokeStaticOp>(user, ctx) {
-        call(op.owner(ctx), op.name(ctx))
+        call(op.owner(ctx), op.name(ctx), op.descriptor(ctx))
     } else if let Some(op) = Operation::get_op::<JavaInvokeSpecialOp>(user, ctx) {
-        call(op.owner(ctx), op.name(ctx))
+        call(op.owner(ctx), op.name(ctx), op.descriptor(ctx))
     } else if let Some(op) = Operation::get_op::<JavaInvokeVirtualOp>(user, ctx) {
-        call(op.owner(ctx), op.name(ctx))
+        call(op.owner(ctx), op.name(ctx), op.descriptor(ctx))
     } else if let Some(op) = Operation::get_op::<JavaInvokeInterfaceOp>(user, ctx) {
-        call(op.owner(ctx), op.name(ctx))
+        call(op.owner(ctx), op.name(ctx), op.descriptor(ctx))
     } else if Operation::is_op::<JavaReturnOp>(user, ctx) {
         EscapeUse::Returned
     } else if Operation::is_op::<JavaThrowOp>(user, ctx) {

@@ -398,7 +398,7 @@ public final class Duration
      */
     public static Duration parse(CharSequence text) {
         Objects.requireNonNull(text, "text");
-        return new Parser(text).parse();
+        return new Parser(text).read();
     }
 
     /**
@@ -415,7 +415,7 @@ public final class Duration
 
         // The grammar is checked before any number is read, so an overflow is reported only in
         // text that is otherwise valid (tests/probes/DurationEdges.java).
-        Duration parse() {
+        Duration read() {
             boolean negate = false;
             if (pos < text.length() && (text.charAt(pos) == '+' || text.charAt(pos) == '-')) {
                 negate = text.charAt(pos) == '-';

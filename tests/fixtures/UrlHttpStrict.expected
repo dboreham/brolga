@@ -1,0 +1,142 @@
+== two lengths
+  body: ! java.io.IOException: Conflicting Content-Length values
+  > c1 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== the same length twice
+  body: ab
+  > c2 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a listed length
+  body: ! java.io.IOException: Invalid Content-Length "2, 2"
+  > c3 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a negative length
+  body: ! java.io.IOException: Invalid Content-Length "-1"
+  > c4 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a signed length
+  body: ! java.io.IOException: Invalid Content-Length "+1"
+  > c5 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== length and chunks
+  body: ! java.io.IOException: Conflicting or unsupported message framing
+  > c6 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== two codings
+  body: ! java.io.IOException: Conflicting or unsupported message framing
+  > c7 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== another coding
+  body: ! java.io.IOException: Conflicting or unsupported message framing
+  > c8 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== chunks in HTTP/1.0
+  body: ! java.io.IOException: Conflicting or unsupported message framing
+  > c9 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a blank before the colon
+  body: ! java.io.IOException: Invalid header line "Content-Length : 2"
+  > c10 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a line without a colon
+  body: ! java.io.IOException: Invalid header line "junk"
+  > c11 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a bare CR
+  body: ! java.io.IOException: Invalid CR in the response head
+  > c12 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a head cut short
+  body: ! java.io.EOFException: connection closed inside the response head
+  > c13 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a bad chunk size
+  body: ! java.io.IOException: malformed chunked body
+  > c14 GET /x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a head that stalls
+  code: ! java.net.SocketTimeoutException: Read timed out
+  > c15 GET /half HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== field names
+  set: ! java.lang.IllegalArgumentException: Illegal character(s) in message header field: A B
+  add: ! java.lang.IllegalArgumentException: Illegal character(s) in message header field: A B
+  set: ! java.lang.IllegalArgumentException: Illegal character(s) in message header field: 
+  add: ! java.lang.IllegalArgumentException: Illegal character(s) in message header field: 
+  set: ! java.lang.IllegalArgumentException: Illegal character(s) in message header field: A:b
+  add: ! java.lang.IllegalArgumentException: Illegal character(s) in message header field: A:b
+  set: ! java.lang.IllegalArgumentException: Illegal character(s) in message header field: A
+
+  add: ! java.lang.IllegalArgumentException: Illegal character(s) in message header field: A
+
+  set: ! java.lang.IllegalArgumentException: Illegal character(s) in message header value: 1\r
+B: 2
+  set: ! java.lang.IllegalArgumentException: Illegal character(s) in message header value: 1
+
+  set: ! java.lang.IllegalArgumentException: Illegal character(s) in message header value: 1
+ 2
+  set: ! java.lang.IllegalArgumentException: Illegal character(s) in message header value: 
+  properties: {}
+== a POST that gets no answer is not sent again
+  code: ! java.net.SocketException: Unexpected end of file from server
+  > c16 POST /die HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive | Content-type: application/x-www-form-urlencoded | Content-Length: 1 BODY p
+== 305 is not followed
+  code: 305
+  body: moved
+  > c17 GET /r305 HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== user information through a proxy
+  code: 200
+  > c18 GET http://nohost.invalid/x?y HTTP/1.1 | User-Agent: Java/V | Host: nohost.invalid | Accept: */* | Proxy-Connection: keep-alive
+== a SOCKS proxy
+  code: ! java.net.SocketException: SOCKS proxies are not supported yet
+== a Digest challenge
+  code: 401
+  > c17 GET /dg HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a blank in the address
+  code: ! java.io.IOException: Illegal character in URL
+== a request that says close is the connection's last
+  ok
+  200 ok
+  > c20 GET /keeps HTTP/1.1 | Connection: close | User-Agent: Java/V | Host: H | Accept: */*
+  > c21 GET /keeps HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== disconnect ends a read at once
+  read: ! java.io.IOException: stream is closed
+  within two seconds true
+  > c21 GET /stall HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== authenticators that are equal share nothing
+  asked pA
+  body: in
+  body: in
+  asked pB
+  body: in
+  body: in
+  body: in
+  body: ok
+  body: ok
+  body: ok
+  > c22 GET /own/x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+  > c23 GET /own/x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive | Authorization: Basic dTpwQQ==
+  > c23 GET /own/x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive | Authorization: Basic dTpwQQ==
+  > c24 GET /own/x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+  > c25 GET /own/x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive | Authorization: Basic dTpwQg==
+  > c25 GET /own/x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive | Authorization: Basic dTpwQg==
+  > c23 GET /own/x HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive | Authorization: Basic dTpwQQ==
+  > c23 GET /plain HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+  > c25 GET /plain HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+  > c23 GET /plain HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== 204 with Content-Length: 5
+  code: ! java.io.IOException: unexpected content length header with 204 response
+  200 ok
+  > c26 GET /204 HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+  > c27 GET /after204 HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== 204 with Transfer-Encoding: chunked
+  code: ! java.io.IOException: unexpected content length header with 204 response
+  200 ok
+  > c27 GET /204 HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+  > c28 GET /after204 HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== a long rest is not read away
+  200 ok
+  > c28 GET /long HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+  > c29 GET /after-long HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== an idle connection is kept for more than five seconds
+  200 ok
+  200 ok
+  > c29 GET /idle HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+  > c29 GET /idle HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== closing a body that trickles
+  the server saw its socket close: true
+  > c29 GET /endless HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== closing a chunk extension that trickles
+  the server saw its socket close: true
+  > c30 GET /endless HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== closing trailers that trickle
+  the server saw its socket close: true
+  > c31 GET /endless HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive
+== closing chunks that are mostly extension
+  the server saw its socket close: true
+  > c32 GET /endless HTTP/1.1 | User-Agent: Java/V | Host: H | Accept: */* | Connection: keep-alive

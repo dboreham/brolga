@@ -35,6 +35,9 @@ use crate::opt::check_exception::{drop_covering_check, erase_unreachable_blocks}
 /// The library class whose static methods ask the facts.
 pub(crate) const THREADS_CLASS: &str = "brolga/internal/Threads";
 
+/// The library class that asks [`ProgramFact::ContentHandlerFactorySettable`].
+const CONTENT_TYPES_CLASS: &str = "brolga/internal/net/ContentTypes";
+
 /// A fact about the whole program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProgramFact {
@@ -47,14 +50,18 @@ pub(crate) enum ProgramFact {
     CommonPool,
     /// Some reachable code can create a handle with exact invocation behavior.
     ExactHandles,
+    /// The program can set a content handler factory: `URLConnection.setContentHandlerFactory`
+    /// is reached.
+    ContentHandlerFactorySettable,
 }
 
 impl ProgramFact {
-    pub(crate) const ALL: [ProgramFact; 4] = [
+    pub(crate) const ALL: [ProgramFact; 5] = [
         ProgramFact::Cooperative,
         ProgramFact::UncaughtNeedsThread,
         ProgramFact::CommonPool,
         ProgramFact::ExactHandles,
+        ProgramFact::ContentHandlerFactorySettable,
     ];
 
     /// The static method that asks this fact.
@@ -64,12 +71,14 @@ impl ProgramFact {
             ProgramFact::UncaughtNeedsThread => "uncaughtNeedsThread",
             ProgramFact::CommonPool => "commonPool",
             ProgramFact::ExactHandles => brolga_frontend::handles::EXACT_HANDLES_QUERY_METHOD,
+            ProgramFact::ContentHandlerFactorySettable => "factorySettable",
         }
     }
 
     fn owner(self) -> &'static str {
         match self {
             ProgramFact::ExactHandles => brolga_frontend::handles::EXACT_HANDLES_QUERY_CLASS,
+            ProgramFact::ContentHandlerFactorySettable => CONTENT_TYPES_CLASS,
             _ => THREADS_CLASS,
         }
     }
@@ -109,7 +118,15 @@ impl ProgramFact {
                 "()Ljava/lang/invoke/VarHandle;",
             )]
         });
+        static SET_CONTENT_FACTORY: LazyLock<[String; 1]> = LazyLock::new(|| {
+            [mangle_method_symbol(
+                "java/net/URLConnection",
+                "setContentHandlerFactory",
+                "(Ljava/net/ContentHandlerFactory;)V",
+            )]
+        });
         match self {
+            ProgramFact::ContentHandlerFactorySettable => &*SET_CONTENT_FACTORY,
             ProgramFact::ExactHandles => &*EXACT_HANDLES,
             ProgramFact::Cooperative => std::slice::from_ref(&*crate::tasks::RUNNER_SYMBOL),
             ProgramFact::UncaughtNeedsThread => &*UNCAUGHT,

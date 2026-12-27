@@ -23,8 +23,21 @@ public abstract class Authenticator {
     private String scheme;
     private URL url;
     private RequestorType type;
+    /** What URL connections keep for this authenticator, or null. */
+    private Object urlStore;
 
     public Authenticator() {
+    }
+
+    /**
+     * What URL connections keep for this authenticator: {@code made} if nothing was kept yet.
+     * The caller holds its own lock, so that two threads get one object.
+     */
+    public final Object __jrtUrlStore(Object made) {
+        if (urlStore == null) {
+            urlStore = made;
+        }
+        return urlStore;
     }
 
     public static void setDefault(Authenticator a) {

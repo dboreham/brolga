@@ -102,7 +102,7 @@ use brolga_rt::{
         CLASS_FLAG_UNCOUNTED, CLASS_MODIFIERS_SHIFT, ClassMeta, EMPTY_EULER_INTERVAL, FreeSlot,
         GC_ALIGN, GC_ALLOC_SYMBOL, GC_HEADER_SIZE, GcFastAllocState, GcHeader,
         INLINE_ARRAY_MAX_TOTAL_SIZE, ITABLE_HOLE, ITableEntry, JrtArrayHeader, JrtObjectHeader,
-        RuntimeClassMetas, STRING_HASH_OFFSET, SafepointEntry,
+        RuntimeClassMetas, STRING_HASH_OFFSET, SafepointEntry, SafepointFunction, SafepointTable,
     },
 };
 
@@ -2064,9 +2064,6 @@ struct EmittedSafepoint {
 
 struct SafepointTables {
     entries_data: Option<DataId>,
-    entries_len: usize,
-    offsets_data: Option<DataId>,
-    offsets_len: usize,
     /// The `FrameTable` stack traces read.
     frame_table: Option<DataId>,
     /// The side tables of the frame table that `StackWalker` reads.
@@ -2089,9 +2086,6 @@ fn emit_safepoint_tables<M: Module>(
     if safepoints.is_empty() {
         return Ok(SafepointTables {
             entries_data: None,
-            entries_len: 0,
-            offsets_data: None,
-            offsets_len: 0,
             frame_table: None,
             frame_classes: None,
             frame_descriptors: None,
@@ -2116,59 +2110,97 @@ fn emit_safepoint_tables<M: Module>(
         )?)
     };
 
-    let entries_id = module
-        .declare_data("jrt_safepoint_entries", Linkage::Local, false, false)
+    let mut calls = vec![0u8; safepoints.len() * SAFEPOINT_ENTRY_SIZE];
+    let mut functions: Vec<(FuncId, usize, usize)> = Vec::new();
+    for (index, sp) in safepoints.iter().enumerate() {
+        match functions.last_mut() {
+            Some((id, _, len)) if *id == sp.func_id => *len += 1,
+            _ => functions.push((sp.func_id, index, 1)),
+        }
+        let base = index * SAFEPOINT_ENTRY_SIZE;
+        for (field, value) in [
+            (offset_of!(SafepointEntry, code_offset), sp.code_offset),
+            (offset_of!(SafepointEntry, frame_span), sp.frame_span),
+            (offset_of!(SafepointEntry, offsets_start), sp.offsets_start),
+            (offset_of!(SafepointEntry, offsets_len), sp.offsets_len),
+        ] {
+            write_le_u32(&mut calls, base + field, value);
+        }
+    }
+    let calls_id = define_readonly_bytes(
+        module,
+        "jrt_safepoint_calls",
+        &calls,
+        std::mem::align_of::<SafepointEntry>() as u64,
+    )?;
+    let functions_id = module
+        .declare_data("jrt_safepoint_functions", Linkage::Local, false, false)
         .map_err(|e| CompilerError::Codegen(e.to_string()))?;
-
-    let mut raw = vec![0u8; safepoints.len() * SAFEPOINT_ENTRY_SIZE];
-    for (idx, sp) in safepoints.iter().enumerate() {
-        let base = idx * SAFEPOINT_ENTRY_SIZE;
+    let mut raw = vec![0u8; functions.len() * size_of::<SafepointFunction>()];
+    for (index, &(_, start, len)) in functions.iter().enumerate() {
+        let base = index * size_of::<SafepointFunction>();
         write_le_u32(
             &mut raw,
-            base + offset_of!(SafepointEntry, code_offset),
-            sp.code_offset,
+            base + offset_of!(SafepointFunction, calls_start),
+            u32::try_from(start).expect("call index fits in u32"),
         );
         write_le_u32(
             &mut raw,
-            base + offset_of!(SafepointEntry, frame_span),
-            sp.frame_span,
-        );
-        write_le_u32(
-            &mut raw,
-            base + offset_of!(SafepointEntry, offsets_start),
-            sp.offsets_start,
-        );
-        write_le_u32(
-            &mut raw,
-            base + offset_of!(SafepointEntry, offsets_len),
-            sp.offsets_len,
+            base + offset_of!(SafepointFunction, calls_len),
+            u32::try_from(len).expect("function call count fits in u32"),
         );
     }
-
     let mut desc = DataDescription::new();
-    desc.set_align(8);
+    desc.set_align(std::mem::align_of::<SafepointFunction>() as u64);
     desc.define(raw.into_boxed_slice());
-
-    let mut func_refs: FxHashMap<FuncId, cranelift_codegen::ir::FuncRef> = FxHashMap::default();
-    for (idx, sp) in safepoints.iter().enumerate() {
-        let fref = *func_refs
-            .entry(sp.func_id)
-            .or_insert_with(|| module.declare_func_in_data(sp.func_id, &mut desc));
-        let entry_off =
-            u32::try_from(idx * SAFEPOINT_ENTRY_SIZE + offset_of!(SafepointEntry, func_addr))
-                .expect("safepoint table byte offset fits in u32");
-        desc.write_function_addr(entry_off, fref);
+    for (index, &(id, _, _)) in functions.iter().enumerate() {
+        let function = module.declare_func_in_data(id, &mut desc);
+        desc.write_function_addr(
+            u32::try_from(
+                index * size_of::<SafepointFunction>() + offset_of!(SafepointFunction, func_addr),
+            )
+            .expect("function directory fits in u32"),
+            function,
+        );
     }
-
+    module
+        .define_data(functions_id, &desc)
+        .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+    let entries_id = module
+        .declare_data("jrt_safepoint_table", Linkage::Local, false, false)
+        .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+    let mut raw = vec![0u8; size_of::<SafepointTable>()];
+    for (field, len) in [
+        (offset_of!(SafepointTable, functions_len), functions.len()),
+        (offset_of!(SafepointTable, calls_len), safepoints.len()),
+        (offset_of!(SafepointTable, offsets_len), offsets.len()),
+    ] {
+        raw[field..field + size_of::<usize>()].copy_from_slice(&len.to_le_bytes());
+    }
+    let mut desc = DataDescription::new();
+    desc.set_align(std::mem::align_of::<SafepointTable>() as u64);
+    desc.define(raw.into_boxed_slice());
+    for (field, id) in [
+        (offset_of!(SafepointTable, functions), functions_id),
+        (offset_of!(SafepointTable, calls), calls_id),
+        (
+            offset_of!(SafepointTable, offsets),
+            offsets_data.expect("every call has roots"),
+        ),
+    ] {
+        let data = module.declare_data_in_data(id, &mut desc);
+        desc.write_data_addr(
+            u32::try_from(field).expect("descriptor field fits in u32"),
+            data,
+            0,
+        );
+    }
     module
         .define_data(entries_id, &desc)
         .map_err(|e| CompilerError::Codegen(e.to_string()))?;
 
     Ok(SafepointTables {
         entries_data: Some(entries_id),
-        entries_len: safepoints.len(),
-        offsets_data,
-        offsets_len: offsets.len(),
         frame_table: None,
         frame_classes: None,
         frame_descriptors: None,
@@ -3364,7 +3396,20 @@ fn define_and_collect_safepoints<M: Module>(
         }
     }
     {
+        let mut previous = None;
         for (code_offset, frame_span, stack_map) in compiled.buffer.user_stack_maps() {
+            assert!(
+                (*code_offset as usize) <= compiled.buffer.data().len(),
+                "a safepoint belongs to its compiled function"
+            );
+
+            // The collector searches a function's calls by halves.
+            assert!(
+                previous < Some(*code_offset),
+                "the safepoints of a function are in the order of its code"
+            );
+            previous = Some(*code_offset);
+
             let start = u32::try_from(safepoint_offsets.len())
                 .expect("safepoint offset pool index fits in u32");
             let mut count = 0u32;
@@ -5018,7 +5063,7 @@ mod tests {
     #[test]
     fn inline_monitor_paths_leave_the_word_as_the_runtime_does() {
         use brolga_rt::gc::{
-            jrt_alloc_object, jrt_gc_collect, jrt_gc_init_stack_maps, with_gc_roots,
+            jrt_alloc_object, jrt_gc_collect, jrt_gc_init_stack_maps_v2, with_gc_roots,
         };
         use brolga_rt::tasks::{
             JRT_TASK_PATHS, JRT_THIN_LOCKS, THIN_MAX, jrt_monitor_enter, jrt_monitor_exit,
@@ -5066,8 +5111,8 @@ mod tests {
         let _jit_guard = JIT_EXEC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let run = |enter: MonitorFn, exit: MonitorFn| -> Vec<(u32, u32)> {
             brolga_rt::reset_runtime();
-            // SAFETY: No tables: both lengths are 0.
-            unsafe { jrt_gc_init_stack_maps(ptr::null(), 0, ptr::null(), 0) };
+            // SAFETY: A null descriptor registers no tables.
+            unsafe { jrt_gc_init_stack_maps_v2(ptr::null()) };
             // SAFETY: The test starts no task, so the runner is never called.
             unsafe { jrt_set_task_runner(no_runner as *const (), 0, &JRT_TASK_PATHS, 0, 0) };
             // SAFETY: `META` is a valid static `ClassMeta`.

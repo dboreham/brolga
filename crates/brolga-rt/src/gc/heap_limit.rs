@@ -229,8 +229,10 @@ pub(super) fn table_bytes(state: &GcState) -> usize {
         + vector_bytes(&state.slabs)
         + vector_bytes(&state.cushion.blocks)
         + vector_bytes(&state.mark_stack)
-        + vector_bytes(&state.safepoints)
-        + vector_bytes(&state.safepoint_offsets)
+        + match &state.safepoint_functions {
+            std::borrow::Cow::Borrowed(_) => 0,
+            std::borrow::Cow::Owned(functions) => vector_bytes(functions),
+        }
         + vector_bytes(&state.global_roots)
         + state.references.storage_bytes()
         + state.interned_strings.as_ref().map_or(0, |table| {
@@ -359,10 +361,10 @@ pub(super) fn trim_tables(state: &mut GcState, extra_slab: bool) {
     trim_vector(&mut state.slabs, needed);
     let blocks = state.cushion.blocks.len();
     trim_vector(&mut state.cushion.blocks, blocks);
-    let safepoints = state.safepoints.len();
-    trim_vector(&mut state.safepoints, safepoints);
-    let offsets = state.safepoint_offsets.len();
-    trim_vector(&mut state.safepoint_offsets, offsets);
+    if let std::borrow::Cow::Owned(functions) = &mut state.safepoint_functions {
+        let len = functions.len();
+        trim_vector(functions, len);
+    }
     let globals = state.global_roots.len();
     trim_vector(&mut state.global_roots, globals);
     trim_vector(&mut state.mark_stack, 0);
@@ -660,10 +662,7 @@ mod tests {
                 s.mark_stack.reserve_exact(77);
             }),
             ("stack maps", |s| {
-                s.safepoints.reserve_exact(31);
-            }),
-            ("stack offsets", |s| {
-                s.safepoint_offsets.reserve_exact(33);
+                s.safepoint_functions = std::borrow::Cow::Owned(Vec::with_capacity(31));
             }),
             ("global roots", |s| {
                 s.global_roots.reserve_exact(35);

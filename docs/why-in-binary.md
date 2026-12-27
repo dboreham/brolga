@@ -100,6 +100,9 @@ size drivers: Java methods 3110133 bytes, .text 4298994 bytes; each at least
 - The lines can nest: a reference that dominates another counts the other's bytes too, so the second line of the list may be part of the first.
 - Ties are broken by the reference's location, then by what it reaches. A call of a method that is inlined everywhere can tie with a reference inside that method.
 - It needs a build, so `--check` with it is a usage error.
+- A line is one reference, never one method: references that show the same name stay separate lines, since each is a place to change.
+
+`--why` and `--size-drivers` name a method as the source calls it, such as `java/lang/String.<init>` for `new String(...)`. A step inside the library with no such name is left out of a chain, or shown as its class alone.
 
 ## JSON
 

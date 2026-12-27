@@ -48,8 +48,13 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ]),
         ("findUncomputed", &[EQUALS, EQUALS, "java/util/concurrent/ConcurrentHashMap.waitFor"]),
         ("waitFor", &[PARK]),
-        ("put", &[HASH_CODE, FIND_FOR_WRITE, "java/util/concurrent/ConcurrentHashMap.put"]),
-        ("putIfAbsent", &["java/util/concurrent/ConcurrentHashMap.put"]),
+        ("put", &[HASH_CODE, FIND_FOR_WRITE]),
+        ("putIfAbsent", &["java/util/concurrent/ConcurrentHashMap.putAbsent"]),
+        ("putAbsent", &[HASH_CODE, FIND_FOR_WRITE]),
+        // The source's calls that can switch come before the entry's search.
+        ("putEach", &[
+            "java/util/Map.entrySet", "java/util/Iterator.next", HASH_CODE, FIND_FOR_WRITE,
+        ]),
         ("remove", &["java/util/concurrent/ConcurrentHashMap.removeKey", HASH_CODE, FIND_FOR_WRITE, HOLDS]),
         ("removeKey", &[HASH_CODE, FIND_FOR_WRITE]),
         ("replace", &["java/util/concurrent/ConcurrentHashMap.replaceHeld", HASH_CODE, FIND_FOR_WRITE]),

@@ -26,7 +26,7 @@ use brolga_frontend::{
         JavaMonitorExitOp, JavaMultiNewArrayOp, JavaNewArrayOp, JavaNewOp, JavaNullCheckOp,
         JavaPutFieldOp, JavaPutStaticOp, JavaThrowOp, JavaUnwindReturnOp,
     },
-    shown_name,
+    shown_names::{CONCATENATION, member},
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -110,7 +110,8 @@ impl fmt::Display for ExceptionFindingKind {
                         if i > 0 {
                             write!(f, ", ")?;
                         }
-                        write!(f, "{}.{}{}", java_name(&c.class), c.method, c.descriptor)?;
+                        let name = member(&java_name(&c.class), &c.method, &c.descriptor);
+                        f.write_str(&name)?;
                     }
                     write!(f, ")")
                 }
@@ -597,6 +598,10 @@ fn resolve_call_declared_checked(
             return Some(builtin.iter().map(|&s| s.to_owned()).collect());
         }
     }
+    // The compiler's own calls for string concatenation, which the runtime answers.
+    if owner == CONCATENATION {
+        return Some(Vec::new());
+    }
     if let Some(resolved) = metadata.resolve_method(owner, name, descriptor) {
         let mut out = resolved.method.declared_exceptions.clone();
         if resolved.declarer.name == "java/lang/Object" {
@@ -870,11 +875,7 @@ fn build_local_method_model(
                 let mut total_mask = checked_mask.clone();
                 total_mask.union_with(&universe.unchecked_mask);
                 calls.push(LocalCall {
-                    declared: MethodRef {
-                        method: shown_name(&owner, &name).to_owned(),
-                        class: owner,
-                        descriptor,
-                    },
+                    declared: MethodRef::named(&owner, &name, &descriptor),
                     checked_mask,
                     total_mask,
                     target,

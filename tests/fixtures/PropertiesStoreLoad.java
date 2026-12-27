@@ -149,21 +149,22 @@ public class PropertiesStoreLoad {
         System.out.println(show(o.bytes.toString(StandardCharsets.ISO_8859_1)));
 
         System.out.println("== store(BufferedWriter subclass)");
-        List<String> seen = new ArrayList<>();
+        // The writes of one line are joined: the '#' of a comment may come apart from its text.
+        StringBuilder seen = new StringBuilder();
         Writer sub = new BufferedWriter(new StringWriter()) {
             @Override public void write(String s, int off, int len) throws IOException {
-                seen.add("ws[" + s.substring(off, off + len).replaceAll("\\d", "9").replaceAll("[A-Za-z]{3,}", "w") + "]");
+                seen.append(s.substring(off, off + len).replaceAll("\\d", "9").replaceAll("[A-Za-z]{3,}", "w"));
                 super.write(s, off, len);
             }
-            @Override public void write(int c) throws IOException { seen.add("wc"); super.write(c); }
-            @Override public void write(char[] c, int off, int len) throws IOException { seen.add("wa"); super.write(c, off, len); }
-            @Override public void newLine() throws IOException { seen.add("nl"); super.newLine(); }
-            @Override public void flush() throws IOException { seen.add("fl"); super.flush(); }
+            @Override public void write(int c) throws IOException { seen.append("<wc>"); super.write(c); }
+            @Override public void write(char[] c, int off, int len) throws IOException { seen.append("<wa>"); super.write(c, off, len); }
+            @Override public void newLine() throws IOException { seen.append("<newLine>"); super.newLine(); }
+            @Override public void flush() throws IOException { seen.append("<flush>"); super.flush(); }
         };
         Properties small = new Properties();
         small.put("a", "b");
         small.store(sub, "c");
-        System.out.println(String.join(" ", seen).replace("\n", "|"));
+        System.out.println(seen.toString().replace("\n", "|"));
 
         System.out.println("== a subclass's entrySet gives the order");
         Properties ordered = new Properties() {

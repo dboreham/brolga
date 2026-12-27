@@ -78,7 +78,9 @@ use crate::{
     null_messages::{self, LocalName, LocalNames, NullAction, NullMessage, Sources},
     regex_calls,
     resolve::package_of,
-    services, spliterator_streams,
+    services,
+    shown_names::CONCATENATION,
+    spliterator_streams,
 };
 
 mod method_handle;
@@ -1310,10 +1312,9 @@ fn take_written_lines(
     cf: &ClassFile<'_>,
     variant: &MethodId,
 ) -> Result<(), FrontendError> {
-    let written = regex_calls::written_name(&variant.class, &variant.name);
-    if written == variant.name || regex_calls::is_helper(&variant.class, &variant.name) {
+    let Some(written) = regex_calls::replaced_by(&variant.class, &variant.name) else {
         return Ok(());
-    }
+    };
     let cp = &cf.constant_pool;
     let mut found = None;
     for method in &cf.methods {
@@ -4488,7 +4489,7 @@ impl<'a> MethodLifter<'a> {
             let ty = self.string_ref_ty();
             let op = JavaInvokeStaticOp::new(
                 self.ctx,
-                "__jrt/StringBuilder",
+                CONCATENATION,
                 "concat",
                 &descriptor,
                 args,
@@ -4561,7 +4562,7 @@ impl<'a> MethodLifter<'a> {
         let i64_ty = self.i64_ty();
         let op = JavaInvokeStaticOp::new(
             self.ctx,
-            "__jrt/StringBuilder",
+            CONCATENATION,
             "newBuilder",
             desc,
             args,
@@ -4575,7 +4576,7 @@ impl<'a> MethodLifter<'a> {
         let str_ty = self.string_ref_ty();
         let op = JavaInvokeStaticOp::new(
             self.ctx,
-            "__jrt/StringBuilder",
+            CONCATENATION,
             "finish",
             "(J)Ljava/lang/String;",
             vec![sb],
@@ -4594,7 +4595,7 @@ impl<'a> MethodLifter<'a> {
         s.get_operation().insert_at_back(bb, self.ctx);
         let op = JavaInvokeStaticOp::new(
             self.ctx,
-            "__jrt/StringBuilder",
+            CONCATENATION,
             "appendStr",
             "(JLjava/lang/String;)V",
             vec![sb, s.get_result(self.ctx)],
@@ -4611,7 +4612,7 @@ impl<'a> MethodLifter<'a> {
                 k.get_operation().insert_at_back(bb, self.ctx);
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendInt",
                     "(JI)V",
                     vec![sb, k.get_result(self.ctx)],
@@ -4624,7 +4625,7 @@ impl<'a> MethodLifter<'a> {
                 k.get_operation().insert_at_back(bb, self.ctx);
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendLong",
                     "(JJ)V",
                     vec![sb, k.get_result(self.ctx)],
@@ -4637,7 +4638,7 @@ impl<'a> MethodLifter<'a> {
                 k.get_operation().insert_at_back(bb, self.ctx);
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendFloat",
                     "(JF)V",
                     vec![sb, k.get_result(self.ctx)],
@@ -4650,7 +4651,7 @@ impl<'a> MethodLifter<'a> {
                 k.get_operation().insert_at_back(bb, self.ctx);
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendDouble",
                     "(JD)V",
                     vec![sb, k.get_result(self.ctx)],
@@ -4750,7 +4751,7 @@ impl<'a> MethodLifter<'a> {
             JvmType::Boolean => {
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendBool",
                     "(JZ)V",
                     vec![sb, val],
@@ -4761,7 +4762,7 @@ impl<'a> MethodLifter<'a> {
             JvmType::Char => {
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendChar",
                     "(JC)V",
                     vec![sb, val],
@@ -4772,7 +4773,7 @@ impl<'a> MethodLifter<'a> {
             JvmType::Byte | JvmType::Short | JvmType::Int => {
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendInt",
                     "(JI)V",
                     vec![sb, val],
@@ -4783,7 +4784,7 @@ impl<'a> MethodLifter<'a> {
             JvmType::Long => {
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendLong",
                     "(JJ)V",
                     vec![sb, val],
@@ -4794,7 +4795,7 @@ impl<'a> MethodLifter<'a> {
             JvmType::Float => {
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendFloat",
                     "(JF)V",
                     vec![sb, val],
@@ -4805,7 +4806,7 @@ impl<'a> MethodLifter<'a> {
             JvmType::Double => {
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendDouble",
                     "(JD)V",
                     vec![sb, val],
@@ -4816,7 +4817,7 @@ impl<'a> MethodLifter<'a> {
             JvmType::Reference(cls) if cls == "java/lang/String" => {
                 let op = JavaInvokeStaticOp::new(
                     self.ctx,
-                    "__jrt/StringBuilder",
+                    CONCATENATION,
                     "appendStr",
                     "(JLjava/lang/String;)V",
                     vec![sb, val],

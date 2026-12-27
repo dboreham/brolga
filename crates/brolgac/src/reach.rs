@@ -42,7 +42,7 @@ use brolga_frontend::{
     },
     mangle_method_symbol,
     services::SERVICE_TABLE,
-    shown_name,
+    shown,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -538,9 +538,10 @@ fn finish_graph(ctx: &Context, program: &LiftedProgram, log: EdgeLog) -> ReachGr
         let class = &lambda.class_name;
         lambdas.insert(
             class.clone(),
-            format!(
-                "{}.{}{}",
-                lambda.impl_owner, lambda.impl_name, lambda.impl_descriptor
+            shown_member(
+                &lambda.impl_owner,
+                &lambda.impl_name,
+                &lambda.impl_descriptor,
             ),
         );
         let methods = program.metadata.get(class).into_iter().flat_map(|info| {
@@ -617,11 +618,16 @@ fn finish_graph(ctx: &Context, program: &LiftedProgram, log: EdgeLog) -> ReachGr
     }
 }
 
+/// `owner.name` with its descriptor, as a report names the method.
+fn shown_member(owner: &str, name: &str, descriptor: &str) -> String {
+    let shown = shown(owner, name, descriptor);
+    shown.member(shown.owner, &shown.descriptor)
+}
+
 /// What an op names: the method it calls, the class it creates or initializes, or the field.
 fn referenced(ctx: &Context, op: Ptr<Operation>) -> String {
-    let member = |owner: String, name: String, descriptor: String| {
-        format!("{owner}.{}{descriptor}", shown_name(&owner, &name))
-    };
+    let member =
+        |owner: String, name: String, descriptor: String| shown_member(&owner, &name, &descriptor);
     if let Some(call) = Operation::get_op::<JavaInvokeStaticOp>(op, ctx) {
         member(call.owner(ctx), call.name(ctx), call.descriptor(ctx))
     } else if let Some(call) = Operation::get_op::<JavaInvokeSpecialOp>(op, ctx) {
@@ -1271,10 +1277,7 @@ impl Analysis<'_> {
             if let Some(log) = &mut self.edges {
                 log.callbacks.insert(
                     site.clone(),
-                    format!(
-                        "{}.{}{}",
-                        callback.receiver, callback.name, callback.descriptor
-                    ),
+                    shown_member(callback.receiver, callback.name, callback.descriptor),
                 );
             }
             self.add_site(site);

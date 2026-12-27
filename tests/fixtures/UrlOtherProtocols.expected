@@ -1,0 +1,26 @@
+jar:file:/none.jar!/entry
+  open: ! java.io.IOException: jar is not supported yet
+  open without a proxy: ! java.io.IOException: jar is not supported yet
+  stream: ! java.io.IOException: jar is not supported yet
+  content: ! java.io.IOException: jar is not supported yet
+ftp://127.0.0.1:1/file
+  open: ! java.io.IOException: ftp is not supported
+  open without a proxy: ! java.io.IOException: ftp is not supported
+  stream: ! java.io.IOException: ftp is not supported
+  content: ! java.io.IOException: ftp is not supported
+FTP://127.0.0.1:1/file
+  open: ! java.io.IOException: ftp is not supported
+  open without a proxy: ! java.io.IOException: ftp is not supported
+  stream: ! java.io.IOException: ftp is not supported
+  content: ! java.io.IOException: ftp is not supported
+jrt:/java.base/java/lang/Object.class
+  open: ! java.io.IOException: jrt is not supported
+  open without a proxy: ! java.io.IOException: jrt is not supported
+  stream: ! java.io.IOException: jrt is not supported
+  content: ! java.io.IOException: jrt is not supported
+jmod:/java.base
+  open: ! java.io.IOException: jmod is not supported
+  open without a proxy: ! java.io.IOException: jmod is not supported
+  stream: ! java.io.IOException: jmod is not supported
+  content: ! java.io.IOException: jmod is not supported
+own handler: /own

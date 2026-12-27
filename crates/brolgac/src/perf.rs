@@ -19,7 +19,7 @@ use brolga_frontend::{
         JavaConstIntOp, JavaConstLongOp, JavaGetFieldOp, JavaInstanceOfOp, JavaInvokeInterfaceOp,
         JavaInvokeSpecialOp, JavaInvokeStaticOp, JavaInvokeVirtualOp, JavaNewOp, JavaPutFieldOp,
     },
-    shown_name,
+    shown,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -347,7 +347,8 @@ fn written_feature(owner: &str, name: &str, descriptor: &str) -> Option<PerfKind
         ("java/lang/Double", "(D)Ljava/lang/Double;"),
     ];
     // A format method's twin does what the method does.
-    let format_method = brolga_frontend::shown_name(owner, name);
+    let format_method = shown(owner, name, descriptor);
+    let format_method = format_method.name;
     if matches!(
         (owner, format_method),
         ("java/lang/String", "format" | "formatted")
@@ -461,7 +462,11 @@ pub(crate) fn written_features(ctx: &Context, lifted: &LiftedProgram) -> Vec<Raw
                 if kind == PerfKind::Boxing && boxes_a_cached_constant(ctx, op, &owner) {
                     continue;
                 }
-                let call = format!("{}.{}", java_name(&owner), shown_name(&owner, &name));
+                let call = format!(
+                    "{}.{}",
+                    java_name(&owner),
+                    shown(&owner, &name, &descriptor).name
+                );
                 let reason = match kind {
                     PerfKind::Boxing => format!("boxing through {call}"),
                     PerfKind::RegexCompiledPerCall => {
@@ -586,9 +591,12 @@ pub(crate) fn final_findings(
                     }
                 }
 
-                if let Some((owner, name, _)) = callee(ctx, op) {
-                    let name = shown_name(&owner, &name);
-                    let call = format!("{}.{name}", java_name(&owner));
+                // A call to a step with no name is the library's own, with nothing to act on.
+                if let Some((owner, name, descriptor)) = callee(ctx, op)
+                    && let callee = shown(&owner, &name, &descriptor)
+                    && !callee.name.is_empty()
+                {
+                    let call = callee.member(&java_name(callee.owner), "");
                     if Operation::is_op::<JavaInvokeInterfaceOp>(op, ctx) {
                         push(
                             PerfKind::InterfaceCall,

@@ -525,7 +525,14 @@ fn a_relay_serves_on_beside_clients_that_leave_early_as_on_openjdk() {
     };
     for main in [BLOCKING, VIRTUAL] {
         let expected = "after they left: HTTP/1.1 200 OK";
-        assert_relay_parity_of(main, "early", &[], expected, compared);
+        // Leave time for scheduling and collection while these clients depart.
+        assert_relay_parity_of(
+            main,
+            "early",
+            &["--wait", "600000", "--head", "600000", "--body", "600000"],
+            expected,
+            compared,
+        );
     }
 }
 

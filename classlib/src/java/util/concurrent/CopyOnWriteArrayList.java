@@ -115,13 +115,13 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
     @Override
     public boolean contains(Object o) {
         Object[] a = array;
-        return indexOf(o, a, 0, a.length) >= 0;
+        return indexOf(o, a) >= 0;
     }
 
     @Override
     public int indexOf(Object o) {
         Object[] a = array;
-        return indexOf(o, a, 0, a.length);
+        return find(o, a, 0, a.length);
     }
 
     public int indexOf(E e, int index) {
@@ -129,13 +129,13 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
             throw new ArrayIndexOutOfBoundsException(index);
         }
         Object[] a = array;
-        return indexOf(e, a, index, a.length);
+        return find(e, a, index, a.length);
     }
 
     @Override
     public int lastIndexOf(Object o) {
         Object[] a = array;
-        return lastIndexOf(o, a, a.length - 1);
+        return findLast(o, a, a.length - 1);
     }
 
     public int lastIndexOf(E e, int index) {
@@ -143,7 +143,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
         if (index >= a.length) {
             throw new ArrayIndexOutOfBoundsException(index);
         }
-        return lastIndexOf(e, a, index);
+        return findLast(e, a, index);
     }
 
     @Override
@@ -165,7 +165,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
 
     @Override
     public <T> T[] toArray(T[] a) {
-        return toArray(a, array);
+        return copyInto(a, array);
     }
 
     @Override
@@ -244,12 +244,12 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
      */
     public boolean addIfAbsent(E e) {
         Object[] a = array;
-        if (indexOf(e, a, 0, a.length) >= 0) {
+        if (find(e, a, 0, a.length) >= 0) {
             return false;
         }
         synchronized (whole) {
             Object[] now = array;
-            if (!sameElements(a, now) && indexOf(e, now, 0, now.length) >= 0) {
+            if (!sameElements(a, now) && find(e, now, 0, now.length) >= 0) {
                 return false;
             }
             Object[] next = Arrays.copyOf(now, now.length + 1);
@@ -261,7 +261,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
 
     @Override
     public boolean containsAll(Collection<?> c) {
-        return containsAll(array, c);
+        return holdsAll(array, c);
     }
 
     @Override
@@ -275,28 +275,31 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
     }
 
     /**
-     * Appends the elements that neither the list nor the earlier part of the collection holds.
-     * The monitor is held across every {@code equals}, and the outcome is worked out from the array
-     * that was in place at the start, so a change the callbacks make to this list is written over.
+     * Appends each element of the collection's array that equals none in the list and none appended
+     * before it, and returns how many it appended. The collection is read with no monitor held, and
+     * an empty one is done with then, so it never waits for another thread's change. Otherwise the
+     * monitor is held across the searches, also when there turns out to be nothing to append. The
+     * searches are of the list as it was when they began, so what an {@code equals} does to the list
+     * is written over if anything is appended, and stays if nothing is.
      */
     public int addAllAbsent(Collection<? extends E> c) {
-        Object[] wanted = c.toArray();
-        if (wanted.length == 0) {
+        Object[] items = copyOf(c);
+        if (items.length == 0) {
             return 0;
         }
         synchronized (whole) {
             Object[] a = array;
-            Object[] fresh = new Object[wanted.length];
-            int added = 0;
-            for (Object e : wanted) {
-                if (indexOf(e, a, 0, a.length) < 0 && indexOf(e, fresh, 0, added) < 0) {
-                    fresh[added++] = e;
+            Object[] next = Arrays.copyOf(a, a.length + items.length);
+            int size = a.length;
+            for (Object e : items) {
+                if (find(e, next, 0, size) < 0) {
+                    next[size++] = e;
                 }
             }
+            int added = size - a.length;
+            // With nothing to append the array stays, and so do the sublists made from it.
             if (added > 0) {
-                Object[] next = Arrays.copyOf(a, a.length + added);
-                System.arraycopy(fresh, 0, next, a.length, added);
-                array = next;
+                array = Arrays.copyOf(next, size);
             }
             return added;
         }
@@ -319,7 +322,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
 
     @Override
     public void forEach(Consumer<? super E> action) {
-        forEach(array, action);
+        runOnEach(array, action);
     }
 
     @Override
@@ -339,17 +342,17 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
 
     @Override
     public String toString() {
-        return toString(array);
+        return listString(array);
     }
 
     @Override
     public boolean equals(Object o) {
-        return o == this || equals(array, o);
+        return o == this || listEquals(array, o);
     }
 
     @Override
     public int hashCode() {
-        return hashCode(array);
+        return listHash(array);
     }
 
     @Override
@@ -448,7 +451,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
     }
 
     @SuppressWarnings("unchecked")
-    private static <T> T[] toArray(T[] to, Object[] a) {
+    private static <T> T[] copyInto(T[] to, Object[] a) {
         if (to.length < a.length) {
             return (T[]) Arrays.copyOf(a, a.length, to.getClass());
         }
@@ -459,9 +462,9 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
         return to;
     }
 
-    private static boolean containsAll(Object[] a, Collection<?> c) {
+    private static boolean holdsAll(Object[] a, Collection<?> c) {
         for (Object o : c) {
-            if (indexOf(o, a, 0, a.length) < 0) {
+            if (find(o, a, 0, a.length) < 0) {
                 return false;
             }
         }
@@ -469,14 +472,14 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
     }
 
     @SuppressWarnings("unchecked")
-    private static <E> void forEach(Object[] a, Consumer<? super E> action) {
+    private static <E> void runOnEach(Object[] a, Consumer<? super E> action) {
         Objects.requireNonNull(action);
         for (Object e : a) {
             action.accept((E) e);
         }
     }
 
-    private static boolean equals(Object[] a, Object o) {
+    private static boolean listEquals(Object[] a, Object o) {
         if (!(o instanceof List<?> other)) {
             return false;
         }
@@ -489,7 +492,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
         return i == a.length;
     }
 
-    private static int hashCode(Object[] a) {
+    private static int listHash(Object[] a) {
         int hashCode = 1;
         for (Object e : a) {
             hashCode = 31 * hashCode + (e == null ? 0 : e.hashCode());
@@ -497,7 +500,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
         return hashCode;
     }
 
-    private static String toString(Object[] a) {
+    private static String listString(Object[] a) {
         var sb = new StringBuilder("[");
         for (int i = 0; i < a.length; i++) {
             if (i > 0) {
@@ -508,8 +511,13 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
         return sb.append(']').toString();
     }
 
+    /** {@link #find} in all of {@code data}; a trace on the JVM has a frame of this name. */
+    private static int indexOf(Object o, Object[] data) {
+        return find(o, data, 0, data.length);
+    }
+
     /** The last position at or below {@code index} that holds an element equal to {@code o}. */
-    private static int lastIndexOf(Object o, Object[] data, int index) {
+    private static int findLast(Object o, Object[] data, int index) {
         if (o != null) {
             while (index >= 0) {
                 if (o.equals(data[index])) {
@@ -529,7 +537,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
     }
 
     /** The first position from {@code start} and below {@code end} that holds an element equal to {@code o}. */
-    private static int indexOf(Object o, Object[] data, int start, int end) {
+    private static int find(Object o, Object[] data, int start, int end) {
         if (o == null) {
             for (int i = start; i < end; i++) {
                 if (data[i] == null) {
@@ -774,25 +782,25 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
 
         @Override
         public boolean isEmpty() {
-            return size(array()) == 0;
+            return size() == 0;
         }
 
         @Override
         public boolean contains(Object o) {
             Object[] own = elements();
-            return CopyOnWriteArrayList.indexOf(o, own, 0, own.length) >= 0;
+            return CopyOnWriteArrayList.indexOf(o, own) >= 0;
         }
 
         @Override
         public int indexOf(Object o) {
             Object[] own = elements();
-            return CopyOnWriteArrayList.indexOf(o, own, 0, own.length);
+            return CopyOnWriteArrayList.find(o, own, 0, own.length);
         }
 
         @Override
         public int lastIndexOf(Object o) {
             Object[] own = elements();
-            return CopyOnWriteArrayList.lastIndexOf(o, own, own.length - 1);
+            return CopyOnWriteArrayList.findLast(o, own, own.length - 1);
         }
 
         @Override
@@ -802,7 +810,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
 
         @Override
         public <T> T[] toArray(T[] a) {
-            return CopyOnWriteArrayList.toArray(a, elements());
+            return CopyOnWriteArrayList.copyInto(a, elements());
         }
 
         @Override
@@ -917,7 +925,10 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
         public boolean remove(Object o) {
             Object[] a = array();
             Object[] own = searched(a);
-            int index = CopyOnWriteArrayList.indexOf(o, own, 0, own.length);
+            // A trace on the JVM names a search of a sublist, and not of the list, indexOf.
+            int index = range.whole
+                    ? CopyOnWriteArrayList.find(o, own, 0, own.length)
+                    : CopyOnWriteArrayList.indexOf(o, own);
             if (index < 0) {
                 return false;
             }
@@ -925,7 +936,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
                 Object[] now = array();
                 if (!sameElements(a, now)) {
                     own = searched(now);
-                    index = CopyOnWriteArrayList.indexOf(o, own, 0, own.length);
+                    index = CopyOnWriteArrayList.find(o, own, 0, own.length);
                     if (index < 0) {
                         return false;
                     }
@@ -939,7 +950,7 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
 
         @Override
         public boolean containsAll(Collection<?> c) {
-            return CopyOnWriteArrayList.containsAll(elements(), c);
+            return CopyOnWriteArrayList.holdsAll(elements(), c);
         }
 
         @Override
@@ -1026,23 +1037,23 @@ public class CopyOnWriteArrayList<E> implements List<E>, RandomAccess, Cloneable
 
         @Override
         public void forEach(Consumer<? super E> action) {
-            CopyOnWriteArrayList.forEach(elements(), action);
+            CopyOnWriteArrayList.runOnEach(elements(), action);
         }
 
         @Override
         public String toString() {
-            return CopyOnWriteArrayList.toString(elements());
+            return CopyOnWriteArrayList.listString(elements());
         }
 
         @Override
         public boolean equals(Object o) {
             Object[] own = elements();
-            return o == this || CopyOnWriteArrayList.equals(own, o);
+            return o == this || CopyOnWriteArrayList.listEquals(own, o);
         }
 
         @Override
         public int hashCode() {
-            return CopyOnWriteArrayList.hashCode(elements());
+            return CopyOnWriteArrayList.listHash(elements());
         }
 
         @Override

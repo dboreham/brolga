@@ -69,33 +69,51 @@ public class TimerThread {
         Timer daemon = new Timer(true);
         daemon.schedule(task(() -> System.out.println("never")), 100_000);
         daemon.schedule(task(() -> { }), 0, 1);
+        CountDownLatch mainEnded = new CountDownLatch(1);
         Timer last = new Timer("last");
         last.schedule(task(() -> {
+            mainEnded.await();
             System.out.println("after main");
             last.cancel();
-        }), 50);
+        }), 0);
         System.out.println("main ends");
+        mainEnded.countDown();
     }
 
     /** An interrupt of an idle timer is lost; one raised by a task reaches the next due task. */
     static void interrupts() throws InterruptedException {
         Timer timer = new Timer();
         Thread thread = threadOf(timer);
-        Thread.sleep(20);
+        // Observe that the timer has returned to its empty queue before interrupting it.
+        long deadline = System.nanoTime() + 30_000_000_000L;
+        while (thread.getState() != Thread.State.WAITING
+                && thread.getState() != Thread.State.TIMED_WAITING) {
+            if (System.nanoTime() >= deadline) throw new IllegalStateException("timer did not wait");
+            Thread.yield();
+        }
         thread.interrupt();
-        Thread.sleep(20);
-        timer.schedule(task(() -> System.out.println("after an idle interrupt "
-                + Thread.currentThread().isInterrupted() + " " + thread.isAlive())), 0);
-        Thread.sleep(20);
+        while (thread.isInterrupted()) {
+            if (System.nanoTime() >= deadline) throw new IllegalStateException("timer kept its interrupt");
+            Thread.yield();
+        }
+        CountDownLatch idle = new CountDownLatch(1);
+        timer.schedule(task(() -> {
+            System.out.println("after an idle interrupt "
+                    + Thread.currentThread().isInterrupted() + " " + thread.isAlive());
+            idle.countDown();
+        }), 0);
+        idle.await();
+        CountDownLatch queued = new CountDownLatch(1);
         CountDownLatch done = new CountDownLatch(1);
         timer.schedule(task(() -> {
-            Thread.sleep(20);
+            queued.await();
             Thread.currentThread().interrupt();
         }), 0);
         timer.schedule(task(() -> {
             System.out.println("next task " + Thread.currentThread().isInterrupted());
             done.countDown();
-        }), 1);
+        }), 0);
+        queued.countDown();
         done.await();
         timer.cancel();
     }

@@ -238,7 +238,7 @@ public final class Base64 {
          * digits, the last of which may be short. Bytes are written as units are read, so those
          * before an error stay written.
          */
-        private int decode(byte[] src, int from, int to, byte[] dst) {
+        private int decodeInto(byte[] src, int from, int to, byte[] dst) {
             // A full unit is written out below, not through writeUnit, for speed.
             int at = from;
             int dp = 0;
@@ -311,14 +311,16 @@ public final class Base64 {
             return dp;
         }
 
-        private byte[] decode(byte[] src, int from, int to) {
-            byte[] dst = new byte[decodedLength(src, from, to)];
-            int n = decode(src, from, to, dst);
-            return n == dst.length ? dst : Arrays.copyOf(dst, n);
+        public byte[] decode(byte[] src) {
+            return decodeRange(src, 0, src.length);
         }
 
-        public byte[] decode(byte[] src) {
-            return decode(src, 0, src.length);
+        // decodedLength is exact for valid input and never short of what decodeInto writes before
+        // it refuses invalid input, so the array needs no trimming.
+        private byte[] decodeRange(byte[] src, int from, int to) {
+            byte[] dst = new byte[decodedLength(src, from, to)];
+            decodeInto(src, from, to, dst);
+            return dst;
         }
 
         /** The string's chars become bytes as in ISO-8859-1, so a char above 0xFF reads as '?'. */
@@ -337,7 +339,7 @@ public final class Base64 {
                 throw new IllegalArgumentException(
                         "Output byte array is too small for decoding all input bytes");
             }
-            return decode(src, 0, src.length, dst);
+            return decodeInto(src, 0, src.length, dst);
         }
 
         /** Reads the buffer to its limit, or leaves its position alone when the input is invalid. */
@@ -346,7 +348,7 @@ public final class Base64 {
             byte[] out;
             if (buffer.hasArray()) {
                 int from = buffer.arrayOffset() + position;
-                out = decode(buffer.array(), from, from + buffer.remaining());
+                out = decodeRange(buffer.array(), from, from + buffer.remaining());
             } else {
                 byte[] src = new byte[buffer.remaining()];
                 buffer.get(src);

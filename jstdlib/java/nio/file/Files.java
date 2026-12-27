@@ -605,7 +605,7 @@ public final class Files {
     }
 
     /** Deletes the file, or the empty directory, and reports whether it existed. */
-    private static boolean delete(Path path, boolean missingIsError) throws IOException {
+    private static boolean deleteEntry(Path path, boolean missingIsError) throws IOException {
         byte[] bytes = UnixPath.of(path).systemPath();
         long[] st = new long[3];
         int rc = NativeFiles.stat(bytes, 0, st);
@@ -625,11 +625,11 @@ public final class Files {
     }
 
     public static void delete(Path path) throws IOException {
-        delete(path, true);
+        deleteEntry(path, true);
     }
 
     public static boolean deleteIfExists(Path path) throws IOException {
-        return delete(path, false);
+        return deleteEntry(path, false);
     }
 
     // Attributes, links and trees.

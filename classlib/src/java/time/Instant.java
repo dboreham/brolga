@@ -747,7 +747,11 @@ public final class Instant
      * @throws ArithmeticException if numeric overflow occurs
      */
     public Instant plusSeconds(long secondsToAdd) {
-        return plus(secondsToAdd, 0);
+        // Not through plus(long, long): a trace on the JVM has no frame named plus below this.
+        if (secondsToAdd == 0) {
+            return this;
+        }
+        return create(Math.addExact(seconds, secondsToAdd), nanos);
     }
 
     /**

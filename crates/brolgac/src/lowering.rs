@@ -1438,7 +1438,7 @@ pub(crate) const ARRAY_RECORDS_SYMBOL: &str = "jrt_array_records";
 const REGEX_PROPERTIES: &str = "java/util/regex/RegexProperties";
 const REGEX_PARSER: &str = "java/util/regex/RegexParser";
 pub(crate) const CLS_SYSTEM: &str = "java/lang/System";
-const CLS_JRT_SB: &str = "__jrt/StringBuilder";
+const CLS_JRT_SB: &str = brolga_frontend::shown_names::CONCATENATION;
 
 /// Owner of the socket natives in `net.rs`, and of no other member.
 const NATIVE_SOCKETS: &str = "brolga/internal/NativeSockets";

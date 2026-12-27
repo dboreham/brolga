@@ -65,7 +65,7 @@ pub use lifter::{
 pub use linkage::{EmptySlot, SlotError};
 pub use null_messages::{NullAction, NullMessage, NullSource};
 pub use resolve::{ResolvedField, ResolvedMethod};
-pub use shown_names::shown_name;
+pub use shown_names::shown;
 
 #[derive(Debug, Error)]
 pub enum FrontendError {

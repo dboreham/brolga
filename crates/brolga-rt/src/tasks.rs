@@ -3011,8 +3011,8 @@ mod tests {
         let _guard = gc::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::reset_runtime();
         take_log();
-        // SAFETY: No tables: both lengths are 0.
-        unsafe { gc::jrt_gc_init_stack_maps(ptr::null(), 0, ptr::null(), 0) };
+        // SAFETY: A null descriptor registers no tables.
+        unsafe { gc::jrt_gc_init_stack_maps_v2(ptr::null()) };
         limits::jrt_arm_limits(0, 256 * 1024);
         // SAFETY: Test tasks never call the runner.
         unsafe { jrt_set_task_runner(no_runner as *const (), 0, &JRT_TASK_PATHS, 0, 0) };

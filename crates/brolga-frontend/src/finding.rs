@@ -8,7 +8,10 @@ use ristretto_classfile::{
 };
 use serde::Serialize;
 
-use crate::{FrontendError, MAX_CLASS_FILE_MAJOR, java_release, locking::LockingFault, shown_name};
+use crate::{
+    FrontendError, MAX_CLASS_FILE_MAJOR, java_release, locking::LockingFault, shown,
+    shown_names::Shown,
+};
 
 /// The packages of Java SE that are outside `java/` and `javax/`. Libraries add packages beside
 /// these, such as `org/w3c/dom/svg`, so each is matched whole.
@@ -1179,7 +1182,10 @@ pub struct BytecodeSite {
 }
 
 /// Class, method, bytecode offset, and optional source line of a finding.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+///
+/// It holds the method's identity, which counts and groups go by. Text and JSON give the names of
+/// [`FindingLocation::shown`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub struct FindingLocation {
     pub class: String,
@@ -1193,25 +1199,46 @@ impl FindingLocation {
     pub fn from_method_site(method: &MethodId, site: Option<BytecodeSite>) -> Self {
         Self {
             class: method.class.clone(),
-            method_name: shown_name(&method.class, &method.name).to_owned(),
+            method_name: method.name.clone(),
             method_descriptor: method.descriptor.clone(),
             bytecode_offset: site.map(|s| s.bytecode_offset),
             line: site.and_then(|s| s.line),
         }
     }
+
+    /// The method as a report names it.
+    pub fn shown(&self) -> Shown<'_> {
+        shown(&self.class, &self.method_name, &self.method_descriptor)
+    }
+}
+
+impl Serialize for FindingLocation {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let shown = self.shown();
+        // Naming every field makes a new one a compile error here until it is written out.
+        let Self {
+            class: _,
+            method_name: _,
+            method_descriptor: _,
+            bytecode_offset,
+            line,
+        } = self;
+        let mut location = serializer.serialize_struct("FindingLocation", 5)?;
+        location.serialize_field("class", shown.owner)?;
+        // Both are `""` for a class and for a step of the library, which has no name.
+        location.serialize_field("method_name", shown.name)?;
+        location.serialize_field("method_descriptor", &shown.descriptor)?;
+        location.serialize_field("bytecode_offset", bytecode_offset)?;
+        location.serialize_field("line", line)?;
+        location.end()
+    }
 }
 
 impl fmt::Display for FindingLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.method_name.is_empty() {
-            write!(f, "{}", self.class)?;
-        } else {
-            write!(
-                f,
-                "{}.{}{}",
-                self.class, self.method_name, self.method_descriptor
-            )?;
-        }
+        let shown = self.shown();
+        f.write_str(&shown.member(shown.owner, &shown.descriptor))?;
         match (self.bytecode_offset, self.line) {
             (Some(pc), Some(line)) => write!(f, " (pc={pc}, line {line})"),
             (Some(pc), None) => write!(f, " (pc={pc})"),

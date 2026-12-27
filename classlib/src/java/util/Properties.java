@@ -40,7 +40,6 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.OutputStreamWriter;
 import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.Reader;
@@ -927,13 +926,13 @@ public class Properties extends Hashtable<Object, Object> {
             throw new NullPointerException();
         }
         MyInputStream myInputStream = new MyInputStream(in);
-        load(myInputStream);
+        loadFrom(myInputStream);
     }
 
     /**
      * Loads key-value pairs from the specified {@link TReader}.
      * This method wraps the reader in a {@link MyReader} and delegates to the internal
-     * {@link #load(StreamOrReader)} method.
+     * {@link #loadFrom(StreamOrReader)} method.
      *
      * @param reader the {@link TReader} to read from
      * @throws IOException if an I/O error occurs
@@ -944,7 +943,7 @@ public class Properties extends Hashtable<Object, Object> {
             throw new NullPointerException();
         }
         MyReader myReader = new MyReader(reader);
-        load(myReader);
+        loadFrom(myReader);
     }
 
     // What readLine() found: a line with more input after it, the last line, or no further line.
@@ -954,7 +953,7 @@ public class Properties extends Hashtable<Object, Object> {
 
     // Parsed as the documentation of load(Reader) describes: logical lines, then key and element,
     // then escapes.
-    private synchronized void load(StreamOrReader source) throws IOException {
+    private synchronized void loadFrom(StreamOrReader source) throws IOException {
         StringBuilder line = new StringBuilder();
         int found;
         do {
@@ -1111,45 +1110,60 @@ public class Properties extends Hashtable<Object, Object> {
         }
     }
 
-    // brolgac: store copies the entries under the table's monitor and writes everything after
-    // letting go of it, so no callback of the writer or stream runs while the table is read.
+    // A BufferedWriter gets a write and a newLine for each line, so that a subclass sees the
+    // lines. Any other writer, and a stream, get the whole text in one write. Then the target is
+    // flushed and left open (PropertiesStoreCalls).
     public void store(Writer writer, String comments) throws IOException {
         Objects.requireNonNull(writer);
-        store(writer instanceof BufferedWriter buffered ? buffered : new BufferedWriter(writer), comments,
-                false);
+        List<String> lines = storeLines(comments, false);
+        if (writer instanceof BufferedWriter buffered) {
+            for (String line : lines) {
+                buffered.write(line);
+                buffered.newLine();
+            }
+        } else {
+            writer.write(joinLines(lines));
+        }
+        writer.flush();
     }
 
     public void store(OutputStream out, String comments) throws IOException {
         Objects.requireNonNull(out);
-        store(new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.ISO_8859_1)), comments, true);
+        out.write(joinLines(storeLines(comments, true)).getBytes(StandardCharsets.ISO_8859_1));
+        out.flush();
     }
 
-    private void store(BufferedWriter out, String comments, boolean escapeUnicode) throws IOException {
+    // The comment, the date and the entries, without line ends. Only the entries are read with
+    // the table locked.
+    private List<String> storeLines(String comments, boolean escapeUnicode) {
         List<String> lines = new ArrayList<>();
+        if (comments != null) {
+            writeComments(lines, comments);
+        }
+        String date = StartupProperties.propertiesDate();
+        if (date != null) {
+            writeComments(lines, date);
+        } else {
+            lines.add("#" + new Date());
+        }
         synchronized (this) {
             for (Map.Entry<Object, Object> entry : storeOrder()) {
-                StringBuilder line = new StringBuilder();
+                var line = new StringBuilder();
                 escape(line, (String) entry.getKey(), true, escapeUnicode);
                 line.append('=');
                 escape(line, (String) entry.getValue(), false, escapeUnicode);
                 lines.add(line.toString());
             }
         }
-        if (comments != null) {
-            writeComments(out, comments);
-        }
-        String date = StartupProperties.propertiesDate();
-        if (date != null) {
-            writeComments(out, date);
-        } else {
-            out.write("#" + new Date());
-            out.newLine();
-        }
+        return lines;
+    }
+
+    private static String joinLines(List<String> lines) {
+        var text = new StringBuilder();
         for (String line : lines) {
-            out.write(line);
-            out.newLine();
+            text.append(line).append(System.lineSeparator());
         }
-        out.flush();
+        return text.toString();
     }
 
     /**
@@ -1171,9 +1185,8 @@ public class Properties extends Hashtable<Object, Object> {
      * A comment's lines, each after a '#' unless it starts with '#' or '!', with characters past
      * Latin-1 written as Unicode escapes.
      */
-    private static void writeComments(BufferedWriter out, String comments) throws IOException {
-        out.write("#");
-        StringBuilder run = new StringBuilder();
+    private static void writeComments(List<String> lines, String comments) {
+        var line = new StringBuilder("#");
         int length = comments.length();
         for (int i = 0; i < length; i++) {
             char c = comments.charAt(i);
@@ -1181,21 +1194,19 @@ public class Properties extends Hashtable<Object, Object> {
                 if (c == '\r' && i + 1 < length && comments.charAt(i + 1) == '\n') {
                     i++;
                 }
-                out.write(run.toString());
-                run.setLength(0);
-                out.newLine();
+                lines.add(line.toString());
+                line.setLength(0);
                 char next = i + 1 < length ? comments.charAt(i + 1) : 0;
                 if (next != '#' && next != '!') {
-                    out.write("#");
+                    line.append('#');
                 }
             } else if (c > 0xff) {
-                appendUnicode(run, c);
+                appendUnicode(line, c);
             } else {
-                run.append(c);
+                line.append(c);
             }
         }
-        out.write(run.toString());
-        out.newLine();
+        lines.add(line.toString());
     }
 
     private static void escape(StringBuilder out, String text, boolean key, boolean escapeUnicode) {

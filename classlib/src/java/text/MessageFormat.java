@@ -52,55 +52,55 @@ public class MessageFormat extends Format {
 
     public MessageFormat(String template, Locale locale) {
         this.locale = locale;
-        applyPattern(template, new FullSubformats());
+        parsePattern(template, new FullSubformats());
     }
 
     public MessageFormat(String template) {
-        applyPattern(template, new FullSubformats());
+        parsePattern(template, new FullSubformats());
     }
 
     /** brolgac: {@code new MessageFormat(template)} with a constant date-free template. */
     MessageFormat(String template, Void dateFree) {
-        applyPattern(template, new Subformats());
+        parsePattern(template, new Subformats());
     }
 
     /** brolgac: {@code new MessageFormat(template, locale)} with a constant date-free template. */
     MessageFormat(String template, Locale locale, Void dateFree) {
         this.locale = locale;
-        applyPattern(template, new Subformats());
+        parsePattern(template, new Subformats());
     }
 
     /** brolgac: {@code new MessageFormat(template)} with date or time the only such elements. */
     MessageFormat(String template, Boolean dates) {
-        applyPattern(template, new DateSubformats());
+        parsePattern(template, new DateSubformats());
     }
 
     /** brolgac: the same with a locale. */
     MessageFormat(String template, Locale locale, Boolean dates) {
         this.locale = locale;
-        applyPattern(template, new DateSubformats());
+        parsePattern(template, new DateSubformats());
     }
 
     private MessageFormat(String template, Locale locale, Subformats subformats) {
         this.locale = locale;
-        applyPattern(template, subformats);
+        parsePattern(template, subformats);
     }
 
     public void applyPattern(String template) {
-        applyPattern(template, new FullSubformats());
+        parsePattern(template, new FullSubformats());
     }
 
     /** brolgac: {@code applyPattern(template)} with date or time the only such elements. */
     public void __jrtApplyDatePattern(String template) {
-        applyPattern(template, new DateSubformats());
+        parsePattern(template, new DateSubformats());
     }
 
     /** brolgac: {@code applyPattern(template)} with a constant date-free template. */
     public void __jrtApplyPattern(String template) {
-        applyPattern(template, new Subformats());
+        parsePattern(template, new Subformats());
     }
 
-    private void applyPattern(String template, Subformats subformats) {
+    private void parsePattern(String template, Subformats subformats) {
         int length = template.length();
         StringBuffer buffer = new StringBuffer();
         ParsePosition position = new ParsePosition(0);

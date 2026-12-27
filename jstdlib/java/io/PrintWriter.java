@@ -364,7 +364,7 @@ public class PrintWriter extends Writer {
 
     public PrintWriter format(Locale l, String format, Object... args) {
         Formatter.__jrtDates();
-        return __jrtFormat(l, format, args);
+        return formatTo(l, format, args);
     }
 
     public PrintWriter __jrtPrintf(String format, Object... args) {
@@ -376,15 +376,20 @@ public class PrintWriter extends Writer {
     }
 
     public PrintWriter __jrtFormat(String format, Object... args) {
-        return __jrtFormat(Locale.getDefault(), format, args);
+        return formatTo(Locale.getDefault(), format, args);
     }
 
     public PrintWriter __jrtFormat(Locale l, String format, Object... args) {
+        return formatTo(l, format, args);
+    }
+
+    // Not named "format", so a trace has as many frames of that name as the JVM's (fixture WrittenNames).
+    private PrintWriter formatTo(Locale l, String format, Object[] args) {
         synchronized (lock) {
             if (useAfterClose()) {
                 return this;
             }
-            new Formatter(this, l).__jrtFormat(format, args);
+            new Formatter(this, l).__jrtFormat(l, format, args);
             // FormatTargets: flushes out, not this, and throws NPE if an argument closed this writer.
             if (autoFlush) {
                 try {

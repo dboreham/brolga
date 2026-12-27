@@ -43,6 +43,7 @@ use brolga_frontend::{
         JavaInvokeSpecialOp, JavaInvokeStaticOp, JavaInvokeVirtualOp, JavaLocalLoadOp,
         JavaLocalStoreOp,
     },
+    shown,
 };
 use pliron::{
     builtin::{
@@ -403,7 +404,8 @@ pub(crate) fn lookups(ctx: &Context, lifted: &LiftedProgram) -> Lookups {
             .func_methods
             .get(&symbol)
             .expect("every lifted function has a method");
-        let caller = format!("{}.{}", method.class, method.name);
+        let written = shown(&method.class, &method.name, &method.descriptor);
+        let caller = written.member(written.owner, "");
         let from_program = lifted
             .metadata
             .get(&method.class)

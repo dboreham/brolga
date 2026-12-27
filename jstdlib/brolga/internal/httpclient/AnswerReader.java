@@ -28,11 +28,40 @@ final class AnswerReader {
     /** One head, of the answer or of an interim one. */
     static final class Head {
         int status;
-        HttpHeaders headers;
+        /** The status line, without its end. */
+        String line;
+        /** The field names as sent, and their values beside them. */
+        final List<String> names = new ArrayList<>();
+        final List<String> values = new ArrayList<>();
+        private HttpHeaders built;
         /** Whether it is HTTP/1.0. */
         boolean old;
         /** Whether the connection may take another request. */
         boolean keep;
+
+        /** The fields as the client gives them, the names in lower case. */
+        HttpHeaders headers() {
+            if (built == null) {
+                Map<String, List<String>> fields = new LinkedHashMap<>();
+                for (int i = 0; i < names.size(); i++) {
+                    fields.computeIfAbsent(names.get(i).toLowerCase(Locale.ROOT),
+                            ignored -> new ArrayList<>()).add(values.get(i));
+                }
+                built = HttpHeaders.of(fields, (name, value) -> true);
+            }
+            return built;
+        }
+
+        /** The values of the field of this name, which is given in lower case. */
+        private List<String> all(String name) {
+            List<String> found = new ArrayList<>();
+            for (int i = 0; i < names.size(); i++) {
+                if (names.get(i).equalsIgnoreCase(name)) {
+                    found.add(values.get(i));
+                }
+            }
+            return found;
+        }
     }
 
     /** The body as framed: of a stated length, in chunks, or up to the end of the stream. */
@@ -62,21 +91,34 @@ final class AnswerReader {
             return ended;
         }
 
+        /** The bytes still to come of a body of a stated length, or -1. */
+        long remaining() {
+            return chunks == null && length >= 0 ? left : -1;
+        }
+
+        boolean isChunked() {
+            return chunks != null;
+        }
+
         int read(byte[] b) throws IOException {
+            return read(b, 0, b.length);
+        }
+
+        int read(byte[] b, int off, int len) throws IOException {
             if (ended) {
                 return -1;
             }
             if (chunks != null) {
-                int count = chunks.read(b, 0, b.length);
+                int count = chunks.read(b, off, len);
                 ended = count < 0;
                 return count;
             }
             if (length < 0) {
-                int count = source.read(b, 0, b.length);
+                int count = source.read(b, off, len);
                 ended = count < 0;
                 return count;
             }
-            int count = source.read(b, 0, (int) Math.min(b.length, left));
+            int count = source.read(b, off, (int) Math.min(len, left));
             if (count < 0) {
                 throw new IOException("fixed content-length: " + length + ", bytes received: "
                         + (length - left));
@@ -91,6 +133,13 @@ final class AnswerReader {
     private final long maxHead = Settings.limit("jdk.http.maxHeaderSize", 393216);
     private long counted;
     private byte[] line = new byte[256];
+
+    /** Whether a status line has been read and found to be one. */
+    private boolean statusRead;
+
+    boolean statusRead() {
+        return statusRead;
+    }
 
     AnswerReader(ByteSource source) {
         this.source = source;
@@ -151,14 +200,16 @@ final class AnswerReader {
                 || status.length() > 12 && status.charAt(12) != ' ') {
             throw new Malformed("Invalid status line: \"" + status + "\"");
         }
+        statusRead = true;
         Head head = new Head();
+        head.line = status;
         head.status = Integer.parseInt(status.substring(9, 12));
         head.old = status.charAt(7) == '0';
-        List<String> names = new ArrayList<>();
+        List<String> names = head.names;
         List<StringBuilder> values = new ArrayList<>();
         for (String field = nextLine(); !field.isEmpty(); field = nextLine()) {
             if (Grammar.isBlank(field.charAt(0)) && !names.isEmpty()) {
-                String folded = names.get(names.size() - 1);
+                String folded = names.get(names.size() - 1).toLowerCase(Locale.ROOT);
                 if (folded.equals("content-length") || folded.equals("transfer-encoding")) {
                     throw new Malformed("Folded framing header");
                 }
@@ -189,18 +240,15 @@ final class AnswerReader {
             // One blank after the colon is the usual form, which the module page's rule covers.
             int padding = Math.max(value.length() - trimmed.length() - 1, 0);
             count(name.length() + trimmed.length() + padding + LINE_OVERHEAD);
-            names.add(name.toLowerCase(Locale.ROOT));
+            names.add(name);
             values.add(new StringBuilder(trimmed));
         }
-        Map<String, List<String>> fields = new LinkedHashMap<>();
-        for (int i = 0; i < names.size(); i++) {
-            fields.computeIfAbsent(names.get(i), ignored -> new ArrayList<>())
-                    .add(values.get(i).toString());
+        for (StringBuilder value : values) {
+            head.values.add(value.toString());
         }
-        head.headers = HttpHeaders.of(fields, (name, value) -> true);
         // HTTP/1.0 is kept too unless it says close, as on the JVM (probe `HcConnections`).
         head.keep = true;
-        for (String value : head.headers.allValues("connection")) {
+        for (String value : head.all("connection")) {
             head.keep &= !Grammar.hasElement(value, "close");
         }
         return head;
@@ -208,9 +256,11 @@ final class AnswerReader {
 
     /** How the body after a final head is framed (RFC 9112, 6.3). */
     Body body(Head head, String method) throws IOException {
-        List<String> codings = head.headers.allValues("transfer-encoding");
-        List<String> lengths = head.headers.allValues("content-length");
-        if (head.status == 204 && (!codings.isEmpty() || !lengths.isEmpty())) {
+        List<String> codings = head.all("transfer-encoding");
+        List<String> lengths = head.all("content-length");
+        // A length of zero says what the status says already.
+        if (head.status == 204 && (!codings.isEmpty() || !lengths.stream().allMatch(
+                length -> !length.isEmpty() && length.chars().allMatch(c -> c == '0')))) {
             throw new IOException("unexpected content length header with 204 response");
         }
         if (method.equals("HEAD") || head.status == 204 || head.status == 304) {

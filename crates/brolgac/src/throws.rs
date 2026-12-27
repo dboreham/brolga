@@ -21,8 +21,7 @@ use brolga_frontend::{
         JavaNewArrayOp, JavaNewOp, JavaNullCheckOp, JavaPutFieldOp, JavaRefType, JavaSwitchOp,
         JavaThrowOp, JavaUnwindReturnOp,
     },
-    shown_name,
-    shown_names::is_helper,
+    shown,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -243,17 +242,27 @@ pub enum ThrowsQueryError {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct MethodRef {
     pub class: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub method: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub descriptor: String,
+}
+
+impl MethodRef {
+    /// The method as a report names it.
+    pub(crate) fn named(class: &str, name: &str, descriptor: &str) -> Self {
+        let shown = shown(class, name, descriptor);
+        Self {
+            class: shown.owner.to_owned(),
+            method: shown.name.to_owned(),
+            descriptor: shown.descriptor.into_owned(),
+        }
+    }
 }
 
 impl From<&MethodId> for MethodRef {
     fn from(m: &MethodId) -> Self {
-        Self {
-            class: m.class.clone(),
-            method: shown_name(&m.class, &m.name).to_owned(),
-            descriptor: m.descriptor.clone(),
-        }
+        Self::named(&m.class, &m.name, &m.descriptor)
     }
 }
 
@@ -261,7 +270,9 @@ impl From<&MethodId> for MethodRef {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct SourceSite {
     pub class: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub method: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub descriptor: String,
     pub file: Option<String>,
     pub line: Option<u32>,
@@ -276,10 +287,11 @@ impl SourceSite {
             .unwrap_or_else(|| &lifted.func_methods[func_sym]);
         let site: Option<BytecodeSite> = lifted.op_locations.get(&op).copied();
         let file = lifted.op_frames.source_files.get(&method.class).cloned();
+        let shown = MethodRef::from(method);
         Self {
-            class: method.class.clone(),
-            method: shown_name(&method.class, &method.name).to_owned(),
-            descriptor: method.descriptor.clone(),
+            class: shown.class,
+            method: shown.method,
+            descriptor: shown.descriptor,
             file,
             line: site.and_then(|s| s.line),
             pc: site.map(|s| s.bytecode_offset),
@@ -917,9 +929,7 @@ impl ThrowsAnalysis {
                     let mb = &self.methods[b].method;
                     ma.class
                         .cmp(&mb.class)
-                        .then_with(|| {
-                            shown_name(&ma.class, &ma.name).cmp(shown_name(&mb.class, &mb.name))
-                        })
+                        .then_with(|| MethodRef::from(ma).method.cmp(&MethodRef::from(mb).method))
                         .then_with(|| ma.descriptor.cmp(&mb.descriptor))
                 });
                 let methods = indices
@@ -941,28 +951,27 @@ impl ThrowsAnalysis {
                         .iter()
                         .enumerate()
                         .filter(|(_, m)| {
-                            let MethodId { class, name, .. } = &m.method;
-                            *class == parsed.class
-                                && shown_name(class, name) == parsed.method
-                                && !is_helper(class, name)
+                            let MethodId {
+                                class,
+                                name,
+                                descriptor,
+                            } = &m.method;
+                            let shown = shown(class, name, descriptor);
+                            !shown.step
+                                && shown.owner == parsed.class
+                                && shown.name == parsed.method
                                 && parsed
                                     .descriptor
                                     .as_deref()
-                                    .is_none_or(|d| m.method.descriptor == d)
+                                    .is_none_or(|d| shown.descriptor == d)
                         })
                         .map(|(i, _)| i)
                         .collect();
-                    matches.sort_by(|&a, &b| {
-                        self.methods[a]
-                            .method
-                            .descriptor
-                            .cmp(&self.methods[b].method.descriptor)
-                    });
+                    let descriptor = |m: usize| MethodRef::from(&self.methods[m].method).descriptor;
+                    matches.sort_by_key(|&m| descriptor(m));
                     // A method and its variant are one method to the program.
                     let signatures: Vec<&[usize]> = matches
-                        .chunk_by(|&a, &b| {
-                            self.methods[a].method.descriptor == self.methods[b].method.descriptor
-                        })
+                        .chunk_by(|&a, &b| descriptor(a) == descriptor(b))
                         .collect();
                     match signatures.as_slice() {
                         [] => ThrowsQueryResult::Error {
@@ -1169,15 +1178,21 @@ impl ThrowsAnalysis {
             );
             exceptions.push(ThrownException {
                 class: self.universe.names[exc_id].clone(),
-                reasons: reasons.into_iter().collect(),
+                reasons: reasons
+                    .into_iter()
+                    .map(leave_out_steps)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
             });
         }
         exceptions.sort_by(|a, b| a.class.cmp(&b.class));
 
+        let method = MethodRef::from(&func.method);
         MethodThrowsReport {
-            class: func.method.class.clone(),
-            method: shown_name(&func.method.class, &func.method.name).to_owned(),
-            descriptor: func.method.descriptor.clone(),
+            class: method.class,
+            method: method.method,
+            descriptor: method.descriptor,
             file: func.file.clone(),
             exceptions,
         }
@@ -1275,6 +1290,28 @@ struct ParsedMethodQuery {
     class: String,
     method: String,
     descriptor: Option<String>,
+}
+
+/// A call reason without the steps that have no name: such callees are left out, and a call to
+/// such a method is named as a call to the method that makes it.
+fn leave_out_steps(mut reason: ThrowReason) -> ThrowReason {
+    if let ThrowReason::Call {
+        declared,
+        callees,
+        site,
+        ..
+    } = &mut reason
+    {
+        callees.retain(|callee| !callee.method.is_empty());
+        if declared.method.is_empty() {
+            *declared = MethodRef {
+                class: site.class.clone(),
+                method: site.method.clone(),
+                descriptor: site.descriptor.clone(),
+            };
+        }
+    }
+    reason
 }
 
 fn parse_method_query(raw: &str) -> Option<ParsedMethodQuery> {
@@ -2023,11 +2060,7 @@ fn build_function_model(
                     record_implicit!(ImplicitCheckKind::Null);
                 }
                 let site = SourceSite::from_op(lifted, sym, op);
-                let declared = MethodRef {
-                    class: owner.clone(),
-                    method: shown_name(&owner, &name).to_owned(),
-                    descriptor: descriptor.clone(),
-                };
+                let declared = MethodRef::named(&owner, &name, &descriptor);
                 let recv_handled = dispatch != CallDispatchKind::Static;
 
                 macro_rules! record_runtime {

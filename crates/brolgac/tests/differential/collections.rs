@@ -8,9 +8,10 @@ use tempfile::TempDir;
 
 use super::common::{
     assert_differential_parity, assert_fixture_parity_all_modes, assert_fixture_parity_keeping_ir,
-    assert_native_output_all_modes, build_fixture_natively, collect_files_with_ext,
-    compile_program_to_executable_with_opts, javac_command, run_fixture_natively,
-    runtime_staticlib, stdlib_classes, stdlib_dir, workspace_root,
+    assert_fixture_parity_with_args, assert_native_output_all_modes, build_fixture_natively,
+    collect_files_with_ext, compile_program_to_executable_with_opts, javac_command,
+    run_fixture_natively, runtime_staticlib, stdlib_classes, stdlib_dir, under_gc_stress,
+    workspace_root,
 };
 use crate::test_program::TestProgram;
 
@@ -263,7 +264,9 @@ fn sublists_follow_changes_as_on_openjdk() {
 
 #[test]
 fn sublists_of_sublists_and_disjoint_behave_as_on_openjdk() {
-    assert_fixture_parity_all_modes("SublistLevels", &[]);
+    // Keep every operation and level, with a shorter deep walk when each allocation collects.
+    let args: &[&str] = if under_gc_stress() { &["2000"] } else { &[] };
+    assert_fixture_parity_with_args("SublistLevels", args);
 }
 
 #[test]
@@ -576,6 +579,13 @@ fn concurrent_hash_map_contract_matches_openjdk() {
     assert_fixture_parity_all_modes("ConcurrentHashMapContract", &[]);
 }
 
+/// What `put`, `putIfAbsent` and `putAll` of a `ConcurrentHashMap` refuse, return and ask of
+/// their keys and sources, also from inside a compute function.
+#[test]
+fn concurrent_hash_map_puts_match_openjdk() {
+    assert_fixture_parity_all_modes("ConcurrentMapPuts", &[]);
+}
+
 /// Thousands of keys with one hash code in a `ConcurrentHashMap` are added, found and removed,
 /// and a thread writes a key that another is computing.
 #[test]
@@ -623,6 +633,15 @@ fn copy_on_write_sets_match_openjdk() {
 #[test]
 fn copy_on_write_lists_stay_whole_when_a_callback_changes_them() {
     assert_fixture_parity_all_modes("CopyOnWriteCallbacks", &[]);
+}
+
+/// `addAllAbsent`, of the list and behind a set's `addAll`: which element's `equals` is asked
+/// about which, and in what order; that `toArray` is all it calls on the collection, with no
+/// monitor held; what a change made by an `equals` or by another thread leaves; and what
+/// iterators and sublists made before the call see.
+#[test]
+fn copy_on_write_add_all_absent_matches_openjdk() {
+    assert_fixture_parity_all_modes("CopyOnWriteAbsent", &[]);
 }
 
 /// Where OpenJDK 25 departs from the documentation, this library follows the documentation: a
@@ -1394,6 +1413,11 @@ fn properties_store_and_load_match_openjdk() {
     assert_fixture_parity_all_modes("PropertiesStoreLoad", &[]);
 }
 
+#[test]
+fn properties_store_calls_match_openjdk() {
+    assert_fixture_parity_all_modes("PropertiesStoreCalls", &[]);
+}
+
 /// Where `Properties` differs from the JVM on purpose (decision 0137): stream callbacks
 /// of `store` and `storeToXML` run outside the monitor, malformed UTF-8 is refused with
 /// `InvalidPropertiesFormatException`, a failed load keeps every entry before the failure, a raw
@@ -1546,6 +1570,12 @@ fn linked_hash_map_access_order_matches_openjdk() {
 #[test]
 fn random_sequences_match_openjdk() {
     assert_fixture_parity_all_modes("RandomSequences", &[]);
+}
+
+/// Factories, combining methods and stream operations refuse a null argument when the JVM does.
+#[test]
+fn null_arguments_are_refused_where_openjdk_refuses_them() {
+    assert_fixture_parity_all_modes("NullArguments", &[]);
 }
 
 /// A stream accepts one operation: a second one, or any after `close`, throws.

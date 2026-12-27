@@ -1,8 +1,8 @@
-import java.net.URI;
+import java.net.JarURLConnection;
 
-/** Missing: opening a connection through {@code URL}. */
+/** Missing: the connection of a {@code jar:} URL as its own type. */
 public class UriAndUrl {
-    public static void main(String[] args) throws Exception {
-        System.out.println(URI.create("https://example.com").toURL().openStream());
+    public static void main(String[] args) {
+        System.out.println(JarURLConnection.class);
     }
 }
