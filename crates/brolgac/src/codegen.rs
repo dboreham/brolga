@@ -473,10 +473,13 @@ pub(crate) fn emit_object_file(
     // One section per function and data object, so the linker drops what nothing references.
     // Mach-O has one section of code, which the linker divides at each symbol instead. Every
     // table that points at code (safepoints, vtables, itables) does so through relocations,
-    // which keep their targets.
+    // which keep their targets. A COFF symbol names its section in 16 signed bits, so an object
+    // for Windows has room for 32,767 sections, which a program's constants alone can exceed:
+    // there the data objects share sections, and the linker keeps the ones nothing references.
+    let coff = crate::platform::target().binary_format() == object::BinaryFormat::Coff;
     obj_builder
         .per_function_section(true)
-        .per_data_object_section(true);
+        .per_data_object_section(!coff);
 
     let mut module = ObjectModule::new(obj_builder);
     emit_to_module(
