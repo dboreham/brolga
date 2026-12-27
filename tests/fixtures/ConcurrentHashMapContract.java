@@ -508,7 +508,8 @@ public class ConcurrentHashMapContract {
             for (int i = 0; i < 100; i++) {
                 moved.put(i, i);
             }
-            List<Object> visited = new ArrayList<>();
+            // A JVM runs this forEach on several threads.
+            List<Object> visited = Collections.synchronizedList(new ArrayList<>());
             moved.forEach(1, (k, val) -> {
                 visited.add(k);
                 moved.remove(k);

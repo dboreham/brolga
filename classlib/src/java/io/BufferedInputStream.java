@@ -66,7 +66,7 @@ public class BufferedInputStream extends FilterInputStream {
     private int fillbuf(InputStream localIn, byte[] localBuf) throws IOException {
         if (markpos == -1 || (pos - markpos >= marklimit)) {
             /* Mark position not set or exceeded readlimit */
-            int result = localIn.read(localBuf);
+            int result = localIn.read(localBuf, 0, localBuf.length);
             if (result > 0) {
                 markpos = -1;
                 pos = 0;

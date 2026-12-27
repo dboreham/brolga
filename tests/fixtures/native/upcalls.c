@@ -1,6 +1,7 @@
 // C that calls Java back. It is built without frame pointers, so that a walk that follows
 // one through C reads whatever C keeps in that register.
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <fenv.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -238,4 +239,56 @@ long apply_with_a_peer(long (*f)(long), long port) {
     long result = f(port);
     pthread_join(peer, NULL);
     return result;
+}
+
+// What follows passes addresses to a callback and takes them back.
+
+typedef void *(*pick)(void *, void *);
+
+// Calls f with two pointers and returns what it returns.
+void *choose(pick f, void *first, void *second) { return f(first, second); }
+
+// The same with two pointers into C's own memory, and gives what the result points at.
+long choose_own(pick f) {
+    static int64_t first = 111, second = 222;
+    int64_t *chosen = f(&first, &second);
+    return chosen ? *chosen : -1;
+}
+
+// Null pointers in, and whether a null pointer came out.
+long choose_nulls(pick f) { return f(0, 0) == 0; }
+
+// Pointers among numbers, more of each than there are registers for them.
+long spread(long (*f)(void *, double, void *, long, void *, float, void *, long, void *, long,
+                      void *, double, void *, void *)) {
+    static int64_t n[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    return f(&n[0], 1.5, &n[1], 10, &n[2], 2.5f, &n[3], 20, &n[4], 30, &n[5], 3.5, &n[6], &n[7]);
+}
+
+// Calls f for good, with nothing of C's own that waits.
+void call_for_good(void (*f)(void)) {
+    for (;;) f();
+}
+
+// Calls f, then waits for good.
+void call_then_wait(void (*f)(void)) {
+    f();
+    for (;;) pause();
+}
+
+void raise_term(void) { raise(SIGTERM); }
+
+void nonblocking_input(void) { fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK); }
+
+// Puts a full pipe that does not block in place of standard input. Nothing has written to that
+// descriptor, so the runtime has not yet learned what it is.
+void full_input(void) {
+    int ends[2];
+    char byte[4096] = {0};
+    if (pipe(ends) != 0) abort();
+    fcntl(ends[1], F_SETFL, O_NONBLOCK);
+    while (write(ends[1], byte, sizeof byte) > 0) {}
+    while (write(ends[1], byte, 1) > 0) {}
+    dup2(ends[1], 0);
+    close(ends[1]);
 }

@@ -773,11 +773,7 @@ final class PropertiesXml {
                 if (digits == 0) {
                     throw malformed();
                 }
-                if (code > Character.MAX_CODE_POINT) {
-                    // A number that fits in an int but is no code point fails as on the JVM.
-                    throw new IllegalArgumentException("Not a valid Unicode code point: 0x"
-                            + Integer.toHexString((int) code).toUpperCase(Locale.ROOT));
-                }
+                // A number that fits in an int but is no code point fails in toChars, as on the JVM.
                 return new String(Character.toChars((int) code));
             }
             String name = name();

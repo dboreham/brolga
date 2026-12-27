@@ -122,6 +122,8 @@ pub unsafe extern "C" fn jrt_system_host_properties(buf: *mut JrtObjectHeader) -
 
     let codeset = stdio::locale_codeset();
     put("native.encoding", codeset);
+    // The encoding of file names, which follows the locale's as the native encoding does.
+    put("sun.jnu.encoding", codeset);
     let streams = stdio::stream_encoding_name(codeset);
     for key in ["stdout.encoding", "stderr.encoding", "stdin.encoding"] {
         put(key, streams);

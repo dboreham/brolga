@@ -1,4 +1,5 @@
 /* The C side of the Foreign* fixtures. */
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -20,6 +21,7 @@ long long counter(void) { return ++counted; }
 void count(void) { counted++; }
 
 void bump(int *cell) { (*cell)++; }
+void add_to(int amount, int *cell) { *cell += amount; }
 void put_long(long long *cell, long long value) { *cell = value; }
 
 static int answer = 42;
@@ -30,6 +32,9 @@ void *echo_pointer(void *pointer) { return pointer; }
 long long address_of(void *pointer) { return (long long) (intptr_t) pointer; }
 
 void empty(void) {}
+
+/* A stop signal that arrives while a loop of calls runs. */
+void ask_to_stop(void) { raise(SIGTERM); }
 
 /* Writes to `bytes` of stack from the top down and counts the pages it reached. */
 __attribute__((noinline)) long deep(long bytes) {

@@ -1,6 +1,6 @@
 # 0172: The decompressor is translated from zlib
 
-- Status: adopted for decompression; the compressor is not decided
+- Status: adopted; the compressor is in decision 0245; amended 2026-12-26
 - Date: 2026-12-22
 - Issue: #398
 
@@ -45,12 +45,19 @@ Measured on 2026-12-22 against OpenJDK 25.0.5.1. `tests/inflate-compare/README.m
 - **Review on hostile input.** The engine never hung, never used memory out of proportion and never returned wrong bytes. Two faults in the stream classes are fixed: a source whose `read()` returns a value outside -1 to 255 could keep `GZIPInputStream` reading for ever, and `skip` could pass more than `Integer.MAX_VALUE` bytes.
 - **Speed.** Text takes 1.9 to 2.0 times the JDK's time, and repetitive data up to 12.6 times. The slowest hostile file takes 15.9 times. The time grows in step with the output. This passes the limit in term 6. The owner accepted these times on 2026-12-22, and issue #577 keeps the measurements and the two changes that would help.
 
+Measured again on 2026-12-26, after `skip` had changed and the comparison had not been built since:
+
+- **No difference left unexplained.** Two random runs of eight minutes made 923 million calls and found one kind of difference. After damaged data, `InflaterInputStream` and `GZIPInputStream` need not answer as the JVM does when the first failing call was a long `skip`, `readAllBytes` or `readNBytes`. Whether a later call reads the source again depends on the lengths of the arrays those methods inflate into, which no document gives. The first failure is the same, every later one is an `IOException`, and no wrong data is returned.
+- **Term 3 holds from now on.** The random comparison runs every night with a new seed.
+
 ## What is given up
 
 - A translation is ours to keep up to date. A later fix in zlib has to be carried over by hand.
+- The class of a second exception after damaged data, as measured on 2026-12-26. Matching it means copying the array lengths 512 and 16384.
 - A raw stream and an entry read through `ZipFile` have no check of their content, here as in the JDK. A wrong result there would reach the program unnoticed.
 
 ## What would reopen it
 
 - One of the two conditions in term 6.
 - A fault in the translation that the comparison with the JDK should have found.
+- A program that depends on the class of the second exception after damaged data.

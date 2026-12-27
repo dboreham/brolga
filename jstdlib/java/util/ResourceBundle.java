@@ -705,6 +705,9 @@ public abstract class ResourceBundle {
             if (name.indexOf('\n') >= 0) {
                 return;
             }
+            if (others.contains("\nn" + name + "\n")) {
+                throw new NoClassDefFoundError(name);
+            }
             if (others.contains("\nc" + name + "\n")) {
                 throw new ClassCastException(name + " cannot be cast to ResourceBundle");
             }

@@ -126,11 +126,17 @@ public final class Collections {
             return emptyIterator();
         }
         @Override
-        public ListIterator<Object> listIterator(int index) {
-            if (index != 0) {
-                throw new IndexOutOfBoundsException();
-            }
+        public ListIterator<Object> listIterator() {
             return emptyListIterator();
+        }
+        // Unlike listIterator(), a cursor of its own, whose exceptions past an end keep what
+        // get() threw (fixture CollectionCalls).
+        @Override
+        public ListIterator<Object> listIterator(int index) {
+            return super.listIterator(index);
+        }
+        @Override boolean __jrtKeepsCause(boolean listIterator) {
+            return true;
         }
         @Override public boolean isEmpty() {
             return true;
@@ -272,6 +278,10 @@ public final class Collections {
             @Override Collection<V> __jrtValueSource() {
                 return singleton(entries.iterator().next().getValue());
             }
+            // By probe, as the entry set does (fixture UnmodifiableListViews).
+            @Override boolean __jrtRefusesRemoveIf() {
+                return true;
+            }
             @Override public V remove(Object k) {
                 if (containsKey(k)) {
                     throw new UnsupportedOperationException();
@@ -297,6 +307,11 @@ public final class Collections {
             }
             @Override public int size() {
                 return n;
+            }
+            // A part of it is immutable as it is (fixture ListIndexErrors).
+            @Override public List<T> subList(int fromIndex, int toIndex) {
+                checkSubListRange(fromIndex, toIndex, n);
+                return nCopies(toIndex - fromIndex, o);
             }
             // As on the JVM, no size of it splits and an empty one reports no order.
             @Override public Spliterator<T> spliterator() {
@@ -330,8 +345,9 @@ public final class Collections {
     @SuppressWarnings("unchecked")
     public static void shuffle(List<?> list, RandomGenerator rnd) {
         Objects.requireNonNull(rnd);
-        if (list instanceof RandomAccess) {
-            for (int i = list.size() - 1; i > 0; --i) {
+        int size = list.size();
+        if (size < SHUFFLE_IN_PLACE_BELOW || list instanceof RandomAccess) {
+            for (int i = size - 1; i > 0; --i) {
                 swap(list, i, rnd.nextInt(i + 1));
             }
             return;
@@ -363,6 +379,8 @@ public final class Collections {
     private static final int ROTATE_BY_CYCLES_BELOW = 100;
     private static final int SEARCH_BY_INDEX_BELOW = 5000;
     private static final int SUBLIST_BY_INDEX_BELOW = 35;
+    private static final int SHUFFLE_IN_PLACE_BELOW = 5;
+    private static final int FILL_BY_INDEX_BELOW = 25;
 
     /** Needs only set: a random-access or short list swaps by index, a long sequential one through two iterators. */
     @SuppressWarnings("unchecked")
@@ -442,8 +460,9 @@ public final class Collections {
     }
 
     public static <T> void fill(List<? super T> list, T obj) {
-        if (list instanceof RandomAccess) {
-            for (int i = 0; i < list.size(); ++i) {
+        int size = list.size();
+        if (size < FILL_BY_INDEX_BELOW || list instanceof RandomAccess) {
+            for (int i = 0; i < size; ++i) {
                 list.set(i, obj);
             }
         } else {
@@ -515,40 +534,46 @@ public final class Collections {
      * returns; a long sequential list reverses its two parts and then the whole. Only set is needed,
      * and a distance that is a multiple of the size touches nothing.
      */
+    // A long sequential list is asked for its size three times, and others once or twice
+    // (CollectionCalls).
     @SuppressWarnings("unchecked")
     public static void rotate(List<?> list, int distance) {
+        if (list instanceof RandomAccess || list.size() < ROTATE_BY_CYCLES_BELOW) {
+            rotateByCycles(list, distance);
+            return;
+        }
         int size = list.size();
-        if (size == 0) {
-            return;
-        }
-        distance %= size;
-        if (distance < 0) {
-            distance += size;
-        }
+        distance = Math.floorMod(distance, size);
         if (distance == 0) {
-            return;
-        }
-        if (size < ROTATE_BY_CYCLES_BELOW || list instanceof RandomAccess) {
-            List<Object> objects = (List<Object>) list;
-            // Comparing with the distance back to the start, rather than adding first, keeps the
-            // index in range on lists longer than 2^30.
-            int back = size - distance;
-            int moved = 0;
-            for (int start = 0; moved < size; start++) {
-                Object carried = objects.get(start);
-                int i = start;
-                do {
-                    i = i < back ? i + distance : i - back;
-                    carried = objects.set(i, carried);
-                    moved++;
-                } while (i != start);
-            }
             return;
         }
         int split = size - distance;
         reverse(list.subList(0, split));
         reverse(list.subList(split, size));
         reverse(list);
+    }
+
+    // One get starts each cycle, and set hands on the element it displaced (CollectionCalls).
+    private static <T> void rotateByCycles(List<T> list, int distance) {
+        int size = list.size();
+        if (size == 0) {
+            return;
+        }
+        int shift = Math.floorMod(distance, size);
+        if (shift == 0) {
+            return;
+        }
+        int moved = 0;
+        for (int start = 0; moved < size; start++) {
+            T carried = list.get(start);
+            int i = start;
+            do {
+                // (i + shift) mod size, without a sum that can overflow.
+                i = i < size - shift ? i + shift : i - (size - shift);
+                carried = list.set(i, carried);
+                moved++;
+            } while (i != start);
+        }
     }
 
     public static <T> boolean replaceAll(List<T> list, T oldVal, T newVal) {
@@ -634,6 +659,20 @@ public final class Collections {
         }
         @Override public int size() {
             return list.size();
+        }
+        @Override public String toString() {
+            return list.toString();
+        }
+        // The list's own iterators, so that the view fails as fast as the list and walks a
+        // linked list once (fixture AddAllItself).
+        @Override public Iterator<T> iterator() {
+            return new UnmodifiableIterator<>(list.iterator());
+        }
+        @Override public ListIterator<T> listIterator() {
+            return new UnmodifiableListIterator<>(list.listIterator());
+        }
+        @Override public ListIterator<T> listIterator(int index) {
+            return new UnmodifiableListIterator<>(list.listIterator(index));
         }
         @Override
         @SuppressWarnings("unchecked")
@@ -901,7 +940,12 @@ public final class Collections {
     @SafeVarargs
     @SuppressWarnings("varargs")
     public static <T> boolean addAll(Collection<? super T> c, T... elements) {
-        return c.addAll(Arrays.asList(elements));
+        // One add() for each element (CollectionCalls).
+        boolean changed = false;
+        for (T element : elements) {
+            changed |= c.add(element);
+        }
+        return changed;
     }
 
     public static <E> Set<E> newSetFromMap(Map<E, Boolean> map) {

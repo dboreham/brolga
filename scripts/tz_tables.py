@@ -3,7 +3,7 @@
 
   scripts/tz_tables.py            write crates/brolga-rt/data/tzdb.bin.gz and its notice,
                                   TimeZoneNames.java, TimeZoneShortNames.java, ZoneStrings.java,
-                                  ZoneParseNames.java and ZoneTextNames.java
+                                  ZoneParseNames.java, ZoneTextNames.java and ZoneKeys.java
   scripts/tz_tables.py --check    confirm the committed files match what the releases give
 
 The releases are the cached archives scripts/data_fetch.py downloads (scripts/upstream.py); no JVM
@@ -33,10 +33,12 @@ SHORT_NAMES = tables.ROOT / "jstdlib" / "java" / "util" / "TimeZoneShortNames.ja
 ZONE_STRINGS = tables.ROOT / "jstdlib" / "brolga" / "internal" / "ZoneStrings.java"
 PARSE_NAMES = tables.ROOT / "jstdlib" / "brolga" / "internal" / "ZoneParseNames.java"
 TEXT_NAMES = tables.ROOT / "jstdlib" / "brolga" / "internal" / "ZoneTextNames.java"
+ZONE_KEYS = tables.ROOT / "jstdlib" / "brolga" / "internal" / "ZoneKeys.java"
 
 TABLE_SOURCES = [(upstream.TZDATA, [*tzdata.SOURCES])]
 NAME_SOURCES = [(upstream.CLDR, [m.removeprefix("common/") for m in zone_names.CLDR_FILES]),
                 (upstream.TZDATA, [*tzdata.SOURCES])]
+KEY_SOURCES = [(upstream.CLDR, ["bcp47/timezone.xml"])]
 TEXT_SOURCES = [(upstream.CLDR, [m.removeprefix("common/")
                                  for m in (*zone_names.CLDR_FILES, *zone_names.BRITISH_FILES)]),
                 (upstream.TZDATA, [*tzdata.SOURCES])]
@@ -452,6 +454,40 @@ def text_names(db, names):
 """)
 
 
+def zone_keys():
+    types = {t.get("name"): t for t in zone_names.xml("common/bcp47/timezone.xml").iter("type")}
+
+    def zone(key):
+        """The first ID a key stands for; a key without one names the key that replaced it."""
+        entry = types[key]
+        # The JVM keeps a POSIX key's own zone, not the preferred key's (fixture TimeLocalizedByZone).
+        if entry.get("description").startswith("POSIX style"):
+            return key.upper()
+        return entry.get("alias").split()[0] if entry.get("alias") else zone(entry.get("preferred"))
+
+    description = ["The zone ID each time zone key of a locale's {@code -u-tz-} extension stands for."]
+    return ("package brolga.internal;\n\n" + header(description, KEY_SOURCES)
+            + "public final class ZoneKeys {\n"
+            + '    private static final String TABLE = ";"'
+            + "".join(f'\n            + "{tables.literal(key)}={tables.literal(zone(key))};"' for key in sorted(types))
+            + """;
+
+    private ZoneKeys() {
+    }
+
+    /** The zone ID of a key, or null for a key that is not listed. */
+    public static String zoneId(String key) {
+        int at = TABLE.indexOf(";" + key + "=");
+        if (at < 0) {
+            return null;
+        }
+        int from = at + key.length() + 2;
+        return TABLE.substring(from, TABLE.indexOf(';', from));
+    }
+}
+""")
+
+
 def notice():
     return "\n".join([
         "tzdb.bin.gz is the zone table scripts/tz_tables.py builds; do not edit.",
@@ -480,6 +516,7 @@ def generate():
         ZONE_STRINGS: zone_strings(order, names).encode(),
         PARSE_NAMES: parse_names(db, order, names).encode(),
         TEXT_NAMES: text_names(db, names).encode(),
+        ZONE_KEYS: zone_keys().encode(),
     }
 
 

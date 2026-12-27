@@ -25,29 +25,25 @@ public class Stack<E> extends Vector<E> {
         super();
     }
 
+    // What each calls is what a subclass sees on the JVM: the changing calls (OverridesLists) and
+    // the reading ones (CursorAndStack).
     public boolean empty() {
-        return isEmpty();
+        return size() == 0;
     }
 
-    @SuppressWarnings("unchecked")
     public synchronized E peek() {
-        try {
-            return (E) elementData[elementCount - 1];
-        } catch (IndexOutOfBoundsException e) {
+        int count = size();
+        if (count == 0) {
             throw new EmptyStackException();
         }
+        return elementAt(count - 1);
     }
 
-    @SuppressWarnings("unchecked")
     public synchronized E pop() {
-        if (elementCount == 0) {
-            throw new EmptyStackException();
-        }
-        final int index = --elementCount;
-        final E obj = (E) elementData[index];
-        elementData[index] = null;
-        modCount++;
-        return obj;
+        int count = size();
+        E top = peek();
+        removeElementAt(count - 1);
+        return top;
     }
 
     public E push(E object) {
@@ -56,21 +52,7 @@ public class Stack<E> extends Vector<E> {
     }
 
     public synchronized int search(Object o) {
-        final Object[] dumpArray = elementData;
-        final int size = elementCount;
-        if (o != null) {
-            for (int i = size - 1; i >= 0; i--) {
-                if (o.equals(dumpArray[i])) {
-                    return size - i;
-                }
-            }
-        } else {
-            for (int i = size - 1; i >= 0; i--) {
-                if (dumpArray[i] == null) {
-                    return size - i;
-                }
-            }
-        }
-        return -1;
+        int index = lastIndexOf(o);
+        return index < 0 ? -1 : size() - index;
     }
 }

@@ -8,7 +8,7 @@ Below, sources are in `src`, classes in `classes` (with Maven, `target/classes`)
 - Would the build refuse it? `brolgac -cp classes --main App --check` (exit 3: yes; without a main class, a completed check lists gaps and exits 0)
 - Run it without writing a binary: `brolgac -cp classes --main App --run`
 - Make the executable: `brolgac -cp classes --main App -o app`
-- Will a jar work? Call it, `javac --release 25 -cp lib.jar -d classes src/App.java`, then `brolgac -cp classes:lib.jar --main App --check` (only method bodies the program reaches are judged, but every class must load; on failure, read stderr)
+- Will a jar work? Call it, `javac --release 25 -cp lib.jar -d classes src/App.java`, then `brolgac -cp classes:lib.jar --main App --check` (only what the program reaches is judged, and only a class it needs must load; on failure, read stderr)
 
 ## A refused build
 - Why, and what to write instead? `brolgac --explain <name>`, with the name in `error[<name>]`

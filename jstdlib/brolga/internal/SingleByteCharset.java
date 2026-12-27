@@ -94,6 +94,8 @@ public final class SingleByteCharset extends Charset {
 
         @Override
         protected CoderResult decodeLoop(ByteBuffer in, CharBuffer out) {
+            // Between heap buffers the leading bytes that are chars of their values go in one step.
+            in.__jrtDecodeRun(out, latin9 ? 0x80 : max + 1);
             while (in.hasRemaining()) {
                 int pos = in.position();
                 int b = in.get(pos) & 0xFF;
@@ -123,6 +125,7 @@ public final class SingleByteCharset extends Charset {
 
         @Override
         protected CoderResult encodeLoop(CharBuffer in, ByteBuffer out) {
+            in.__jrtEncodeRun(out, latin9 ? 0x80 : max + 1);
             while (in.hasRemaining()) {
                 int pos = in.position();
                 char c = in.get(pos);

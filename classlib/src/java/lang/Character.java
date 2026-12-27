@@ -19,9 +19,10 @@
  */
 package java.lang;
 
+import java.lang.constant.Constable;
 import java.util.Objects;
 
-public final class Character extends Object implements java.io.Serializable, Comparable<Character> {
+public final class Character extends Object implements java.io.Serializable, Comparable<Character>, Constable {
     public static final int MIN_RADIX = 2;
     public static final int MAX_RADIX = 36;
     public static final char MIN_VALUE = '\0';
@@ -341,8 +342,10 @@ public final class Character extends Object implements java.io.Serializable, Com
     public static int toChars(int codePoint, char[] dst, int dstIndex) {
         checkCodePoint(codePoint);
         if (codePoint >= MIN_SUPPLEMENTARY_CODE_POINT) {
-            dst[dstIndex] = highSurrogate(codePoint);
+            // The second char is stored first, which the exception and a partial write show
+            // (fixture CodePointMessages).
             dst[dstIndex + 1] = lowSurrogate(codePoint);
+            dst[dstIndex] = highSurrogate(codePoint);
             return 2;
         } else {
             dst[dstIndex] = (char) codePoint;
@@ -362,8 +365,22 @@ public final class Character extends Object implements java.io.Serializable, Com
     static void checkCodePoint(int codePoint) {
         if (!isValidCodePoint(codePoint)) {
             throw new IllegalArgumentException("Not a valid Unicode code point: 0x"
-                    + Integer.toHexString(codePoint).toUpperCase(java.util.Locale.ROOT));
+                    + capitalHex(codePoint));
         }
+    }
+
+    /**
+     * {@link Integer#toHexString} with the digits above 9 in capitals. Unlike
+     * {@code String.toUpperCase}, it links no character tables.
+     */
+    static String capitalHex(int value) {
+        char[] digits = Integer.toHexString(value).toCharArray();
+        for (int i = 0; i < digits.length; i++) {
+            if (digits[i] >= 'a') {
+                digits[i] -= 'a' - 'A';
+            }
+        }
+        return new String(digits);
     }
 
     public static int codePointCount(CharSequence seq, int beginIndex, int endIndex) {

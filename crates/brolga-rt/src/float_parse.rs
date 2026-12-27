@@ -1,6 +1,8 @@
 //! `Double.parseDouble` and `Float.parseFloat`: the grammar of `Double.valueOf(String)`, with
 //! correctly rounded decimal and hexadecimal significands.
 
+use std::io::Write;
+
 use crate::gc::{
     JrtObjectHeader, runtime_class_meta, string_utf16_slice, throw_out_of_memory, with_gc_roots,
 };
@@ -103,13 +105,69 @@ fn parse_ascii(text: &[u8], format: Format) -> Result<f64, ParseError> {
     };
     let magnitude = match body {
         [b'0', b'x' | b'X', rest @ ..] => parse_hex(rest, format)?,
-        _ => parse_decimal(body, format)?,
+        _ if body.len() <= DIRECT_LEN => parse_decimal(body, format)?,
+        _ => parse_long_decimal(body, format)?,
     };
     Ok(signed(magnitude))
 }
 
 fn digits(text: &[u8], pred: fn(&u8) -> bool) -> usize {
     text.iter().take_while(|c| pred(c)).count()
+}
+
+/// Far past every value, and far enough from the ends of `i64` for a count of digits to be added.
+const WRITTEN_BOUND: i64 = i64::MAX / 16;
+
+/// The magnitude of a written exponent's digits, at most `WRITTEN_BOUND`.
+fn written_exponent(digits: &[u8]) -> i64 {
+    digits.iter().fold(0i64, |acc, &d| {
+        (acc * 10 + i64::from(d - b'0')).min(WRITTEN_BOUND)
+    })
+}
+
+/// Rust's parser stops counting a written exponent once it is past 65536. A literal no longer than
+/// this cannot shift its value back from there, so it goes to the parser as written.
+const DIRECT_LEN: usize = 768;
+
+/// More significant digits than any midpoint between two neighbouring `double`s or `float`s has,
+/// so of the digits after these only whether one is nonzero can decide the rounding.
+const KEPT_DIGITS: usize = 800;
+
+/// A decimal scale past which any `KEPT_DIGITS` digits overflow or underflow.
+const DECIMAL_SCALE_BOUND: i64 = 100_000;
+
+/// The kept digits, the one that stands for the rest, `e` and the scale.
+type ShortLiteral = [u8; KEPT_DIGITS + 1 + 8];
+
+/// Writes `int.frac * 10^exponent` as a short integer literal that rounds to the same value.
+fn shorten<'a>(int: &[u8], frac: &[u8], exponent: i64, out: &'a mut ShortLiteral) -> &'a [u8] {
+    let mut kept = 0;
+    let mut scale = exponent - frac.len() as i64;
+    let mut sticky = false;
+    for &d in int.iter().chain(frac).skip_while(|&&d| d == b'0') {
+        if kept < KEPT_DIGITS {
+            out[kept] = d;
+            kept += 1;
+        } else {
+            sticky |= d != b'0';
+            scale += 1;
+        }
+    }
+    if kept == 0 {
+        out[0] = b'0';
+        kept = 1;
+    }
+    if sticky {
+        out[kept] = b'1';
+        kept += 1;
+        scale -= 1;
+    }
+    let scale = scale.clamp(-DECIMAL_SCALE_BOUND, DECIMAL_SCALE_BOUND);
+    let mut rest = &mut out[kept..];
+    let room = rest.len();
+    write!(rest, "e{scale}").expect("the scale fits");
+    let len = kept + room - rest.len();
+    &out[..len]
 }
 
 /// `Digits [. Digits] [ExponentPart]` or `. Digits [ExponentPart]`, unsigned.
@@ -149,6 +207,44 @@ fn parse_decimal(text: &[u8], format: Format) -> Result<f64, ParseError> {
     Ok(value.expect("validated decimal literal"))
 }
 
+/// [`parse_decimal`] for a literal too long for Rust's parser, which stops reading an exponent
+/// early: the digits and the exponent are brought together first. Out of line, so short numbers
+/// don't pay for it.
+#[cold]
+#[inline(never)]
+fn parse_long_decimal(text: &[u8], format: Format) -> Result<f64, ParseError> {
+    let (significand, exponent) = match text.iter().position(|c| matches!(c, b'e' | b'E')) {
+        Some(at) => (&text[..at], Some(&text[at + 1..])),
+        None => (text, None),
+    };
+    let (int, frac) = match significand.iter().position(|&c| c == b'.') {
+        Some(at) => (&significand[..at], &significand[at + 1..]),
+        None => (significand, &text[..0]),
+    };
+    if int.len() + frac.len() == 0 || !int.iter().chain(frac).all(u8::is_ascii_digit) {
+        return Err(ParseError::Malformed);
+    }
+    let (negative, written) = match exponent {
+        None => (false, &b"0"[..]),
+        Some([b'-', rest @ ..]) => (true, rest),
+        Some([b'+', rest @ ..]) => (false, rest),
+        Some(rest) => (false, rest),
+    };
+    if written.is_empty() || !written.iter().all(u8::is_ascii_digit) {
+        return Err(ParseError::Malformed);
+    }
+    let exponent = written_exponent(written);
+    let exponent = if negative { -exponent } else { exponent };
+    let mut short: ShortLiteral = [0; size_of::<ShortLiteral>()];
+    let short = shorten(int, frac, exponent, &mut short);
+    let literal = std::str::from_utf8(short).expect("ASCII");
+    let value = match format {
+        Format::Double => fp_control::in_ieee(|| literal.parse::<f64>()),
+        Format::Float => fp_control::in_ieee(|| literal.parse::<f32>().map(f64::from)),
+    };
+    Ok(value.expect("validated decimal literal"))
+}
+
 /// The part after `0x`: `HexDigits [. HexDigits] BinaryExponent`, unsigned.
 fn parse_hex(text: &[u8], format: Format) -> Result<f64, ParseError> {
     let int_len = digits(text, u8::is_ascii_hexdigit);
@@ -178,11 +274,7 @@ fn parse_hex(text: &[u8], format: Format) -> Result<f64, ParseError> {
     if exp_digits.is_empty() || !exp_digits.iter().all(u8::is_ascii_digit) {
         return Err(ParseError::Malformed);
     }
-    // Exponents beyond this bound overflow or underflow every significand alike.
-    const EXP_BOUND: i64 = 1 << 20;
-    let exponent = exp_digits.iter().fold(0i64, |acc, &d| {
-        (acc * 10 + i64::from(d - b'0')).min(EXP_BOUND)
-    });
+    let exponent = written_exponent(exp_digits);
     let exponent = if exp_negative { -exponent } else { exponent };
 
     // Collect the significand into 60 bits; later nonzero digits only set the sticky bit.
@@ -199,6 +291,10 @@ fn parse_hex(text: &[u8], format: Format) -> Result<f64, ParseError> {
             scale += 4;
         }
     }
+    // Scales beyond this bound overflow or underflow every significand alike. The digits have
+    // moved the scale by now, so a long significand can bring a large exponent back into range.
+    const SCALE_BOUND: i64 = 1 << 20;
+    let scale = scale.clamp(-SCALE_BOUND, SCALE_BOUND);
     Ok(round_binary(mantissa, scale, sticky, format))
 }
 
@@ -257,6 +353,37 @@ const ELISION: &str = " ... ";
 const HEAD_UNITS: usize = (MESSAGE_INPUT_UNITS - ELISION.len()) / 2;
 const TAIL_UNITS: usize = MESSAGE_INPUT_UNITS - ELISION.len() - HEAD_UNITS;
 
+/// Whether a second point stands among the digits and points the text begins with, after any
+/// trimmed characters, a sign and a hexadecimal prefix. The JVM has a message of its own for that,
+/// whatever follows (fixture ParseDoubleMessages).
+fn has_two_points(units: &[u16]) -> bool {
+    let is = |unit: Option<&u16>, ascii: u8| unit == Some(&u16::from(ascii));
+    let start = units.iter().position(|&u| u > 0x20).unwrap_or(units.len());
+    let mut rest = &units[start..];
+    if is(rest.first(), b'+') || is(rest.first(), b'-') {
+        rest = &rest[1..];
+    }
+    let hex = is(rest.first(), b'0') && (is(rest.get(1), b'x') || is(rest.get(1), b'X'));
+    if hex {
+        rest = &rest[2..];
+    }
+    let point = u16::from(b'.');
+    let digit = |unit: u16| {
+        u8::try_from(unit).is_ok_and(|byte| {
+            if hex {
+                byte.is_ascii_hexdigit()
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+    };
+    rest.iter()
+        .take_while(|&&unit| unit == point || digit(unit))
+        .filter(|&&unit| unit == point)
+        .nth(1)
+        .is_some()
+}
+
 /// Parses `s` or leaves a pending exception and returns 0.
 ///
 /// # Safety
@@ -295,6 +422,14 @@ pub(crate) unsafe fn throw_number_format(s: *const JrtObjectHeader, err: ParseEr
         ),
         // The message reads `s` after allocations that can collect, so `s` stays rooted until the
         // message is written. The collector does not move objects.
+        // SAFETY: Caller guarantees a valid string.
+        ParseError::Malformed if has_two_points(unsafe { string_utf16_slice(s) }) => {
+            throw_builtin_with_msg(
+                nfe,
+                "java.lang.NumberFormatException",
+                Some(format_args!("multiple points")),
+            )
+        }
         ParseError::Malformed => with_gc_roots([s.cast_mut()], |_| {
             // SAFETY: Caller guarantees a valid string, which the root keeps alive.
             let units = unsafe { string_utf16_slice(s) };
@@ -366,6 +501,43 @@ mod tests {
             .expect("a test allocation succeeds")
             .ok()
             .map(|v| (v as f32).to_bits())
+    }
+
+    #[test]
+    fn a_long_literal_keeps_its_scale_and_its_deciding_digits() {
+        let zeros = |n| "0".repeat(n);
+        // Miri needs many minutes for the longer ones.
+        let lengths: &[usize] = if cfg!(miri) {
+            &[DIRECT_LEN]
+        } else {
+            &[DIRECT_LEN, 70_000, 700_000, 2_000_000]
+        };
+        for &n in lengths {
+            let z = zeros(n);
+            assert_eq!(double(&format!("1{z}e-{n}")), Some(1f64.to_bits()), "{n}");
+            let fraction = format!("0.{z}1e{}", n + 1);
+            assert_eq!(float(&fraction), Some(1f32.to_bits()), "{n}");
+            // Halfway between 1 and its successor, and a digit far behind that.
+            let half = "1.00000000000000011102230246251565404236316680908203125";
+            assert_eq!(double(&format!("{half}{z}")), Some(1f64.to_bits()), "{n}");
+            assert_eq!(
+                double(&format!("{half}{z}1")),
+                Some(1f64.to_bits() + 1),
+                "{n}"
+            );
+            assert_eq!(double(&format!("0.{z}")), Some(0), "{n}");
+            assert_eq!(
+                double(&format!("1{z}")),
+                Some(f64::INFINITY.to_bits()),
+                "{n}"
+            );
+            assert_eq!(double(&format!("0.{z}1")), Some(0), "{n}");
+            for bad in [
+                "1{z}e", "1{z}e+", "1{z}.1.", "1{z}x", "1{z}e1.0", ".e{z}", "e1{z}",
+            ] {
+                assert_eq!(double(&bad.replace("{z}", &z)), None, "{bad} {n}");
+            }
+        }
     }
 
     #[test]

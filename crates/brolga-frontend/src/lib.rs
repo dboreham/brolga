@@ -1,5 +1,6 @@
 //! Bytecode frontend lifting Java 25 class files into the high-level `java` dialect.
 
+mod access;
 mod bootstrap_check;
 pub mod bundles;
 mod class_version;
@@ -7,7 +8,9 @@ pub mod descriptor;
 pub mod enum_shape;
 pub mod facts;
 pub mod finding;
+pub mod format_calls;
 pub mod frames;
+pub mod generic_signature;
 mod glue_references;
 pub mod handles;
 pub mod hierarchy;
@@ -22,10 +25,13 @@ pub mod locking;
 pub mod logging_format;
 pub mod message_format;
 pub mod null_messages;
+pub mod regex_calls;
 pub mod resolve;
 pub mod services;
+pub mod shown_names;
 pub mod spliterator_streams;
 pub mod subtypes;
+mod unique_attributes;
 
 use pliron::context::Context;
 use ristretto_classfile::ClassFile;
@@ -33,29 +39,33 @@ use thiserror::Error;
 
 use class_version::parse_program_class;
 pub use class_version::{MAX_CLASS_FILE_MAJOR, java_release, newer_class_finding};
-pub use facts::{ClassFacts, StaticValue};
+pub use facts::{ClassFacts, Enclosing, MethodName, StaticValue};
 pub use finding::{
     BootstrapMismatch, BytecodeSite, CallKind, CheckedClassInfo, CheckedMethodInfo, ConcatPart,
     ConstantKind, EnumLabelDefect, Finding, FindingCategory, FindingKind, FindingLocation,
     ImplementationMismatch, LambdaPart, LoadFailure, MethodHandleKind, MethodId, MissingSupertype,
-    ProvidesRemedy, SupertypeEdge, UnloadableSuperclass, WrongSupertype, is_jdk_class,
+    ProvidesRemedy, SupertypeEdge, UnloadableSuperclass, UnusableReason, WrongSupertype,
+    is_jdk_class,
 };
 pub use frames::{
     ChainId, Frame, FrameChains, LIBRARY_PACKAGES, MessageId, MethodIdx, OpFrames,
     RUNTIME_GLUE_PACKAGE, is_library_class,
 };
+pub use handles::check_planned_code;
 pub use hierarchy::{
-    CLASS_NAMES_HELPER, ClassInfo, ClassOrigin, DeclaredNames, EnumInfo, FieldInfo, MethodInfo,
-    NullnessMetadata, ProgramMetadata, Visibility,
+    CLASS_NAMES_HELPER, CLASS_REFLECT_INTERFACES, ClassInfo, ClassOrigin, DeclaredNames, EnumInfo,
+    FieldInfo, MethodInfo, Nesting, NullnessMetadata, ProgramMetadata, SIGNATURES_HELPER,
+    Visibility,
 };
 pub use index::{IndexError, IndexedLibrary, LibraryClasses};
 pub use lifter::{
-    BodyLifter, ConcreteMethods, DeclaredCatchHandler, LiftFailure, LiftedProgram, lift_program,
-    lift_program_for_check, lift_program_lazily,
+    BodyLifter, ConcreteMethods, DeclaredCatchHandler, KnownFacts, LiftFailure, LiftedProgram,
+    lift_program, lift_program_for_check, lift_program_lazily,
 };
 pub use linkage::{EmptySlot, SlotError};
 pub use null_messages::{NullAction, NullMessage, NullSource};
 pub use resolve::{ResolvedField, ResolvedMethod};
+pub use shown_names::shown_name;
 
 #[derive(Debug, Error)]
 pub enum FrontendError {
@@ -85,6 +95,8 @@ pub enum FrontendError {
     Verification(String),
     #[error("{0}")]
     Unsupported(Box<Finding>),
+    #[error("`{place}` has {defect}, and a JVM does not load such a class")]
+    DamagedClass { place: String, defect: String },
     #[error("code offset {0} is not the start of an instruction")]
     CodeOffset(i64),
     #[error("{0}")]
@@ -99,7 +111,13 @@ pub fn lift_class_bytes<'c>(
 ) -> Result<LiftedProgram<'c>, FrontendError> {
     let class_file = parse_program_class(bytes)?;
     let entry_class = class_file.class_name()?.to_rust_string();
-    lift_program_lazily(ctx, None, vec![class_file], &entry_class)
+    lift_program_lazily(
+        ctx,
+        None,
+        vec![class_file],
+        KnownFacts::default(),
+        &entry_class,
+    )
 }
 
 /// Whether `bytes` parse as a class file; the error says why not.
@@ -115,7 +133,13 @@ pub fn lift_program_bytes<'c>(
     class_binaries: &'c [Vec<u8>],
     entry_class: &str,
 ) -> Result<LiftedProgram<'c>, FrontendError> {
-    lift_program_with_library(ctx, None, class_binaries, entry_class)
+    lift_program_with_library(
+        ctx,
+        None,
+        class_binaries,
+        KnownFacts::default(),
+        entry_class,
+    )
 }
 
 /// [`lift_program_bytes`] after the classes of an indexed `library`, which come before
@@ -124,13 +148,14 @@ pub fn lift_program_with_library<'c>(
     ctx: &mut Context,
     library: Option<IndexedLibrary<'c>>,
     class_binaries: &'c [Vec<u8>],
+    known: KnownFacts,
     entry_class: &str,
 ) -> Result<LiftedProgram<'c>, FrontendError> {
     let mut class_files = Vec::with_capacity(class_binaries.len());
     for bytes in class_binaries {
         class_files.push(parse_program_class(bytes)?);
     }
-    lift_program_lazily(ctx, library, class_files, entry_class)
+    lift_program_lazily(ctx, library, class_files, known, entry_class)
 }
 
 /// Parses multiple `.class` binaries and lifts every concrete method in check mode, collecting
@@ -143,7 +168,7 @@ pub fn lift_program_bytes_for_check<'c>(
     for bytes in class_binaries {
         class_files.push(parse_program_class(bytes)?);
     }
-    lift_program_for_check(ctx, class_files)
+    lift_program_for_check(ctx, class_files, KnownFacts::default())
 }
 
 /// Parses program and explicit `jstdlib` `.class` binaries for check mode and lifts them.
@@ -153,6 +178,7 @@ pub fn lift_program_bytes_for_check<'c>(
 pub fn lift_program_bytes_for_check_with_stdlib<'c>(
     ctx: &mut Context,
     program_binaries: &'c [Vec<u8>],
+    known: KnownFacts,
     stdlib_binaries: &'c [Vec<u8>],
     entry_class: Option<&str>,
 ) -> Result<LiftedProgram<'c>, FrontendError> {
@@ -178,9 +204,10 @@ pub fn lift_program_bytes_for_check_with_stdlib<'c>(
     }
     let passed_library = class_files.len();
     class_files.extend(program);
+    let known = known.after(passed_library);
     let mut lifted = match entry_class {
-        Some(entry_class) => lift_program_lazily(ctx, None, class_files, entry_class)?,
-        None => lift_program_for_check(ctx, class_files)?,
+        Some(entry_class) => lift_program_lazily(ctx, None, class_files, known, entry_class)?,
+        None => lift_program_for_check(ctx, class_files, known)?,
     };
     lifted.passed_library = passed_library;
     Ok(lifted)

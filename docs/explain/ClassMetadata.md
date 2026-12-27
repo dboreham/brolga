@@ -1,12 +1,12 @@
 # ClassMetadata
 
-This library lacks `Class.getInterfaces`, `isRecord`, `isEnum`, `ClassValue`, `Package`, and reflection helpers such as `java.lang.reflect.Array` and `Modifier`.
+This library lacks `Class.getPackage` and `java.lang.Package`.
 
-For a fixed set of known types, use direct class literals and an explicit branch such as `if (type == String.class)`. It cannot discover types or metadata at run time. The remaining queries need a JVM.
+`Class.getPackageName` gives a class's package name, and for a fixed set of known types a direct class literal and an explicit branch such as `if (type == String.class)` will do. A manifest's version attributes and sealing need a JVM.
 
 ```java
 static void exampleClassMetadata() throws Exception {
     Class<?> type = String.class;
-    if (type == String.class) System.out.println("known");
+    System.out.println(type.getPackageName());
 }
 ```

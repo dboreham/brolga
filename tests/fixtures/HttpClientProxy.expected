@@ -1,0 +1,25 @@
+property alone -> connected
+property, default set -> connected
+no property, default set -> connected
+socks -> ! SocketException: SOCKS proxies are not supported yet [select socket://127.0.0.1:P on caller true]
+socks, constructor -> ! SocketException: SOCKS proxies are not supported yet [select socket://127.0.0.1:P on caller true]
+socks, client -> 200 origin [origin: GET /x HTTP/1.1,   Host: 127.0.0.1:P]
+socks then direct -> ! SocketException: SOCKS proxies are not supported yet [select socket://127.0.0.1:P on caller true]
+socks then direct, constructor -> ! SocketException: SOCKS proxies are not supported yet [select socket://127.0.0.1:P on caller true]
+socks then direct, client -> 200 origin [origin: GET /x HTTP/1.1,   Host: 127.0.0.1:P]
+direct then socks -> connected [select socket://127.0.0.1:P on caller true]
+direct then socks, constructor -> connected [select socket://127.0.0.1:P on caller true]
+direct then socks, client -> 200 origin [origin: GET /x HTTP/1.1,   Host: 127.0.0.1:P]
+http -> connected [select socket://127.0.0.1:P on caller true]
+http, constructor -> connected [select socket://127.0.0.1:P on caller true]
+http, client -> 200 origin [origin: GET /x HTTP/1.1,   Host: 127.0.0.1:P]
+empty -> connected [select socket://127.0.0.1:P on caller true]
+empty, constructor -> connected [select socket://127.0.0.1:P on caller true]
+empty, client -> 200 origin [origin: GET /x HTTP/1.1,   Host: 127.0.0.1:P]
+null -> ! NullPointerException [select socket://127.0.0.1:P on caller true]
+null, constructor -> ! NullPointerException [select socket://127.0.0.1:P on caller true]
+null, client -> 200 origin [origin: GET /x HTTP/1.1,   Host: 127.0.0.1:P]
+throws -> ! IllegalStateException: boom [select socket://127.0.0.1:P on caller true]
+throws, constructor -> ! IllegalStateException: boom [select socket://127.0.0.1:P on caller true]
+throws, client -> 200 origin [origin: GET /x HTTP/1.1,   Host: 127.0.0.1:P]
+no default -> connected

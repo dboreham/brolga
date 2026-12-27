@@ -33,6 +33,11 @@ public abstract class Number extends Object implements Serializable {
 
     public abstract double doubleValue();
 
+    /** What {@code %t} reads a {@code long} through. Only {@link Long} is asked. */
+    public java.util.Calendar __jrtCalendar() {
+        throw new AssertionError();
+    }
+
     public byte byteValue() {
         return (byte) intValue();
     }

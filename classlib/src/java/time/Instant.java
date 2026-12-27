@@ -168,7 +168,7 @@ import java.time.temporal.ValueRange;
  * This class is immutable and thread-safe.
  */
 public final class Instant
-        implements Temporal, TemporalAdjuster, Comparable<Instant>, Serializable, TemporalAccessor {
+        implements Temporal, TemporalAdjuster, Comparable<Instant>, Serializable {
 
     /**
      * Constant for the 1970-01-01T00:00:00Z epoch instant.

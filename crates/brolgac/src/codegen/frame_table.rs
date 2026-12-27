@@ -9,7 +9,7 @@ use std::{
 
 use brolga_frontend::{
     ChainId, MessageId, MethodIdx, NullAction, NullSource, RUNTIME_GLUE_PACKAGE, is_library_class,
-    mangle_class_meta_symbol, mangle_method_symbol,
+    mangle_class_meta_symbol, mangle_method_symbol, shown_name, shown_names::is_helper,
 };
 use brolga_rt::{
     c_calls::{CCallSite, CCallSites},
@@ -340,17 +340,23 @@ pub(super) fn emit_c_call_sites<M: Module>(
 }
 
 /// The class, name and source file a trace shows for a method. The Java body of a built-in
-/// class's method is named as that method, so it is not hidden with the rest of the runtime glue.
+/// class's method is named as that method, so it is not hidden with the rest of the runtime glue,
+/// and the variant of a regex method is named as the method the program called.
 fn shown_method(frames: &JrtFrames, idx: MethodIdx) -> (String, String, Option<String>) {
     let id = frames.chains.method(idx);
     let symbol = mangle_method_symbol(&id.class, &id.name, &id.descriptor);
     match frames.helper_methods.get(&symbol) {
         Some((class, name)) => (class.clone(), name.clone(), None),
-        None => (
-            id.class.clone(),
-            id.name.clone(),
-            frames.source_files.get(&id.class).cloned(),
-        ),
+        None => {
+            // A helper keeps its own name, which is how a trace knows to leave it out.
+            let name = if is_helper(&id.class, &id.name) {
+                &id.name
+            } else {
+                shown_name(&id.class, &id.name)
+            };
+            let file = frames.source_files.get(&id.class).cloned();
+            (id.class.clone(), name.to_owned(), file)
+        }
     }
 }
 

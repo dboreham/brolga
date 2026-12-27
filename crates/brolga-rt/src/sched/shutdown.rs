@@ -62,6 +62,11 @@ impl<C: Clock> Scheduler<C> {
         self.shutdown.halted.is_none() && self.shutdown.finished().is_some()
     }
 
+    /// Whether the next decision ends the process.
+    pub(crate) fn ends_now(&self) -> bool {
+        self.shutdown.halted.is_some() || self.shutdown.finished().is_some()
+    }
+
     /// Registers `hook`, which is not registered. `Runtime.addShutdownHook` refuses a hook
     /// that is, before it gets here.
     pub(crate) fn add_hook(&mut self, hook: HookId) -> Result<(), ShutdownStarted> {

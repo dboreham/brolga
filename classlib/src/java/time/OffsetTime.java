@@ -90,7 +90,7 @@ import java.time.zone.ZoneRules;
  * This class is immutable and thread-safe.
  */
 public final class OffsetTime
-        implements Temporal, TemporalAdjuster, Comparable<OffsetTime>, Serializable, TemporalAccessor {
+        implements Temporal, TemporalAdjuster, Comparable<OffsetTime>, Serializable {
 
     /**
      * The minimum supported {@code OffsetTime}, '00:00:00+18:00'.

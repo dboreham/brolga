@@ -7,11 +7,11 @@ public class CheckModeGaps {
         return LegacySubroutine.run(x);
     }
 
-    public static long callMissingSystemAndModifier(int x) {
+    public static long callMissingSystemAndSourceVersion(int x) {
         legacySubroutine(x);
         long t = Character.getName(65).length();
-        int abs = java.lang.reflect.Modifier.isPublic(x) ? 1 : 0;
-        int clamped = java.lang.reflect.Modifier.isStatic(abs) ? 1 : 0;
+        int abs = javax.lang.model.SourceVersion.isKeyword("a") ? 1 : 0;
+        int clamped = javax.lang.model.SourceVersion.isIdentifier("a" + abs) ? 1 : 0;
         return t + clamped;
     }
 
@@ -22,7 +22,7 @@ public class CheckModeGaps {
 
     public static class Secondary {
         public static Object castToMissing(Object obj) {
-            int n = java.lang.reflect.Modifier.isPublic(obj == null ? 0 : 1) ? 1 : 0;
+            int n = javax.lang.model.SourceVersion.isKeyword("b") ? 1 : 0;
             return n >= 0 ? (MissingDep) obj : null;
         }
 

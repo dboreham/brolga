@@ -174,7 +174,7 @@ public interface IntStream extends BaseStream<Integer, IntStream> {
 
     static IntStream generate(IntSupplier s) {
         Objects.requireNonNull(s);
-        return new IntSources.Generate(s);
+        return new IntSources.Generate(s, -1);
     }
 
     static IntStream range(int startInclusive, int endExclusive) {

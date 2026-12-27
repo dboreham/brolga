@@ -10,6 +10,15 @@ public class CollectionsCheckedSorted {
         LOG.add(call);
     }
 
+    /** What {@code set.toArray(array)} returns, without the calls it makes in the log. */
+    static <T> T[] given(Collection<?> set, T[] array) {
+        try {
+            return set.toArray(array);
+        } finally {
+            LOG.clear();
+        }
+    }
+
     static void t(String label, Supplier<Object> action) {
         LOG.clear();
         String result;
@@ -337,14 +346,15 @@ public class CollectionsCheckedSorted {
         t("es toString", () -> make.get().toString());
         t("es toArray", () -> Arrays.toString(make.get().toArray()));
         t("es toArray setValue wrong", () -> { var a = make.get().toArray(); return a.length == 0 ? "none" : ((Map.Entry) a[0]).setValue(2); });
-        t("es toArray(T[]) setValue wrong", () -> { var a = make.get().toArray(new Map.Entry[0]); return a.length == 0 ? "none" : a[0].setValue(2); });
+        // Which calls toArray(T[]) makes on the map's set is a listed difference, so these show results alone.
+        t("es toArray(T[]) setValue wrong", () -> { var a = given(make.get(), new Map.Entry[0]); return a.length == 0 ? "none" : a[0].setValue(2); });
         t("es toArray into a long array", () -> {
             Object[] in = new Object[5];
             Arrays.fill(in, "z");
-            Object[] out = make.get().toArray(in);
+            Object[] out = given(make.get(), in);
             return (in == out) + Arrays.toString(out);
         });
-        t("es toArray wrong array", () -> make.get().toArray(new String[0]).length);
+        t("es toArray wrong array", () -> given(make.get(), new String[0]).length);
         t("es toArray null", () -> make.get().toArray((Object[]) null));
         t("es forEach wrong", () -> run(() -> raw.get().forEach(e -> ((Map.Entry) e).setValue(2))));
         t("es stream wrong", () -> run(() -> raw.get().stream().forEach(e -> ((Map.Entry) e).setValue(2))));
@@ -714,6 +724,37 @@ public class CollectionsCheckedSorted {
         }
     }
 
+    /** A set that logs how its array is asked for. */
+    static class LoggedArraySet extends ArraySet {
+        LoggedArraySet(List<Object> held) {
+            super(held);
+        }
+
+        @Override
+        public Object[] toArray() {
+            log("as.toArray");
+            return held.toArray();
+        }
+    }
+
+    static void entryArrayRefusals() {
+        List<List<Object>> contents = List.of(raw(2), Arrays.asList(raw(1).get(0), null), List.of("no entry"));
+        for (List<Object> held : contents) {
+            var set = over(new LoggedArraySet(new ArrayList<>(held)));
+            t("es toArray " + held, () -> kinds(set.toArray()));
+            t("es toArray null " + held, () -> set.toArray((Object[]) null));
+            t("es next " + held, () -> {
+                var each = set.iterator();
+                each.next();
+                each.next();
+                return "both";
+            });
+        }
+        var tree = new TreeMap<Integer, String>(Map.of(1, "a"));
+        var set = Collections.checkedSortedMap(tree, Integer.class, String.class).entrySet();
+        t("es toArray own entry type", () -> set.toArray(new AbstractMap.SimpleEntry<?, ?>[0]));
+    }
+
     public static void main(String[] args) {
         for (List<Integer> start : List.of(List.<Integer>of(), List.of(1, 3, 5))) {
             System.out.println("== set " + start);
@@ -730,6 +771,7 @@ public class CollectionsCheckedSorted {
         entryContains();
         System.out.println("== entry arrays");
         entryArrays();
+        entryArrayRefusals();
         equality();
         System.out.println("== arguments");
         t("null set", () -> Collections.checkedSortedSet(null, Integer.class));

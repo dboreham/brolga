@@ -48,27 +48,45 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
     public LinkedList() {
     }
 
+    // Through addAll(), which a subclass may override (fixture CollectionConstructorCalls).
+    @SuppressWarnings("this-escape")
     public LinkedList(Collection<? extends E> coll) {
-        Iterator<? extends E> iter = coll.iterator();
-        Entry<E> prevEntry = null;
-        while (iter.hasNext()) {
-            Entry<E> entry = new Entry<>();
-            entry.item = iter.next();
-            entry.previous = prevEntry;
-            if (prevEntry == null) {
-                firstEntry = entry;
-            } else {
-                prevEntry.next = entry;
-            }
-            prevEntry = entry;
-            ++size;
-        }
-        lastEntry = prevEntry;
+        addAll(coll);
     }
 
     @Override
     public int size() {
         return size;
+    }
+
+    // The searches follow the links and report no change: an emptied or removed last entry ends
+    // the walk (fixture ListCallbackChanges).
+    @Override
+    public int indexOf(Object o) {
+        int index = 0;
+        for (Entry<E> entry = firstEntry; entry != null; entry = entry.next, index++) {
+            if (o == null ? entry.item == null : o.equals(entry.item)) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    @Override
+    public int lastIndexOf(Object o) {
+        int index = size;
+        for (Entry<E> entry = lastEntry; entry != null; entry = entry.previous) {
+            index--;
+            if (o == null ? entry.item == null : o.equals(entry.item)) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    @Override
+    public boolean contains(Object o) {
+        return indexOf(o) >= 0;
     }
 
     @Override
@@ -151,9 +169,27 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
             return LinkedList.this.size;
         }
 
+        // Read one element at a time, the stream visits at most the size it started with and fails
+        // after reading an element of a changed list (fixture ListEndChanges).
         @Override
         public Iterator<E> iterator() {
-            return new SequentialListIterator(firstEntry, null, 0);
+            Walk walk = new Walk();
+            return new Iterator<E>() {
+                @Override
+                public boolean hasNext() {
+                    return walk.hasNext();
+                }
+
+                @Override
+                public E next() {
+                    if (!walk.hasNext()) {
+                        throw new NoSuchElementException();
+                    }
+                    E element = walk.next();
+                    walk.check();
+                    return element;
+                }
+            };
         }
 
         @Override
@@ -196,9 +232,48 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
     }
 
     @Override
+    public boolean addAll(Collection<? extends E> c) {
+        return addAll(size, c);
+    }
+
+    // The source is asked once, for its array, before the list changes, so it may be this list or
+    // a view of it, and no add method is called (fixture AddAllItself).
+    @Override
+    @SuppressWarnings("unchecked")
     public boolean addAll(int index, Collection<? extends E> c) {
         checkInsertIndex(index, size);
-        return super.addAll(index, c);
+        Object[] added = c.toArray();
+        if (added.length == 0) {
+            return false;
+        }
+        Entry<E> after = null;
+        if (index < size) {
+            after = firstEntry;
+            for (int i = 0; i < index; i++) {
+                after = after.next;
+            }
+        }
+        Entry<E> before = after == null ? lastEntry : after.previous;
+        for (Object item : added) {
+            Entry<E> entry = new Entry<>();
+            entry.item = (E) item;
+            entry.previous = before;
+            if (before == null) {
+                firstEntry = entry;
+            } else {
+                before.next = entry;
+            }
+            before = entry;
+        }
+        before.next = after;
+        if (after == null) {
+            lastEntry = before;
+        } else {
+            after.previous = before;
+        }
+        size += added.length;
+        modCount++;
+        return true;
     }
 
     private void checkExistingIndex(int index) {
@@ -227,16 +302,12 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
 
     @Override
     public boolean offer(E e) {
-        addLast(e);
-        return true;
+        return add(e);
     }
 
     @Override
     public E remove() {
-        if (isEmpty()) {
-            throw new NoSuchElementException();
-        }
-        return poll();
+        return removeFirst();
     }
 
     @Override
@@ -249,10 +320,7 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
 
     @Override
     public E element() {
-        if (firstEntry == null) {
-            throw new NoSuchElementException();
-        }
-        return firstEntry.item;
+        return getFirst();
     }
 
     @Override
@@ -316,20 +384,23 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
 
     @Override
     public E removeFirst() {
-        return remove();
+        if (firstEntry == null) {
+            throw new NoSuchElementException();
+        }
+        return removeEntry(firstEntry);
     }
 
     @Override
     public E removeLast() {
-        if (isEmpty()) {
+        if (lastEntry == null) {
             throw new NoSuchElementException();
         }
-        return pollLast();
+        return removeEntry(lastEntry);
     }
 
     @Override
     public E pollFirst() {
-        return poll();
+        return firstEntry == null ? null : removeEntry(firstEntry);
     }
 
     @Override
@@ -458,9 +529,21 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
             this.index = index;
         }
 
+        // The position against the size now: after a removal before the last element the loop ends,
+        // and after an addition at it next() fails, as the JVM's does (fixture ListEndChanges).
         @Override
         public boolean hasNext() {
-            return nextEntry != null;
+            return index < size;
+        }
+
+        // By probe, a change at the last element is reported too (fixture ListEndChanges).
+        @Override
+        public void forEachRemaining(Consumer<? super E> action) {
+            Objects.requireNonNull(action);
+            while (hasNext()) {
+                action.accept(next());
+            }
+            checkConcurrentModification();
         }
 
         @Override
@@ -477,12 +560,13 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
             return result;
         }
 
+        // By probe, a change is reported before a missing current element (fixture ListCursorEdges).
         @Override
         public void remove() {
+            checkConcurrentModification();
             if (currentEntry == null) {
                 throw new IllegalStateException();
             }
-            checkConcurrentModification();
             Entry<E> before = currentEntry.previous;
             Entry<E> after = currentEntry.next;
             removeEntry(currentEntry);
@@ -705,7 +789,7 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
 
         @Override
         public Iterator<E> iterator() {
-            return list.descendingIterator();
+            return reversed.iterator();
         }
 
         @Override
@@ -892,13 +976,12 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
 
         @Override
         public boolean remove(Object o) {
-            return list.removeLastOccurrence(o);
+            return reversed.remove(o);
         }
 
         @Override
         public boolean add(E e) {
-            list.addFirst(e);
-            return true;
+            return reversed.add(e);
         }
 
         @Override

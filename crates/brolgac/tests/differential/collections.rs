@@ -8,8 +8,9 @@ use tempfile::TempDir;
 
 use super::common::{
     assert_differential_parity, assert_fixture_parity_all_modes, assert_fixture_parity_keeping_ir,
-    collect_files_with_ext, compile_program_to_executable_with_opts, javac_command,
-    run_fixture_natively, runtime_staticlib, stdlib_classes, stdlib_dir, workspace_root,
+    assert_native_output_all_modes, build_fixture_natively, collect_files_with_ext,
+    compile_program_to_executable_with_opts, javac_command, run_fixture_natively,
+    runtime_staticlib, stdlib_classes, stdlib_dir, workspace_root,
 };
 use crate::test_program::TestProgram;
 
@@ -124,6 +125,21 @@ fn stream_spliterators_match_openjdk() {
     assert_fixture_parity_all_modes("StreamSpliterators", &[]);
 }
 
+#[test]
+fn random_streams_report_the_jvms_characteristics() {
+    assert_fixture_parity_all_modes("RandomStreamCharacteristics", &[]);
+}
+
+#[test]
+fn a_sort_of_an_endless_stream_is_refused_as_on_the_jvm() {
+    assert_fixture_parity_all_modes("RandomStreamSorted", &[]);
+}
+
+#[test]
+fn random_streams_of_known_size_stay_lazy() {
+    assert_fixture_parity_all_modes("RandomStreamDraws", &[]);
+}
+
 /// Which streams of tree, concurrent and set-backed map views know their size.
 #[test]
 fn view_stream_sizes_match_openjdk() {
@@ -196,6 +212,194 @@ fn sequenced_and_checked_wrappers_match_openjdk() {
 }
 
 #[test]
+fn a_bad_index_of_a_list_has_the_exception_class_it_has_on_openjdk() {
+    assert_fixture_parity_all_modes("ListIndexErrors", &[]);
+}
+
+#[test]
+fn unmodifiable_lists_and_their_views_refuse_as_on_openjdk() {
+    assert_fixture_parity_all_modes("UnmodifiableListViews", &[]);
+}
+
+#[test]
+fn a_bulk_removal_of_an_array_list_whose_argument_changes_it_matches_openjdk_where_it_is_sound() {
+    assert_fixture_parity_all_modes("ArrayListKeepMutate", &[]);
+}
+
+#[test]
+fn an_array_list_subclass_sees_the_calls_openjdk_makes() {
+    assert_fixture_parity_all_modes("ArrayListOverrides", &[]);
+}
+
+#[test]
+fn collection_algorithms_make_the_calls_openjdk_makes() {
+    assert_fixture_parity_all_modes("CollectionCalls", &[]);
+}
+
+#[test]
+fn judged_views_and_algorithms_match_openjdk() {
+    assert_fixture_parity_all_modes("JudgeQuestions", &[]);
+}
+
+#[test]
+fn abstract_list_cursors_and_stack_match_openjdk() {
+    assert_fixture_parity_all_modes("CursorAndStack", &[]);
+}
+
+#[test]
+fn list_cursors_report_a_refused_index_as_openjdk_does() {
+    assert_fixture_parity_all_modes("ListCursorRefusals", &[]);
+}
+
+#[test]
+fn list_bulk_operations_report_a_change_through_any_view() {
+    assert_fixture_parity_all_modes("ListBulkChanges", &[]);
+}
+
+#[test]
+fn sublists_follow_changes_as_on_openjdk() {
+    assert_fixture_parity_all_modes("SublistChanges", &[]);
+}
+
+#[test]
+fn sublists_of_sublists_and_disjoint_behave_as_on_openjdk() {
+    assert_fixture_parity_all_modes("SublistLevels", &[]);
+}
+
+#[test]
+fn disjoint_of_two_sets_walks_the_smaller() {
+    assert_native_output_all_modes(
+        "DisjointSets",
+        "0,0: true | iterator 0 contains 0 | iterator 0 contains 0\n\
+         0,3: true | iterator 0 contains 0 | iterator 0 contains 0\n\
+         3,0: true | iterator 0 contains 0 | iterator 0 contains 0\n\
+         3,3 apart: true | iterator 0 contains 3 | iterator 1 contains 0\n\
+         3,3 common: false | iterator 0 contains 1 | iterator 1 contains 0\n\
+         3,1000 apart: true | iterator 1 contains 0 | iterator 0 contains 3\n\
+         1000,3 apart: true | iterator 0 contains 3 | iterator 1 contains 0\n\
+         3,1000 common: false | iterator 1 contains 0 | iterator 0 contains 1\n\
+         1000,3 common: false | iterator 0 contains 1 | iterator 1 contains 0\n\
+         same 0: true | iterator 0 contains 0\n\
+         same 3: false | iterator 1 contains 1\n\
+         set,null: NullPointerException | iterator 0 contains 0\n\
+         null,set: NullPointerException | iterator 0 contains 0\n",
+    );
+}
+
+#[test]
+fn reversed_lists_fill_an_array_as_openjdk_does() {
+    assert_fixture_parity_all_modes("ReversedToArray", &[]);
+}
+
+#[test]
+fn tree_map_views_clear_as_openjdk_does() {
+    assert_fixture_parity_all_modes("TreeMapClearViews", &[]);
+}
+
+#[test]
+fn a_tree_map_whose_comparator_throws_is_left_as_openjdk_leaves_it() {
+    assert_fixture_parity_all_modes("TreeMapComparisons", &[]);
+}
+
+#[test]
+fn a_tree_map_asks_an_overridden_size_where_openjdk_does() {
+    assert_fixture_parity_all_modes("TreeMapOverriddenSize", &[]);
+}
+
+#[test]
+fn skip_list_collections_stay_whole_when_a_comparison_throws() {
+    assert_fixture_parity_all_modes("SkipListFailures", &[]);
+}
+
+#[test]
+fn clone_calls_what_openjdk_calls() {
+    assert_fixture_parity_all_modes("CloneCalls", &[]);
+}
+
+#[test]
+fn an_overridden_add_all_may_write_the_arrays_it_is_given() {
+    assert_fixture_parity_all_modes("HandedOverCollections", &[]);
+}
+
+#[test]
+fn empty_sorted_collections_take_a_sorted_source_as_openjdk_does() {
+    assert_fixture_parity_all_modes("TreeMapPutAllSorted", &[]);
+}
+
+#[test]
+fn linked_hash_map_places_nested_insertions_as_openjdk_does() {
+    assert_fixture_parity_all_modes("LinkedHashMapPlacement", &[]);
+}
+
+#[test]
+fn collection_constructors_make_the_calls_openjdk_makes() {
+    assert_fixture_parity_all_modes("CollectionConstructorCalls", &[]);
+}
+
+#[test]
+fn array_deque_copies_keep_their_class() {
+    assert_fixture_parity_all_modes("ArrayDequeCopies", &[]);
+}
+
+#[test]
+fn subclass_copies_and_views_match_openjdk() {
+    assert_fixture_parity_all_modes("SubclassCopies", &[]);
+}
+
+#[test]
+fn collections_changed_through_their_own_views_match_openjdk() {
+    assert_fixture_parity_all_modes("ViewsOfItself", &[]);
+}
+
+#[test]
+fn list_subclasses_see_the_changing_calls_openjdk_makes() {
+    assert_fixture_parity_all_modes("OverridesLists", &[]);
+}
+
+#[test]
+fn queue_subclasses_see_the_changing_calls_openjdk_makes() {
+    assert_fixture_parity_all_modes("OverridesQueues", &[]);
+}
+
+#[test]
+fn set_subclasses_see_the_changing_calls_openjdk_makes() {
+    assert_fixture_parity_all_modes("OverridesSets", &[]);
+}
+
+#[test]
+fn map_subclasses_see_the_changing_calls_openjdk_makes() {
+    assert_fixture_parity_all_modes("OverridesMaps", &[]);
+}
+
+#[test]
+fn bulk_removals_of_an_array_list_ask_and_keep_as_on_openjdk() {
+    assert_fixture_parity_all_modes("ArrayListBulkByContains", &[]);
+}
+
+/// The JVM can leave an element twice or nowhere here, so this asserts the invariant and not parity.
+#[test]
+fn a_bulk_removal_that_sees_the_list_change_moves_nothing() {
+    let out = run_fixture_natively("ArrayListKeepChanged", &[], &[]);
+    assert_eq!(out.lines().count(), 3 * 2 * 6 * 3, "{out}");
+    for line in out.lines() {
+        assert!(
+            line.ends_with(" ConcurrentModificationException intact=true"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_late_binding_spliterator_of_a_changed_list_matches_openjdk() {
+    assert_fixture_parity_all_modes("StreamLateBinding", &[]);
+}
+
+#[test]
+fn a_list_changed_at_the_end_of_a_loop_fails_as_on_openjdk() {
+    assert_fixture_parity_all_modes("ListEndChanges", &[]);
+}
+
+#[test]
 fn walks_over_a_changed_collection_match_openjdk() {
     assert_fixture_parity_all_modes("CollectionWalkChanges", &[]);
 }
@@ -213,6 +417,11 @@ fn tree_map_updates_of_a_null_key_match_openjdk() {
 #[test]
 fn checked_iterators_match_openjdk() {
     assert_fixture_parity_all_modes("CheckedIterators", &[]);
+}
+
+#[test]
+fn checked_map_entries_match_openjdk() {
+    assert_fixture_parity_all_modes("CheckedMapEntries", &[]);
 }
 
 #[test]
@@ -682,8 +891,9 @@ fn skip_list_maps_and_sets_stay_whole_when_a_callback_changes_them() {
 #[test]
 fn skip_list_maps_and_sets_differ_from_openjdk_where_intended() {
     let expected = [
+        "map clone called 1",
         "set equals called 10",
-        "1 of 182 calls reached a method of the subclass they are not",
+        "2 of 182 calls reached a method of the subclass they are not",
         "a range's key set: ORDERED DISTINCT SORTED NONNULL CONCURRENT",
         "a range's values: ORDERED NONNULL CONCURRENT",
         "a range's entry set: ORDERED DISTINCT SORTED NONNULL CONCURRENT",
@@ -845,6 +1055,204 @@ fn hashtable_calls_match_openjdk() {
     assert_fixture_parity_all_modes("HashtableCalls", &[]);
 }
 
+/// A walk of a `Properties` that changes the table completes, and a `compute` method's function may
+/// change it, where a `Hashtable` throws.
+#[test]
+fn properties_walks_survive_changes_as_on_openjdk() {
+    assert_fixture_parity_all_modes("PropertiesWalk", &[]);
+}
+
+/// Every `Properties` method that writes refuses or accepts a null argument as the JVM does, also
+/// during a computation.
+#[test]
+fn properties_writes_take_null_arguments_as_the_jvm_does() {
+    assert_fixture_parity_all_modes("PropertiesComputeNulls", &[]);
+}
+
+/// A write during a computation is refused for the keys the JVM refuses it for, with the same
+/// calls on them.
+#[test]
+fn properties_refuses_recursive_writes_like_the_jvm() {
+    assert_fixture_parity_all_modes("PropertiesComputeGuard", &[]);
+}
+
+/// Two computations of a `Properties` that overlap on two threads each give up their own guard.
+/// Keys apart answer as on the JVM. Keys of one hash code, and one key used twice, make the JVM
+/// wait forever, so the fixture compares those with fixed answers.
+#[test]
+fn overlapping_properties_computations_keep_each_key_once() {
+    assert_fixture_parity_all_modes("PropertiesComputeOverlap", &[]);
+    let output = run_fixture_natively("PropertiesComputeOverlap", &[("OVERLAP", "1")], &[]);
+    assert_eq!(
+        output.trim_end(),
+        "900 cases of one hash code\n900 cases of one key"
+    );
+}
+
+/// A `Properties` that grows asks a new key for its hash code once, and a `Hashtable` twice, as on
+/// the JVM, and each writing operation makes the JVM's calls of `hashCode` and `equals`.
+#[test]
+fn growth_asks_a_key_as_often_as_on_openjdk() {
+    assert_fixture_parity_all_modes("PropertiesGrowthCalls", &[]);
+}
+
+/// A `Properties` write that waits while another thread computes keeps each key once. Where the JVM
+/// does not wait forever it is compared with; the rest has fixed answers.
+#[test]
+fn a_write_that_waits_keeps_each_key_once() {
+    assert_fixture_parity_all_modes("PropertiesWriteOverlap", &[]);
+    let output = run_fixture_natively("PropertiesWriteOverlap", &[("OVERLAP", "1")], &[]);
+    let expected = [
+        "3168 cases, 2256 waited, 0 failures",
+        "every search put: ConcurrentModificationException after 16, size 1",
+        "ends during the check, put: IllegalStateException [k=c], ended first true",
+        "put compared 2, size 10",
+        "every search putIfAbsent: ConcurrentModificationException after 32, size 1",
+        "ends during the check, putIfAbsent: IllegalStateException [k=c], ended first true",
+        "putIfAbsent compared 3, size 10",
+        "every search computeIfAbsent: ConcurrentModificationException after 32, size 1",
+        "ends during the check, computeIfAbsent: IllegalStateException [k=c], ended first true",
+        "computeIfAbsent compared 2, size 10",
+        "every search compute: ConcurrentModificationException after 16, size 1",
+        "ends during the check, compute: IllegalStateException [k=c], ended first true",
+        "compute compared 2, size 10",
+        "every search merge: ConcurrentModificationException after 16, size 1",
+        "ends during the check, merge: IllegalStateException [k=c], ended first true",
+        "merge compared 2, size 10",
+        "every search putAll: ConcurrentModificationException after 16, size 1",
+        "ends during the check, putAll: IllegalStateException [k=c], ended first true",
+        "putAll compared 2, size 10",
+    ];
+    assert_eq!(output.lines().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_properties_key_is_free_however_its_calculation_ends() {
+    assert_fixture_parity_all_modes("PropertiesGuardExits", &[]);
+}
+
+/// A write that compares a value acts on the mapping also when that `equals` put another value
+/// there, as on the JVM.
+#[test]
+fn a_value_replaced_by_its_own_equals_is_written_over_as_on_openjdk() {
+    assert_fixture_parity_all_modes("PropertiesValueReplaced", &[]);
+}
+
+/// The text of a `Properties` and of its views is whole when a `toString` changes the table.
+#[test]
+fn properties_text_survives_a_to_string_that_changes_the_table() {
+    assert_fixture_parity_all_modes("PropertiesText", &[]);
+}
+
+/// A clone of a `Properties` or `Hashtable` holds the same mappings apart from the original.
+#[test]
+fn properties_and_hashtable_clones_are_apart() {
+    assert_fixture_parity_all_modes("PropertiesClone", &[]);
+}
+
+/// An entry of `Properties` answers as before after its mapping was removed.
+#[test]
+fn a_removed_properties_entry_keeps_its_key_and_value() {
+    assert_fixture_parity_all_modes("PropertiesEntryRemoved", &[]);
+}
+
+/// `removeAll` walks the set or its argument as the JVM does, so a `null` in either is refused or
+/// passed over alike.
+#[test]
+fn remove_all_meets_a_null_where_openjdk_does() {
+    assert_fixture_parity_all_modes("RemoveAllNull", &[]);
+}
+
+/// `Properties.load` reads backslashes, escapes and continuations as the JVM does, and refuses a
+/// malformed escape with its message.
+#[test]
+fn properties_load_escapes_match_openjdk() {
+    assert_fixture_parity_all_modes("PropertiesLoadEscapes", &[]);
+}
+
+/// An entry that has left a `Hashtable` answers as on the JVM.
+#[test]
+fn hashtable_removed_entry_matches_openjdk() {
+    assert_fixture_parity_all_modes("HashtableRemovedEntry", &[]);
+}
+
+/// `Vector.removeRange` refuses and accepts the ranges the JVM does.
+#[test]
+fn vector_remove_range_matches_openjdk() {
+    assert_fixture_parity_all_modes("VectorRemoveRange", &[]);
+}
+
+/// The calls of the small java.util set that part from OpenJDK 25, each by name: `copyOfRange` of a
+/// null array, `unread` with a bad range, a closed subclass stream, short and long arrays for a
+/// parallel `toArray`, and a closed standard input.
+#[test]
+fn small_java_util_calls_differ_from_openjdk_where_listed() {
+    let expected = [
+        "reader unread -1: ArrayIndexOutOfBoundsException",
+        "reader rest -1: qpXYZ",
+        "reader unread -5: ArrayIndexOutOfBoundsException",
+        "reader rest -5: qpXYZ",
+        "reader unread -2147483648: ArrayIndexOutOfBoundsException",
+        "reader rest -2147483648: qpXYZ",
+        "stream unread 0 -1: IndexOutOfBoundsException",
+        "stream unread 0 -1 rest: qpXYZ",
+        "stream unread -1 0: IndexOutOfBoundsException",
+        "stream unread -1 0 rest: qpXYZ",
+        "stream unread 3 0: IndexOutOfBoundsException",
+        "stream unread 3 0 rest: qpXYZ",
+        "stream unread -1 1: IndexOutOfBoundsException",
+        "stream unread -1 1 rest: qpXYZ",
+        "stream unread 0 9: IndexOutOfBoundsException",
+        "stream unread 0 9 rest: qpXYZ",
+        "stream unread 0 -2147483648: IndexOutOfBoundsException",
+        "stream unread 0 -2147483648 rest: qpXYZ",
+        "subclass closed: Bad file descriptor",
+        "subclass closed: Bad file descriptor",
+        "parallel list -3: IllegalStateException",
+        "parallel list -1: IllegalStateException",
+        "parallel list 2: 6",
+        "parallel hash set -3: IllegalStateException",
+        "parallel hash set -1: IllegalStateException",
+        "parallel hash set 2: 6",
+        "parallel linked set -3: IllegalStateException",
+        "parallel linked set -1: IllegalStateException",
+        "parallel linked set 2: 6",
+        "parallel tree set limit -3: IllegalStateException",
+        "parallel tree set limit -1: IllegalStateException",
+        "parallel tree set limit 2: 5",
+        "parallel distinct -3: IndexOutOfBoundsException",
+        "parallel distinct -1: IndexOutOfBoundsException",
+        "parallel distinct 2: 6",
+        "parallel distinct map -3: IndexOutOfBoundsException",
+        "parallel distinct map -1: IndexOutOfBoundsException",
+        "parallel distinct map 2: 6",
+        "parallel distinct sorted -3: IndexOutOfBoundsException",
+        "parallel distinct sorted -1: IndexOutOfBoundsException",
+        "parallel distinct sorted 2: 6",
+        "closed descriptor System.in.available: 0",
+        "closed descriptor System.in.read: Bad file descriptor",
+    ];
+    let (_workdir, program) = build_fixture_natively("SmallSetDifferences");
+    let run = |args: &[&str]| {
+        let out = Command::new(&program)
+            .args(args)
+            .test_output("SmallSetDifferences");
+        assert!(out.status.success(), "SmallSetDifferences failed: {out:?}");
+        String::from_utf8(out.stdout).expect("UTF-8 output")
+    };
+    assert_eq!(run(&[]).trim_end(), expected.join("\n"));
+    assert_eq!(
+        run(&["close"]).trim_end(),
+        "after System.in.close valid: false"
+    );
+}
+
+/// A null array is reported before the size of its copy.
+#[test]
+fn array_copy_of_null_matches_openjdk() {
+    assert_fixture_parity_all_modes("ArrayCopyOfNull", &[]);
+}
+
 /// `Properties.equals` asks the argument, its entries, the keys and the values what the JVM asks,
 /// and answers as the JVM does when a call throws or changes the table.
 #[test]
@@ -859,6 +1267,92 @@ fn hashtable_stays_consistent_when_a_callback_changes_it() {
     assert_eq!(
         run_fixture_natively("HashtableChanges", &[], &[]).trim_end(),
         "consistent, over 30 keys held: true, changed from inside: true"
+    );
+}
+
+/// Every method of `Hashtable` and `Properties` that searches, while the `equals` of a key or value
+/// changes the table, answers as a call made after mappings were added or removed does: `size()`
+/// counts the mappings, and a call ends also when `equals` changes the table every time, after the
+/// comparisons listed. The JVM's `Hashtable` breaks on this program, so the answers are fixed.
+#[test]
+fn a_search_survives_an_equals_that_changes_the_table() {
+    let output = run_fixture_natively("HashtableEqualsChanges", &[], &[]);
+    let expected = [
+        "1456 cases",
+        "Hashtable put back every time, refused: [compute d, compute null d, computeIfAbsent d, computeIfPresent d, computeIfPresent null d, containsKey d, entrySet contains b, entrySet contains d, entrySet remove b, entrySet remove d, get d, getOrDefault d, keySet contains d, keySet remove d, merge d, merge null d, put d, putIfAbsent d, remove d, remove other b, remove other d, remove value b, remove value d, replace d, replace other d, replace value d, values remove b, values remove d]",
+        "Hashtable add every time, refused: [values remove b, values remove d]",
+        "Hashtable grow every time, refused: [values remove b, values remove d]",
+        "Hashtable remove every time, refused: [values remove b, values remove d]",
+        "Hashtable clear and put every time, refused: [compute d, compute null d, computeIfAbsent d, computeIfPresent d, computeIfPresent null d, containsKey d, entrySet contains d, entrySet remove d, get d, getOrDefault d, keySet contains d, keySet remove d, merge d, merge null d, put d, putIfAbsent d, remove d, remove other b, remove other d, remove value d, replace d, replace other d, replace value d, values remove b, values remove d]",
+        "Properties put back every time, refused: [compute b, compute d, compute null b, compute null d, computeIfAbsent b, computeIfAbsent d, computeIfPresent b, computeIfPresent d, computeIfPresent null b, computeIfPresent null d, containsKey b, containsKey d, entrySet contains b, entrySet contains d, entrySet remove b, entrySet remove d, get b, get d, getOrDefault b, getOrDefault d, keySet contains b, keySet contains d, keySet remove b, keySet remove d, merge b, merge d, merge null b, merge null d, put b, put d, putIfAbsent b, putIfAbsent d, remove b, remove d, remove other b, remove other d, remove value b, remove value d, replace b, replace d, replace other b, replace other d, replace value b, replace value d, values remove b]",
+        "Properties add every time, refused: []",
+        "Properties grow every time, refused: []",
+        "Properties remove every time, refused: []",
+        "Properties clear and put every time, refused: [compute b, compute d, compute null b, compute null d, computeIfAbsent b, computeIfAbsent d, computeIfPresent b, computeIfPresent d, computeIfPresent null b, computeIfPresent null d, containsKey b, containsKey d, entrySet contains b, entrySet contains d, entrySet remove b, entrySet remove d, get b, get d, getOrDefault b, getOrDefault d, keySet contains b, keySet contains d, keySet remove b, keySet remove d, merge b, merge d, merge null b, merge null d, put b, put d, putIfAbsent b, putIfAbsent d, remove b, remove d, remove other b, remove other d, remove value b, remove value d, replace b, replace d, replace other b, replace other d, replace value b, replace value d, values remove b]",
+        "520 cases",
+        "Hashtable b: 1 comparisons, answers: [get, getOrDefault, containsKey, put, putIfAbsent, replace, replace value, replace other, remove, computeIfAbsent, computeIfPresent, computeIfPresent null, compute, compute null, merge, merge null, keySet contains, keySet remove]",
+        "Hashtable b: 16 comparisons, refused: [remove value, remove other, entrySet contains, entrySet remove]",
+        "Hashtable d: 16 comparisons, refused: [get, getOrDefault, containsKey, put, putIfAbsent, replace, replace value, replace other, remove, remove value, remove other, computeIfAbsent, computeIfPresent, computeIfPresent null, compute, compute null, merge, merge null, keySet contains, keySet remove, entrySet contains, entrySet remove]",
+        "Properties b: 16 comparisons, refused: [put, replace, replace value, replace other, remove, remove value, remove other, computeIfPresent, computeIfPresent null, compute, compute null, merge, merge null, keySet remove, entrySet contains, entrySet remove]",
+        "Properties b: 17 comparisons, refused: [putIfAbsent, computeIfAbsent]",
+        "Properties b: 32 comparisons, refused: [get, getOrDefault, containsKey, keySet contains]",
+        "Properties d: 16 comparisons, refused: [put, replace, replace value, replace other, remove, remove value, remove other, computeIfPresent, computeIfPresent null, compute, compute null, merge, merge null, keySet remove, entrySet contains, entrySet remove]",
+        "Properties d: 17 comparisons, refused: [putIfAbsent, computeIfAbsent]",
+        "Properties d: 32 comparisons, refused: [get, getOrDefault, containsKey, keySet contains]",
+    ];
+    assert_eq!(output.lines().collect::<Vec<_>>(), expected);
+}
+
+/// The `hashCode` and the views' `toString` of a `Hashtable` or `Properties` that a key or value
+/// changes, or that holds itself, and the calls made on a subclass and on keys, match the JVM's.
+#[test]
+fn hashtable_views_and_hash_code_survive_callbacks_as_on_openjdk() {
+    assert_fixture_parity_all_modes("HashtableCallbackChanges", &[]);
+}
+
+/// `equals` and `hashCode` of every set, map and list against one with a null or an element of
+/// another type answer or throw as on the JVM.
+#[test]
+fn collection_equals_takes_nulls_and_other_types_as_openjdk_does() {
+    assert_fixture_parity_all_modes("CollectionEqualsForeign", &[]);
+}
+
+/// The text of a `Hashtable` that holds itself, and the set of `stringPropertyNames`, match the JVM's.
+#[test]
+fn a_hashtable_holds_itself_as_openjdks_does() {
+    assert_fixture_parity_all_modes("HashtableHoldsItself", &[]);
+}
+
+/// A `Properties` search for a value answers as on the JVM when `equals` changes the table, with and
+/// without threads.
+#[test]
+fn properties_contains_answers_alike_with_and_without_threads() {
+    assert_fixture_parity_all_modes("PropertiesContainsChanges", &[]);
+    assert_fixture_parity_all_modes("PropertiesContainsThreads", &[]);
+}
+
+/// A key that a subclass's `rehash()` puts while it is being added is held once.
+#[test]
+fn a_rehash_that_puts_the_added_key_leaves_it_once() {
+    assert_eq!(
+        run_fixture_natively("HashtableRehashPuts", &[], &[]).trim_end(),
+        "48 cases"
+    );
+}
+
+/// After a `hashCode` that threw or grew the table, `Hashtable.hashCode` still sums the mappings,
+/// and `clone` compares no keys of a long chain.
+#[test]
+fn hashtable_callback_differences_are_as_recorded() {
+    assert_eq!(
+        run_fixture_natively("HashtableCallbackDifferences", &[], &[]).trim_end(),
+        "threw\n\
+         after the throw: 110\n\
+         grown during: 110, after: true\n\
+         cleared during, one place: true\n\
+         clone of 8: 8 keys, 8 hashCode, 28 equals\n\
+         clone of 9: 9 keys, 9 hashCode, 0 equals\n\
+         clone of 20000: 20000 keys, 20000 hashCode, 0 equals"
     );
 }
 
@@ -973,9 +1467,20 @@ fn collections_rotate_matches_openjdk() {
     assert_fixture_parity_all_modes("CollectionsRotate", &[]);
 }
 
+/// On the JVM a long `LinkedList` rotated by `Integer.MIN_VALUE` is in another order.
+#[test]
+fn a_rotation_by_any_distance_follows_the_documented_formula() {
+    assert_native_output_all_modes("RotateByExtremes", "0 wrong\n");
+}
+
 #[test]
 fn array_deque_iterator_remove_matches_openjdk() {
     assert_fixture_parity_all_modes("ArrayDequeIteratorRemove", &[]);
+}
+
+#[test]
+fn library_array_copies_match_openjdk_at_every_position() {
+    assert_fixture_parity_all_modes("ArrayCopies", &[]);
 }
 
 #[test]
@@ -1047,6 +1552,12 @@ fn random_sequences_match_openjdk() {
 #[test]
 fn stream_state_matches_openjdk() {
     assert_fixture_parity_all_modes("StreamState", &[]);
+}
+
+/// `Stream.toArray` refuses a generator's array of another length only where the JVM does.
+#[test]
+fn stream_to_array_matches_openjdk() {
+    assert_fixture_parity_all_modes("StreamToArray", &[]);
 }
 
 /// Each element passes through the stages in turn, short-circuits stop reading the source,
@@ -1500,7 +2011,9 @@ fn map_insertion_during_equals_differs_from_openjdk_where_intended() {
         "null {b=3, c=4}",
         "null {c=4, b=3}",
     ];
-    let gave_up = ["gave up {a=1, c=4}"; 7];
+    let mut gave_up = ["gave up {a=1, c=4}"; 7];
+    // What is put while putFirst runs goes to the front.
+    gave_up[5] = "gave up {c=4, a=1}";
     let mut expected = vec!["0 of 171 calls left the map broken".to_owned()];
     for (change, results) in [
         ("clear and put it", found),
@@ -1533,8 +2046,7 @@ fn linked_hash_map_moves_during_changes_match_openjdk() {
 
 /// Where the same calls part from OpenJDK 25 on purpose: an entry taken out of the map during the
 /// call is not linked back into the order, and the JVM leaves its map broken in all 192 such cases.
-/// What is added during `putFirst` goes to the end, where the JVM sends it to the front, and a
-/// `get` whose `hashCode` grows the table finds its key, where the JVM does not.
+/// A `get` whose `hashCode` grows the table finds its key, where the JVM does not.
 #[test]
 fn linked_hash_map_moves_differ_from_openjdk_where_intended() {
     let expected = [
@@ -1546,7 +2058,7 @@ fn linked_hash_map_moves_differ_from_openjdk_where_intended() {
         "putFirst, remove it: B size 2 [a=A, c=C] backward [c=C, a=A]",
         "putLast, clear and put: B size 1 [x=X] backward [x=X]",
         "set addLast, remove it: 1 [a] [a]",
-        "putFirst, put: B [b=new, a=A, c=C, x=X]",
+        "putFirst, put: B [b=new, x=X, a=A, c=C]",
         "get, hashCode grows: found",
     ];
     assert_eq!(
@@ -1616,6 +2128,105 @@ fn bounded_random_draws_match_openjdk() {
 }
 
 #[test]
+fn checked_wrappers_forward_and_properties_refuse_null() {
+    for fixture in ["CheckedForwarding", "PropertiesNullArguments"] {
+        assert_fixture_parity_all_modes(fixture, &[]);
+    }
+}
+
+#[test]
 fn random_calls_the_overridable_methods_openjdk_calls() {
     assert_fixture_parity_all_modes("RandomCalls", &[]);
+}
+
+#[test]
+fn copied_arrays_and_strings_match_the_jvm() {
+    assert_fixture_parity_all_modes("FreshCopies", &[]);
+}
+
+/// A collection at every allocation, in a debug build, which also fills the memory a copy is
+/// handed with a pattern.
+#[test]
+fn copies_show_no_old_memory_when_every_allocation_collects() {
+    assert_fixture_parity_all_modes("FreshCopies", &[("JRT_GC_STRESS", "1")]);
+}
+
+#[test]
+fn the_views_of_an_identity_map_go_by_identity_as_on_openjdk() {
+    assert_fixture_parity_all_modes("IdentityViews", &[]);
+}
+
+#[test]
+fn a_set_made_from_a_map_calls_the_map_as_on_openjdk() {
+    assert_fixture_parity_all_modes("SetFromMapCalls", &[]);
+}
+
+#[test]
+fn add_all_of_the_collection_itself_matches_openjdk() {
+    assert_fixture_parity_all_modes("AddAllItself", &[]);
+}
+
+#[test]
+fn sorted_map_views_have_the_collection_interfaces_of_openjdk() {
+    assert_fixture_parity_all_modes("SortedMapViewKinds", &[]);
+}
+
+/// Every bulk method with the collection itself or a view of it, for one group of families.
+fn bulk_self(group: &str) {
+    assert_fixture_parity_all_modes("BulkSelf", &[("FAMILIES", group)]);
+}
+
+#[test]
+fn bulk_methods_of_lists_given_their_own_views_match_openjdk() {
+    bulk_self("lists");
+}
+
+#[test]
+fn bulk_methods_of_queues_given_their_own_views_match_openjdk() {
+    bulk_self("deques");
+}
+
+#[test]
+fn bulk_methods_of_sets_given_their_own_views_match_openjdk() {
+    bulk_self("sets");
+}
+
+#[test]
+fn bulk_methods_of_maps_given_their_own_views_match_openjdk() {
+    bulk_self("maps");
+}
+
+#[test]
+fn reversed_lists_asked_to_change_nothing_match_openjdk() {
+    bulk_self("empty");
+}
+
+/// Where the JVM's walk of the source never ends.
+#[test]
+fn a_linked_deque_given_a_view_of_itself_stays_bounded() {
+    let out = run_fixture_natively("DequeViewsBounded", &[], &[]);
+    assert_eq!(
+        out,
+        "ConcurrentLinkedDeque 10 of 10\nLinkedBlockingDeque 10 of 10\n"
+    );
+}
+
+#[test]
+fn concat_binds_its_halves_when_openjdk_does() {
+    assert_fixture_parity_all_modes("ConcatBinding", &[]);
+}
+
+#[test]
+fn list_cursors_over_a_changed_list_match_openjdk() {
+    assert_fixture_parity_all_modes("ListCursorEdges", &[]);
+}
+
+#[test]
+fn an_array_list_compares_and_searches_as_openjdk_does() {
+    assert_fixture_parity_all_modes("ArrayListSearches", &[]);
+}
+
+#[test]
+fn a_list_changed_by_a_callback_answers_as_on_openjdk() {
+    assert_fixture_parity_all_modes("ListCallbackChanges", &[]);
 }

@@ -95,6 +95,7 @@ pub const RUNTIME_CLASSES: &[(&str, usize)] = &[
         offset_of!(RuntimeClassMetas, cloneable),
     ),
     ("[J", offset_of!(RuntimeClassMetas, long_array)),
+    ("[C", offset_of!(RuntimeClassMetas, char_array)),
     (
         "java/lang/IncompatibleClassChangeError",
         offset_of!(RuntimeClassMetas, icce),
@@ -509,7 +510,7 @@ mod tests {
             "GC_HEADER_SIZE",
             "LARGE_PREFIX_SIZE",
         ];
-        const OTHERS: [(&str, &str); 2] = [
+        const OTHERS: [(&str, &str); 3] = [
             // `write_field` itself.
             (
                 "runtime_writes.rs",
@@ -517,6 +518,11 @@ mod tests {
             ),
             // `Object.clone()` copies every field of an object of the same class.
             ("lib.rs", "(copy as *mut u8).add(header),"),
+            // The last word of a new string, which holds no field.
+            (
+                "gc.rs",
+                "unsafe { obj.cast::<u64>().add(words - 1).write(0) };",
+            ),
         ];
         let mut unknown = Vec::new();
         let mut seen = [false; OTHERS.len()];

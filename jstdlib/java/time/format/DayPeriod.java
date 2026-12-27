@@ -97,7 +97,8 @@ final class DayPeriod {
 
     boolean includes(long minuteOfDay) {
         if (start == end) {
-            return minuteOfDay == start;
+            // Midnight is both ends of the day, 00:00 and 24:00, as appendDayPeriodText documents.
+            return minuteOfDay == start || start == 0 && minuteOfDay == 1440;
         }
         return start < end ? minuteOfDay >= start && minuteOfDay < end : minuteOfDay >= start || minuteOfDay < end;
     }

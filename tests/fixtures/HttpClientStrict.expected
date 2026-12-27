@@ -1,0 +1,80 @@
+-- stray bytes on a pooled connection
+first: ok
+get: ok
+post: ok
+  peer [/a on 1, /b on 2, /c on 3, end of 1, end of 2]
+-- an answer that ends its connection
+/close-list: ok
+/h: ok
+/extra: ok
+/i: ok
+  peer [/close-list on 3, /h on 4, /extra on 4, /i on 5, end of 3, end of 4]
+-- an answer before the body is written
+length -1: ok
+  waited: false
+  cancelled: true
+  peer [/early on 6, end of 6]
+length 10: ok
+  waited: false
+  cancelled: true
+  peer [/early on 7, end of 7]
+-- an executor that drops the handler's task
+get: HttpTimeoutException: request timed out
+  peer [/d on 8, end of 8]
+-- a handler that returns no subscriber
+failed with NullPointerException
+-- an executor that runs each task twice
+get: ok
+  handled 1
+-- what never goes out
+https: IOException: https is not supported yet
+chunked alone: ok
+another coding: IllegalArgumentException: restricted header value: "Transfer-Encoding: gzip, chunked"
+a length: restricted header name: "Content-Length"
+own class GET X-A 1<CR><LF>X-B: 2: IllegalArgumentException: invalid header value: "1<CR><LF>X-B: 2"
+own class GET X A 1: IllegalArgumentException: invalid header name: "X A"
+own class GET X-A: 1: IllegalArgumentException: invalid header name: "X-A:"
+own class GET / HTTP/1.1 X-A 1: IllegalArgumentException: illegal method "GET / HTTP/1.1"
+own class GET Host a<CR><LF>b: IllegalArgumentException: invalid header value: "a<CR><LF>b"
+  peer [/t on 11]
+-- Host and Connection from the program
+two hosts: IllegalArgumentException: invalid header value: "Host: b"
+host 'a b': IllegalArgumentException: invalid header value: "Host: a b"
+host 'a/b': IllegalArgumentException: invalid header value: "Host: a/b"
+host 'a:x': IllegalArgumentException: invalid header value: "Host: a:x"
+host 'a:': IllegalArgumentException: invalid header value: "Host: a:"
+host 'a:70000': IllegalArgumentException: invalid header value: "Host: a:70000"
+host 'u@h': IllegalArgumentException: invalid header value: "Host: u@h"
+host '': IllegalArgumentException: invalid header value: "Host: "
+host '[::1': IllegalArgumentException: invalid header value: "Host: [::1"
+host '%4': IllegalArgumentException: invalid header value: "Host: %4"
+  peer []
+host 'example.test': ok
+host 'example.test:8080': ok
+host '[::1]:80': ok
+host 'a%41.b': ok
+  peer [/e on 12, Host: example.test, /e on 12, Host: example.test:8080, /e on 12, Host: [::1]:80, /e on 12, Host: a%41.b]
+close in a list: ok
+after it: ok
+  peer [/f on 12, /g on 13, end of 12]
+-- a quoted realm with escapes
+realm a"b\c
+asks: IOException: No credentials provided
+-- an answer after the body has gone unasked
+/late-continue: ok
+  peer [/late-continue on 15, body body]
+/late-answer: ok
+  peer [/late-answer on 16, body body]
+-- a short body before another request, unfinished at the limit
+/unfinished-still: HttpTimeoutException: request timed out
+/unfinished-slow: HttpTimeoutException: request timed out
+sendAsync: HttpTimeoutException
+-- a Location that cannot be used
+/to-99999: IOException
+/to-65536: IOException
+/to--1: IOException
+/to-a_b: IOException
+/to-nowhere: IOException
+/to-mail: 302
+-- onNext that throws from the program's own request, for lines
+  [next a, next b, error thrown by onNext, response failed: thrown by onNext]

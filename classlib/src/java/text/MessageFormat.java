@@ -20,21 +20,25 @@
 package java.text;
 
 import java.text.ParseException;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.Objects;
 
 /*
- * brolgac: date and time elements build their subformats through a Subformats object. The
- * compiler sends a constructor, applyPattern or static format call whose pattern is a constant
- * with no date or time element to the __jrt entries here (brolga-frontend's message_format.rs),
- * which pass the base Subformats. java.util.logging.Formatter calls __jrtFormatLogMessage, which
- * passes LogSubformats; every other entry passes DateSubformats. Date formatting is linked only
- * into a program that instantiates DateSubformats, or makes a Date and formats it. The constructors do not call
- * applyPattern, which a subclass could override; the JDK's do not either, by probe.
+ * brolgac: date, time, list and java.time elements build their subformats through a Subformats
+ * object. The compiler sends a constructor, applyPattern or static format call with a constant
+ * pattern to a __jrt entry (brolga-frontend's message_format.rs): the base Subformats when the
+ * pattern has none of these elements, DateSubformats when it has only date or time. Every other
+ * entry passes FullSubformats, except java.util.logging.Formatter's __jrtFormatLogMessage, which
+ * passes LogSubformats. Each kind of formatting is linked only with the Subformats that builds it.
+ * The constructors do not call applyPattern, which a subclass could override; the JDK's do not
+ * either, by probe.
  */
 public class MessageFormat extends Format {
     private Locale locale = Locale.getDefault(Locale.Category.FORMAT);
@@ -48,11 +52,11 @@ public class MessageFormat extends Format {
 
     public MessageFormat(String template, Locale locale) {
         this.locale = locale;
-        applyPattern(template, new DateSubformats());
+        applyPattern(template, new FullSubformats());
     }
 
     public MessageFormat(String template) {
-        applyPattern(template, new DateSubformats());
+        applyPattern(template, new FullSubformats());
     }
 
     /** brolgac: {@code new MessageFormat(template)} with a constant date-free template. */
@@ -66,12 +70,28 @@ public class MessageFormat extends Format {
         applyPattern(template, new Subformats());
     }
 
+    /** brolgac: {@code new MessageFormat(template)} with date or time the only such elements. */
+    MessageFormat(String template, Boolean dates) {
+        applyPattern(template, new DateSubformats());
+    }
+
+    /** brolgac: the same with a locale. */
+    MessageFormat(String template, Locale locale, Boolean dates) {
+        this.locale = locale;
+        applyPattern(template, new DateSubformats());
+    }
+
     private MessageFormat(String template, Locale locale, Subformats subformats) {
         this.locale = locale;
         applyPattern(template, subformats);
     }
 
     public void applyPattern(String template) {
+        applyPattern(template, new FullSubformats());
+    }
+
+    /** brolgac: {@code applyPattern(template)} with date or time the only such elements. */
+    public void __jrtApplyDatePattern(String template) {
         applyPattern(template, new DateSubformats());
     }
 
@@ -121,8 +141,11 @@ public class MessageFormat extends Format {
         }
         maxOffset = argCount - 1;
         maxArgumentIndex = maxArg;
-        // Set with the formats, so a pattern that fails to parse leaves the old pair.
-        this.subformats = subformats;
+        // Set with the formats, so a pattern that fails to parse leaves the old pair. A callback may
+        // apply a pattern while a format still needs what the old one did (MessageReentry).
+        if (this.subformats == null || subformats.rank() >= this.subformats.rank()) {
+            this.subformats = subformats;
+        }
     }
 
     @Override
@@ -143,7 +166,8 @@ public class MessageFormat extends Format {
         if (this == object) {
             return true;
         }
-        if (!(object instanceof MessageFormat)) {
+        // A subclass's instance is not equal to a MessageFormat, by probe (fixture MessageLeaks).
+        if (object == null || getClass() != object.getClass()) {
             return false;
         }
         MessageFormat format = (MessageFormat) object;
@@ -157,7 +181,12 @@ public class MessageFormat extends Format {
                 return false;
             }
         }
-        return locale.equals(format.locale)
+        // A custom format of this message is handed the other's subformats (MessageTransfer). Only a
+        // setter brings one in, and it sets exposed; reading it here links no date formatting.
+        if (exposed != null && !(format.subformats instanceof FullSubformats)) {
+            format.subformats = exposed;
+        }
+        return Objects.equals(locale, format.locale)
                 && Arrays.equals(strings, format.strings)
                 && Arrays.equals(formats, format.formats);
     }
@@ -338,10 +367,17 @@ public class MessageFormat extends Format {
                 .toString();
     }
 
+    /** brolgac: {@code format(template, objects)} with date or time the only such elements. */
+    public static String __jrtFormatDates(String template, Object... objects) {
+        return new MessageFormat(template, (Boolean) null).format(objects, new StringBuffer(), new FieldPosition(0))
+                .toString();
+    }
+
     /**
      * brolgac: {@code format(template, objects)} for a log message, which is read at run time but
-     * should not link date formatting into every program that logs. A date or time element throws
-     * {@code UnsupportedOperationException}; a plain element given a {@code Date} still formats it.
+     * should not link date or list formatting into every program that logs. A date, time, list or
+     * java.time element throws {@code UnsupportedOperationException}; a plain element given a
+     * {@code Date} still formats it.
      */
     public static String __jrtFormatLogMessage(String template, Object... objects) {
         return new MessageFormat(template, Locale.getDefault(Locale.Category.FORMAT), new LogSubformats())
@@ -350,13 +386,19 @@ public class MessageFormat extends Format {
 
     /**
      * brolgac: a subformat that leaves this object can be changed, such as a choice format given a
-     * pattern with a date element, so the nested patterns may need date subformats from then on.
+     * pattern with a date or list element, so the nested patterns may need more from then on.
      */
     private void exposeSubformats() {
-        if (!(subformats instanceof DateSubformats)) {
-            subformats = new DateSubformats();
+        if (exposed == null) {
+            exposed = new ExposedSubformats();
+        }
+        if (!(subformats instanceof FullSubformats)) {
+            subformats = exposed;
         }
     }
+
+    /** brolgac: set once a subformat has entered or left a message by a setter or a getter. */
+    private static Subformats exposed;
 
     public Format[] getFormats() {
         exposeSubformats();
@@ -410,35 +452,42 @@ public class MessageFormat extends Format {
             return new Object[0];
         }
         ParsePosition internalPos = new ParsePosition(0);
-        int offset = position.getIndex();
+        // The fields, not the methods: an override never runs, by probe (fixture MessageReentry).
+        int offset = position.currentPosition;
         Object[] result = new Object[maxArgumentIndex + 1];
         for (int i = 0; i <= maxOffset; i++) {
             String sub = strings[i];
             if (!string.startsWith(sub, offset)) {
-                position.setErrorIndex(offset);
+                position.errorIndex = offset;
                 return null;
             }
             offset += sub.length();
             Object parse;
             Format format = formats[i];
             if (format == null) {
-                if (i + 1 < strings.length) {
-                    int next = string.indexOf(strings[i + 1], offset);
+                // With no text up to the next element, the argument takes the rest (MessageParsing).
+                int next = string.length();
+                if (i + 1 < strings.length && !strings[i + 1].isEmpty()) {
+                    next = string.indexOf(strings[i + 1], offset);
                     if (next == -1) {
-                        position.setErrorIndex(offset);
+                        position.errorIndex = offset;
                         return null;
                     }
-                    parse = string.substring(offset, next);
-                    offset = next;
-                } else {
-                    parse = string.substring(offset);
-                    offset = string.length();
                 }
+                String text = string.substring(offset, next);
+                offset = next;
+                // What format() writes for a missing argument sets nothing (MessageParsing).
+                if (text.equals("{" + argumentNumbers[i] + "}")) {
+                    continue;
+                }
+                parse = text;
             } else {
                 internalPos.setIndex(offset);
                 parse = format.parseObject(string, internalPos);
-                if (internalPos.getErrorIndex() != -1) {
-                    position.setErrorIndex(offset);
+                // As the documentation has it, a failure leaves the index; the error index does not
+                // tell (MessageParsePositions).
+                if (internalPos.getIndex() == offset) {
+                    position.errorIndex = offset;
                     return null;
                 }
                 offset = internalPos.getIndex();
@@ -448,12 +497,12 @@ public class MessageFormat extends Format {
         if (maxOffset + 1 < strings.length) {
             String sub = strings[maxOffset + 1];
             if (!string.startsWith(sub, offset)) {
-                position.setErrorIndex(offset);
+                position.errorIndex = offset;
                 return null;
             }
             offset += sub.length();
         }
-        position.setIndex(offset);
+        position.currentPosition = offset;
         return result;
     }
 
@@ -537,38 +586,45 @@ public class MessageFormat extends Format {
         String type = parts[1].trim();
         String untrimmed = parts.length > 2 ? parts[2] : "";
         String style = untrimmed.trim();
-        switch (type.toLowerCase(Locale.ROOT)) {
+        // Keywords match upper-cased, by probe (fixture MessageTypes).
+        String keyword = type.toUpperCase(Locale.ROOT);
+        switch (keyword) {
             case "":
                 return null;
-            case "number":
-                switch (style.toLowerCase(Locale.ROOT)) {
+            case "NUMBER":
+                switch (style.toUpperCase(Locale.ROOT)) {
                     case "":
                         return NumberFormat.getInstance(locale);
-                    case "currency":
+                    case "CURRENCY":
                         return NumberFormat.getCurrencyInstance(locale);
-                    case "percent":
+                    case "PERCENT":
                         return NumberFormat.getPercentInstance(locale);
-                    case "integer":
+                    case "INTEGER":
                         return NumberFormat.getIntegerInstance(locale);
+                    case "COMPACT_SHORT":
+                    case "COMPACT_LONG":
+                        // CompactNumberFormat is not in the library (fixture MessageCompact).
+                        throw new UnsupportedOperationException(
+                                style.toLowerCase(Locale.ROOT) + " number style in MessageFormat");
                     default:
                         // A pattern keeps its blanks (fixture MessagePatterns).
                         return new DecimalFormat(untrimmed, DecimalFormatSymbols.getInstance(locale));
                 }
-            case "choice":
+            case "CHOICE":
                 try {
-                    return new ChoiceFormat(untrimmed);
+                    return new ChoiceFormat(untrimmed, (Void) null);
                 } catch (IllegalArgumentException e) {
                     throw new IllegalArgumentException("Choice pattern incorrect: " + style, e);
                 }
-            case "date":
-            case "time":
+            case "DATE":
+            case "TIME":
                 // A custom pattern keeps its blanks; only the style keywords are matched trimmed.
-                return subformats.date(type.equalsIgnoreCase("date"), untrimmed, locale);
-            case "list":
-                // brolgac: there is no ListFormat.
-                throw new UnsupportedOperationException(type + " formats in MessageFormat");
+                return subformats.date(keyword.equals("DATE"), untrimmed, locale);
             default:
-                throw new IllegalArgumentException("unknown format type: " + type);
+                if (!isNewerType(keyword)) {
+                    throw new IllegalArgumentException("unknown format type: " + type);
+                }
+                return subformats.newer(keyword, untrimmed, locale);
         }
     }
 
@@ -588,16 +644,9 @@ public class MessageFormat extends Format {
         }
     }
 
+    // The documentation keeps the subformats that are there (fixture MessageSetLocale).
     public void setLocale(Locale locale) {
         this.locale = locale;
-        for (int i = 0; i <= maxOffset; i++) {
-            Format format = formats[i];
-            if (format instanceof DecimalFormat) {
-                formats[i] = new DecimalFormat(((DecimalFormat) format).toPattern(),
-                        new DecimalFormatSymbols(locale));
-            }
-
-        }
     }
 
     private String decodeDecimalFormat(StringBuffer buffer, Format format) {
@@ -658,10 +707,11 @@ public class MessageFormat extends Format {
         pattern.writeTo(buffer);
     }
 
-    // brolgac: what the API documentation says the hash is made from.
+    // brolgac: from toPattern, as documented. It needs a locale; without one the JVM's hash is that
+    // of the literal texts (fixture FormatNulls).
     @Override
     public int hashCode() {
-        return toPattern().hashCode();
+        return locale == null ? String.join("", strings).hashCode() : toPattern().hashCode();
     }
 
     /** The text of the JVM's (fixture MessagePatterns); a locale with no display name here shows its id. */
@@ -680,17 +730,22 @@ public class MessageFormat extends Format {
 
     /**
      * brolgac: builds the subformats of date and time elements. This base builds none: it is
-     * passed only for a pattern the compiler found has no such element, nested patterns included.
-     * A date element can still arrive through a choice subformat that a custom Format.equals
-     * changes; that throws UnsupportedOperationException.
+     * passed only for a pattern the compiler found has no such element, nested patterns included,
+     * and a message whose subformats can be changed gets another (see exposeSubformats).
      */
     static class Subformats {
+        /** A higher rank builds every element a lower one does. */
+        int rank() {
+            return 0;
+        }
+
         Format date(boolean date, String style, Locale locale) {
-            // A choice subformat changed through a custom Format.equals; exposeSubformats covers
-            // every other way a subformat leaves or enters a message.
-            throw new UnsupportedOperationException((date ? "date" : "time")
-                    + " elements in a message whose constant pattern has none; build the message"
-                    + " from a pattern that is not a constant");
+            throw new AssertionError("a date element in a date-free message");
+        }
+
+        /** The format of a list or java.time element. */
+        Format newer(String type, String style, Locale locale) {
+            throw new AssertionError("a list or java.time element where none can be");
         }
 
         /** What a date format is given for {@code date}. */
@@ -710,6 +765,12 @@ public class MessageFormat extends Format {
         Format date(boolean date, String style, Locale locale) {
             throw new UnsupportedOperationException(
                     (date ? "date" : "time") + " elements in log messages; format the date before logging it");
+        }
+
+        @Override
+        Format newer(String type, String style, Locale locale) {
+            throw new UnsupportedOperationException(
+                    type.toLowerCase(Locale.ROOT) + " elements in log messages; format the value before logging it");
         }
 
         /**
@@ -737,24 +798,29 @@ public class MessageFormat extends Format {
     }
 
     /** brolgac: builds date and time subformats as the MessageFormat API docs specify. */
-    static final class DateSubformats extends Subformats {
+    static class DateSubformats extends Subformats {
+        @Override
+        int rank() {
+            return 1;
+        }
+
         @Override
         Format date(boolean date, String style, Locale locale) {
             int named;
-            switch (style.trim().toLowerCase(Locale.ROOT)) {
+            switch (style.trim().toUpperCase(Locale.ROOT)) {
                 case "":
                     named = DateFormat.DEFAULT;
                     break;
-                case "short":
+                case "SHORT":
                     named = DateFormat.SHORT;
                     break;
-                case "medium":
+                case "MEDIUM":
                     named = DateFormat.MEDIUM;
                     break;
-                case "long":
+                case "LONG":
                     named = DateFormat.LONG;
                     break;
-                case "full":
+                case "FULL":
                     named = DateFormat.FULL;
                     break;
                 default:
@@ -762,6 +828,130 @@ public class MessageFormat extends Format {
             }
             return date ? DateFormat.getDateInstance(named, locale) : DateFormat.getTimeInstance(named, locale);
         }
+    }
+
+    /** brolgac: the subformats of a pattern that is not a constant, which may name any type. */
+    static final class FullSubformats extends DateSubformats {
+        /** A choice format taken from such a message may be set in any other (MessageTransfer). */
+        FullSubformats() {
+            keepNewerTypes();
+        }
+
+        @Override
+        int rank() {
+            return 3;
+        }
+
+        @Override
+        Format newer(String type, String style, Locale locale) {
+            return new NewerFormats().create(type, style, locale);
+        }
+    }
+
+    /**
+     * brolgac: the subformats of a constant-pattern message once its subformats are exposed. A
+     * list or java.time element can then only come from a choice format that the program made or
+     * changed, or that left a message which builds them; either sets programTypes.
+     */
+    static final class ExposedSubformats extends DateSubformats {
+        @Override
+        int rank() {
+            return 2;
+        }
+
+        @Override
+        Format newer(String type, String style, Locale locale) {
+            NewerTypes types = programTypes;
+            return types != null ? types.create(type, style, locale) : super.newer(type, style, locale);
+        }
+    }
+
+    /** brolgac: set where a choice format may come to hold a list or java.time element. */
+    private static NewerTypes programTypes;
+
+    static void keepNewerTypes() {
+        if (programTypes == null) {
+            programTypes = new NewerFormats();
+        }
+    }
+
+    /** brolgac: builds the format of a list or java.time element. */
+    interface NewerTypes {
+        Format create(String type, String style, Locale locale);
+    }
+
+    /** brolgac: the list and java.time formats of the MessageFormat API docs' table. */
+    static final class NewerFormats implements NewerTypes {
+        @Override
+        public Format create(String type, String style, Locale locale) {
+            switch (type) {
+                case "LIST":
+                    ListFormat.Type kind = switch (style.trim().toUpperCase(Locale.ROOT)) {
+                        case "" -> ListFormat.Type.STANDARD;
+                        case "OR" -> ListFormat.Type.OR;
+                        case "UNIT" -> ListFormat.Type.UNIT;
+                        // The style as written, blanks included (fixture MessageTypes).
+                        default -> throw new IllegalArgumentException("Unexpected modifier for List: " + style);
+                    };
+                    return ListFormat.getInstance(locale, kind, ListFormat.Style.FULL);
+                case "DTF_DATE":
+                case "DTF_TIME":
+                case "DTF_DATETIME":
+                    return localized(type, style, locale).toFormat();
+                default:
+                    return predefined(type).toFormat();
+            }
+        }
+
+        private static DateTimeFormatter localized(String type, String style, Locale locale) {
+            FormatStyle named = switch (style.trim().toUpperCase(Locale.ROOT)) {
+                case "", "MEDIUM" -> FormatStyle.MEDIUM;
+                case "SHORT" -> FormatStyle.SHORT;
+                case "LONG" -> FormatStyle.LONG;
+                case "FULL" -> FormatStyle.FULL;
+                default -> null;
+            };
+            if (named == null) {
+                return DateTimeFormatter.ofPattern(style, locale);
+            }
+            DateTimeFormatter formatter = switch (type) {
+                case "DTF_DATE" -> DateTimeFormatter.ofLocalizedDate(named);
+                case "DTF_TIME" -> DateTimeFormatter.ofLocalizedTime(named);
+                default -> DateTimeFormatter.ofLocalizedDateTime(named);
+            };
+            return formatter.withLocale(locale);
+        }
+
+        private static DateTimeFormatter predefined(String type) {
+            return switch (type) {
+                case "BASIC_ISO_DATE" -> DateTimeFormatter.BASIC_ISO_DATE;
+                case "ISO_LOCAL_DATE" -> DateTimeFormatter.ISO_LOCAL_DATE;
+                case "ISO_OFFSET_DATE" -> DateTimeFormatter.ISO_OFFSET_DATE;
+                case "ISO_DATE" -> DateTimeFormatter.ISO_DATE;
+                case "ISO_LOCAL_TIME" -> DateTimeFormatter.ISO_LOCAL_TIME;
+                case "ISO_OFFSET_TIME" -> DateTimeFormatter.ISO_OFFSET_TIME;
+                case "ISO_TIME" -> DateTimeFormatter.ISO_TIME;
+                case "ISO_LOCAL_DATE_TIME" -> DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+                case "ISO_OFFSET_DATE_TIME" -> DateTimeFormatter.ISO_OFFSET_DATE_TIME;
+                case "ISO_ZONED_DATE_TIME" -> DateTimeFormatter.ISO_ZONED_DATE_TIME;
+                case "ISO_DATE_TIME" -> DateTimeFormatter.ISO_DATE_TIME;
+                case "ISO_ORDINAL_DATE" -> DateTimeFormatter.ISO_ORDINAL_DATE;
+                case "ISO_WEEK_DATE" -> DateTimeFormatter.ISO_WEEK_DATE;
+                case "ISO_INSTANT" -> DateTimeFormatter.ISO_INSTANT;
+                default -> DateTimeFormatter.RFC_1123_DATE_TIME;
+            };
+        }
+    }
+
+    /** Whether an upper-cased element type is list or one of the java.time types. */
+    private static boolean isNewerType(String type) {
+        return switch (type) {
+            case "LIST", "DTF_DATE", "DTF_TIME", "DTF_DATETIME", "BASIC_ISO_DATE", "ISO_LOCAL_DATE",
+                    "ISO_OFFSET_DATE", "ISO_DATE", "ISO_LOCAL_TIME", "ISO_OFFSET_TIME", "ISO_TIME",
+                    "ISO_LOCAL_DATE_TIME", "ISO_OFFSET_DATE_TIME", "ISO_ZONED_DATE_TIME", "ISO_DATE_TIME",
+                    "ISO_ORDINAL_DATE", "ISO_WEEK_DATE", "ISO_INSTANT", "RFC_1123_DATE_TIME" -> true;
+            default -> false;
+        };
     }
 
     public static class Field extends Format.Field {

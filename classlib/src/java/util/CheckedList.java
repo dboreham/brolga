@@ -19,6 +19,7 @@
  */
 package java.util;
 
+import java.util.function.UnaryOperator;
 class CheckedList<E> extends CheckedCollection<E> implements List<E> {
     private List<E> innerList;
 
@@ -46,6 +47,18 @@ class CheckedList<E> extends CheckedCollection<E> implements List<E> {
             items[i] = check(type, items[i]);
         }
         return innerList.addAll(index, Arrays.asList((E[]) items));
+    }
+
+    // brolgac: both reach the inner list; each replacement is checked before it is stored.
+    @Override
+    public void replaceAll(UnaryOperator<E> operator) {
+        Objects.requireNonNull(operator);
+        innerList.replaceAll(element -> check(type, operator.apply(element)));
+    }
+
+    @Override
+    public void sort(Comparator<? super E> comparator) {
+        innerList.sort(comparator);
     }
 
     @Override

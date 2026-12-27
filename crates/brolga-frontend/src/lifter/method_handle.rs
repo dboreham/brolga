@@ -18,7 +18,7 @@ use crate::{
     descriptor::{JvmType, MethodSignature, parse_field_descriptor, parse_method_descriptor},
     finding::{Finding, FindingKind},
     handles::{
-        self,
+        self, updaters,
         var_handles::{self, Access, Find, ViewAccess},
     },
     java_dialect::{
@@ -208,7 +208,7 @@ impl<'a> MethodLifter<'a> {
         let raw = if shape.segments.first() == Some(&true) {
             self.emit_either_call(bb, pc, call, args, &shape)?
         } else {
-            self.emit_held_call(bb, pc, call, args, &shape, 0)?
+            self.emit_held_call(bb, pc, call, args, &shape)?
         };
 
         Ok(match raw {
@@ -282,8 +282,51 @@ impl<'a> MethodLifter<'a> {
         pc: usize,
         site: ResolvedCallSite<'a>,
     ) -> Result<StepOutcome, FrontendError> {
-        let at = self.site_at(pc);
-        let owner = match self.handle_sites.var_finds.get(&at) {
+        let find = self.handle_sites.var_finds.get(&self.site_at(pc));
+        self.emit_field_find(
+            bb,
+            stack,
+            pc,
+            find,
+            var_handles::GENERATED_FIND,
+            var_handles::GENERATED_FIND_DESCRIPTOR,
+            site.args.clone(),
+        )
+    }
+
+    /// `newUpdater`, which a generated method of the same descriptor answers.
+    pub(super) fn lift_new_updater(
+        &mut self,
+        bb: &mut Ptr<BasicBlock>,
+        stack: &mut Vec<Value>,
+        pc: usize,
+        site: ResolvedCallSite<'a>,
+    ) -> Result<StepOutcome, FrontendError> {
+        let find = self.handle_sites.updater_finds.get(&self.site_at(pc));
+        self.emit_field_find(
+            bb,
+            stack,
+            pc,
+            find,
+            updaters::GENERATED_FIND,
+            &site.descriptor,
+            site.args.clone(),
+        )
+    }
+
+    /// The call that a lookup of a field becomes.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one call")]
+    fn emit_field_find(
+        &mut self,
+        bb: &mut Ptr<BasicBlock>,
+        stack: &mut Vec<Value>,
+        pc: usize,
+        find: Option<&Find>,
+        method: &str,
+        descriptor: &str,
+        args: Vec<Value>,
+    ) -> Result<StepOutcome, FrontendError> {
+        let owner = match find {
             Some(Find::Call(owner)) => owner,
             Some(Find::Lacking {
                 owner,
@@ -304,15 +347,8 @@ impl<'a> MethodLifter<'a> {
             }
             None => panic!("every lookup of a program class is planned"),
         };
-        let handle = self.emit_static(
-            bb,
-            pc,
-            owner,
-            var_handles::GENERATED_FIND,
-            var_handles::GENERATED_FIND_DESCRIPTOR,
-            site.args.clone(),
-        )?;
-        stack.extend(handle);
+        let made = self.emit_static(bb, pc, owner, method, descriptor, args)?;
+        stack.extend(made);
         Ok(StepOutcome::Continue)
     }
 
@@ -341,11 +377,12 @@ impl<'a> MethodLifter<'a> {
         };
         let (array, index) = (site.args[0], site.args[1]);
         if access.store {
-            let op = JavaViewStoreOp::new(self.ctx, kind, order, array, index, site.args[2]);
+            let bound = access.bound;
+            let op = JavaViewStoreOp::new(self.ctx, kind, order, bound, array, index, site.args[2]);
             op.get_operation().insert_at_back(bb, self.ctx);
         } else {
             let ty = site.ret_ty.expect("a load returns its value");
-            let op = JavaViewLoadOp::new(self.ctx, kind, order, array, index, ty);
+            let op = JavaViewLoadOp::new(self.ctx, kind, order, access.bound, array, index, ty);
             op.get_operation().insert_at_back(bb, self.ctx);
             stack.push(op.get_result(self.ctx));
         }
@@ -476,7 +513,8 @@ impl<'a> MethodLifter<'a> {
     }
 
     /// The call of a site whose first argument is a segment: the handle may hold its function,
-    /// or take it from that argument.
+    /// or take it from that argument. Each check is made once for both, so that a loop can reuse
+    /// what it loaded, and the two differ only in the call to C itself.
     fn emit_either_call(
         &mut self,
         bb: &mut Ptr<BasicBlock>,
@@ -485,9 +523,35 @@ impl<'a> MethodLifter<'a> {
         args: &[Value],
         shape: &CShape,
     ) -> Result<Option<Value>, FrontendError> {
+        // A handle that takes its function answers 0.
+        let held = self.emit_function(bb, pc, call)?;
         let takes = self
             .emit_virtual(bb, pc, "takesFunction", "()Z", vec![call])?
             .expect("takesFunction answers");
+
+        let symbol_bb = BasicBlock::new(self.ctx, None, vec![]);
+        let checked_bb = BasicBlock::new(self.ctx, None, vec![]);
+        for block in [symbol_bb, checked_bb] {
+            block.insert_at_back(self.func_region, self.ctx);
+        }
+        let branch = JavaCondBrOp::new(self.ctx, takes, symbol_bb, vec![], checked_bb, vec![]);
+        branch.get_operation().insert_at_back(*bb, self.ctx);
+        let mut cur = symbol_bb;
+        let descriptor = format!("(L{MEMORY_SEGMENT};)V");
+        self.emit_static(
+            &mut cur,
+            pc,
+            DOWNCALL_HANDLE,
+            "requireSymbol",
+            &descriptor,
+            vec![args[0]],
+        )?;
+        let out = JavaBrOp::new(self.ctx, checked_bb, vec![]);
+        out.get_operation().insert_at_back(cur, self.ctx);
+
+        *bb = checked_bb;
+        let passed = self.emit_arguments(bb, pc, args, shape, 0)?;
+
         let result = shape.signature.result.map(|c| self.c_value_type(c));
         let passed_bb = BasicBlock::new(self.ctx, None, vec![]);
         let held_bb = BasicBlock::new(self.ctx, None, vec![]);
@@ -499,23 +563,14 @@ impl<'a> MethodLifter<'a> {
         branch.get_operation().insert_at_back(*bb, self.ctx);
 
         let mut cur = passed_bb;
-        let function = self
-            .emit_static(
-                &mut cur,
-                pc,
-                DOWNCALL_HANDLE,
-                "passedFunction",
-                &format!("(L{MEMORY_SEGMENT};)J"),
-                vec![args[0]],
-            )?
-            .expect("passedFunction gives an address");
-        let library = InUse::Passed(args[0]);
-        let value = self.emit_c_call(&mut cur, pc, (function, library), args, shape, 1)?;
+        let target = (passed[0], InUse::Passed(args[0]));
+        let value = self.emit_c_call(&mut cur, pc, target, args, &passed[1..], shape, 1)?;
         let out = JavaBrOp::new(self.ctx, join_bb, value.into_iter().collect());
         out.get_operation().insert_at_back(cur, self.ctx);
 
         let mut cur = held_bb;
-        let value = self.emit_held_call(&mut cur, pc, call, args, shape, 0)?;
+        let target = (held, InUse::Held(call));
+        let value = self.emit_c_call(&mut cur, pc, target, args, &passed, shape, 0)?;
         let out = JavaBrOp::new(self.ctx, join_bb, value.into_iter().collect());
         out.get_operation().insert_at_back(cur, self.ctx);
 
@@ -531,25 +586,35 @@ impl<'a> MethodLifter<'a> {
         call: Value,
         args: &[Value],
         shape: &CShape,
-        first: usize,
     ) -> Result<Option<Value>, FrontendError> {
-        let function = self
-            .emit_virtual(bb, pc, "function", "()J", vec![call])?
-            .expect("function gives an address");
-        self.emit_c_call(bb, pc, (function, InUse::Held(call)), args, shape, first)
+        let function = self.emit_function(bb, pc, call)?;
+        let passed = self.emit_arguments(bb, pc, args, shape, 0)?;
+        let target = (function, InUse::Held(call));
+        self.emit_c_call(bb, pc, target, args, &passed, shape, 0)
     }
 
-    /// Calls C at `function` with the site's arguments from `first` on, each segment checked and
-    /// turned into its address in that order.
-    fn emit_c_call(
+    /// The address of the function the handle holds, checked.
+    fn emit_function(
         &mut self,
         bb: &mut Ptr<BasicBlock>,
         pc: usize,
-        (function, library): (Value, InUse),
+        call: Value,
+    ) -> Result<Value, FrontendError> {
+        Ok(self
+            .emit_virtual(bb, pc, "function", "()J", vec![call])?
+            .expect("function gives an address"))
+    }
+
+    /// What C gets for the site's arguments from `first` on: each segment checked and turned into
+    /// its address, in that order.
+    fn emit_arguments(
+        &mut self,
+        bb: &mut Ptr<BasicBlock>,
+        pc: usize,
         args: &[Value],
         shape: &CShape,
         first: usize,
-    ) -> Result<Option<Value>, FrontendError> {
+    ) -> Result<Vec<Value>, FrontendError> {
         let mut passed = Vec::with_capacity(args.len() - first);
         for (&arg, &segment) in args.iter().zip(&shape.segments).skip(first) {
             passed.push(if segment {
@@ -566,6 +631,24 @@ impl<'a> MethodLifter<'a> {
                 arg
             });
         }
+        Ok(passed)
+    }
+
+    /// Calls C at `function` with `passed`, which stands for the site's arguments from `first` on.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "The parts of one call site, as its two callers have them."
+    )]
+    fn emit_c_call(
+        &mut self,
+        bb: &mut Ptr<BasicBlock>,
+        pc: usize,
+        (function, library): (Value, InUse),
+        args: &[Value],
+        passed: &[Value],
+        shape: &CShape,
+        first: usize,
+    ) -> Result<Option<Value>, FrontendError> {
         // A callback runs Java during the call, which must not free what C uses. Every check has
         // been made, so nothing here throws.
         let mut held = Vec::new();
@@ -587,7 +670,7 @@ impl<'a> MethodLifter<'a> {
             result: shape.signature.result,
         };
         let result = signature.result.map(|c| self.c_value_type(c));
-        let op = JavaCCallOp::new(self.ctx, &signature, function, passed, result);
+        let op = JavaCCallOp::new(self.ctx, &signature, function, passed.to_vec(), result);
         op.get_operation().insert_at_back(*bb, self.ctx);
         let value = result.map(|_| op.get_operation().deref(self.ctx).get_result(0));
         for &what in held.iter().rev() {

@@ -4336,6 +4336,37 @@ fn a_move_says_when_what_it_brought_back_is_not_the_source() {
     }
 }
 
+/// `java.io.File` gives the name of the file it lists also on a volume that finds no file by the
+/// composed name, or another one. The JVM lists the composed name there (decision 0077), so there
+/// is no comparison with it. HFS+ has old Unicode tables, and Linux has none.
+#[test]
+fn a_listed_name_is_the_files_where_the_composed_one_is_not() {
+    let program = Program::compile("ListedNamesApart");
+    let volume = platform::Volume::small("HFS+");
+    let scratch = TempDir::new().expect("scratch dir");
+    let root = volume
+        .as_ref()
+        .map_or_else(|| scratch.path().to_owned(), platform::Volume::path);
+    let name = "true false
+listed true true
+canonical true true
+second true
+2 names true true
+folder true true true false
+";
+    let expected = format!("{name}{name}composed {}\n", volume.is_some());
+    for (number, (label, exe)) in program.executables.iter().enumerate() {
+        let folder = root.join(number.to_string());
+        fs::create_dir(&folder).expect("a folder on the volume");
+        let output = Command::new(exe)
+            .arg(&folder)
+            .env("LC_ALL", "C.UTF-8")
+            .test_output(label);
+        assert!(output.status.success(), "{label}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{label}");
+    }
+}
+
 /// A move to another volume keeps a file's resource fork, also when nobody may write the file, or
 /// fails and leaves the source and the target as they were (decision 0168). The JVM deletes the
 /// source of a fork that does not fit, so there is no comparison with it. The volumes are smaller
@@ -4403,9 +4434,13 @@ fn a_move_to_a_small_volume_keeps_the_resource_fork_or_the_source() {
                     assert_eq!(said, "failed\n", "{what}: {output:?}");
                     assert_eq!(fs::read(&source).expect("the source"), b"new", "{what}");
                     assert!(volume.resource_fork(&source) == *fork, "{what}: the fork");
-                    assert_eq!(names(&folder), before, "{what}");
+                    assert_eq!(names(&folder), before, "{what}: {output:?}");
                     if replaces {
-                        assert_eq!(fs::read(&target).expect("the target"), b"old", "{what}");
+                        assert_eq!(
+                            fs::read(&target).expect("the target"),
+                            b"old",
+                            "{what}: {output:?}"
+                        );
                         fs::remove_file(&target).expect("the target goes");
                     }
                     fs::remove_file(&source).expect("the source goes");

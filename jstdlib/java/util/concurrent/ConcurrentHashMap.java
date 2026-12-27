@@ -183,9 +183,11 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
         this(initialCapacity, DEFAULT_LOAD_FACTOR, 1);
     }
 
+    // Through putAll(), which a subclass may override (fixture CollectionConstructorCalls).
+    @SuppressWarnings("this-escape")
     public ConcurrentHashMap(Map<? extends K, ? extends V> m) {
         firstLength = lengthFor(m.size());
-        putEach(m);
+        putAll(m);
     }
 
     public ConcurrentHashMap(int initialCapacity, float loadFactor) {
@@ -752,6 +754,11 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
 
     @Override
     public V remove(Object key) {
+        return removeKey(key);
+    }
+
+    // What iterators remove by: a subclass's remove() is not called, as on the JVM.
+    private V removeKey(Object key) {
         Node<K, V> p = findForWrite(key, spread(key.hashCode()));
         if (p == null) {
             return null;
@@ -779,6 +786,29 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
 
     @Override
     public boolean replace(K key, V oldValue, V newValue) {
+        return replaceHeld(key, oldValue, newValue);
+    }
+
+    // As ConcurrentMap's default, without the calls a subclass could see.
+    @Override
+    public void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
+        Objects.requireNonNull(function);
+        var entries = new Traversal<Node<K, V>>(n -> n);
+        while (entries.hasNext()) {
+            Node<K, V> entry = entries.next();
+            K key = entry.key;
+            V value = entry.value;
+            while (!replaceHeld(key, value, function.apply(key, value))) {
+                Node<K, V> current = find(key, spread(key.hashCode()));
+                if (current == null) {
+                    break;
+                }
+                value = current.value;
+            }
+        }
+    }
+
+    private boolean replaceHeld(K key, V oldValue, V newValue) {
         if (key == null || oldValue == null || newValue == null) {
             throw new NullPointerException();
         }
@@ -983,7 +1013,7 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
     }
 
     /** A set of the keys, which can add keys when it has a value to map them to. */
-    public static final class KeySetView<K, V> extends AbstractSet<K> implements Serializable {
+    public static final class KeySetView<K, V> extends AbstractSet<K> implements Set<K>, Serializable {
         private final ConcurrentHashMap<K, V> map;
         private final V mappedValue;
 
@@ -1020,6 +1050,26 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
             return map.remove(o) != null;
         }
 
+        // This set is walked only for a larger set. Otherwise the argument is, and a null in it is
+        // refused (RemoveAllNull).
+        @Override
+        public boolean removeAll(Collection<?> c) {
+            Objects.requireNonNull(c);
+            if (map.size == 0) {
+                return false;
+            }
+            if (c instanceof Set<?> && c.size() > size()) {
+                return super.removeAll(c);
+            }
+            boolean changed = false;
+            for (Object key : c) {
+                if (map.remove(key) != null) {
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
         @Override
         public void clear() {
             map.clear();
@@ -1035,7 +1085,7 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
             if (mappedValue == null) {
                 throw new UnsupportedOperationException();
             }
-            return map.putIfAbsent(k, mappedValue) == null;
+            return map.put(k, mappedValue, true) == null;
         }
 
         @Override
@@ -1059,6 +1109,12 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
     }
 
     private final class Values extends AbstractCollection<V> {
+        // Refused even with nothing to add, as a JVM probe shows.
+        @Override
+        public boolean addAll(Collection<? extends V> c) {
+            throw new UnsupportedOperationException();
+        }
+
         @Override
         public int size() {
             return size;
@@ -1086,6 +1142,25 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
     }
 
     private final class Entries extends AbstractSet<Map.Entry<K, V>> {
+        // The sides are chosen as in the key set (EqualsReceiver, RemoveAllNull).
+        @Override
+        public boolean removeAll(Collection<?> c) {
+            Objects.requireNonNull(c);
+            if (ConcurrentHashMap.this.size == 0) {
+                return false;
+            }
+            if (c instanceof Set<?> && c.size() > size()) {
+                return super.removeAll(c);
+            }
+            boolean changed = false;
+            for (Object entry : c) {
+                if (remove(entry)) {
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
         @Override
         public int size() {
             return size;
@@ -1224,7 +1299,7 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
             if (returned == null) {
                 throw new IllegalStateException();
             }
-            ConcurrentHashMap.this.remove(returned.key);
+            ConcurrentHashMap.this.removeKey(returned.key);
             returned = null;
         }
 

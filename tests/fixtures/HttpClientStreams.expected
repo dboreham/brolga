@@ -1,0 +1,8 @@
+attachment; xfilename=a ! Bad Content-Disposition filename parameter in response
+attachment; filename="b"junk ! Bad Content-Disposition filename parameter in response
+attachment; x="; filename=y"; filename=z -> z
+attachment; filename="c	d" ! Prohibited Content-Disposition filename parameter: c	d
+attachment; filename="..\\..\\e" -> e
+attachment; filename="/" ! Prohibited Content-Disposition filename parameter: 
+attachment; filename ! Bad Content-Disposition filename parameter in response
+left 0

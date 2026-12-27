@@ -238,6 +238,17 @@ final class SequencedMapViews {
             return map.entrySet().iterator();
         }
 
+        // The view is equal to what the map's own entry set is (CollectionEqualsForeign).
+        @Override
+        public boolean equals(Object o) {
+            return map.entrySet().equals(o);
+        }
+
+        @Override
+        public int hashCode() {
+            return map.entrySet().hashCode();
+        }
+
         @Override
         public int size() {
             return map.size();

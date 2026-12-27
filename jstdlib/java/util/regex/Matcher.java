@@ -24,6 +24,10 @@ public final class Matcher implements MatchResult {
     private int keptEnd;
     /** Where the next find() starts. */
     private int searchFrom;
+    /** Where the last successful match since a reset ended, or 0. */
+    private int lastEnd;
+    /** Whether a match has been attempted since the last reset. */
+    private boolean attempted;
     /** Where appendReplacement copies from next. */
     private int appendFrom;
 
@@ -41,7 +45,7 @@ public final class Matcher implements MatchResult {
     public MatchResult toMatchResult() {
         String snapshot = spans == null ? null : text.toString();
         return new Snapshot(snapshot, spans == null ? null : spans.clone(), pattern.code.groupCount,
-                pattern.names());
+                pattern.names(), spans == null ? 0 : start(), spans == null ? 0 : end());
     }
 
     public Matcher usePattern(Pattern newPattern) {
@@ -63,9 +67,10 @@ public final class Matcher implements MatchResult {
     public Matcher reset() {
         machine.regionStart = 0;
         machine.regionEnd = text.length();
-        machine.previousEnd = 0;
         spans = null;
         searchFrom = 0;
+        lastEnd = 0;
+        attempted = false;
         appendFrom = 0;
         return this;
     }
@@ -87,12 +92,10 @@ public final class Matcher implements MatchResult {
     }
 
     private boolean anchored(boolean wholeRegion) {
-        machine.hitEnd = false;
-        machine.requireEnd = false;
+        begin(machine.regionStart);
         int end = machine.matchAt(machine.regionStart, wholeRegion);
         if (end < 0) {
-            spans = null;
-            return false;
+            return failed();
         }
         recordMatch();
         return true;
@@ -107,11 +110,9 @@ public final class Matcher implements MatchResult {
             spans = null;
             return false;
         }
-        machine.hitEnd = false;
-        machine.requireEnd = false;
+        begin(from);
         if (machine.findFrom(from) < 0) {
-            spans = null;
-            return false;
+            return failed();
         }
         recordMatch();
         return true;
@@ -123,8 +124,25 @@ public final class Matcher implements MatchResult {
         }
         reset();
         searchFrom = start;
-        machine.previousEnd = start;
         return find();
+    }
+
+    /**
+     * Sets up a match attempt from {@code from}. {@code \G} is where the last match ended; on the
+     * first attempt after a reset it is where this one starts (fixture GAnchor).
+     */
+    private void begin(int from) {
+        machine.hitEnd = false;
+        machine.requireEnd = false;
+        machine.previousEnd = attempted ? lastEnd : from;
+        attempted = true;
+    }
+
+    /** By probe, the next find() starts where the last match ended, also an empty one (GAnchor). */
+    private boolean failed() {
+        spans = null;
+        searchFrom = lastEnd;
+        return false;
     }
 
     private void recordMatch() {
@@ -137,7 +155,7 @@ public final class Matcher implements MatchResult {
         int start = spans[0];
         int end = spans[1];
         searchFrom = end == start ? end + 1 : end;
-        machine.previousEnd = end;
+        lastEnd = end;
     }
 
     public boolean hitEnd() {
@@ -168,7 +186,6 @@ public final class Matcher implements MatchResult {
         reset();
         machine.regionStart = start;
         machine.regionEnd = end;
-        machine.previousEnd = start;
         searchFrom = start;
         return this;
     }
@@ -396,7 +413,7 @@ public final class Matcher implements MatchResult {
     }
 
     public String replaceAll(String replacement) {
-        Objects.requireNonNull(replacement);
+        // Only a match reads the replacement, so null passes without one (fixture PlainSplit).
         return replaceAll(r -> replacement);
     }
 
@@ -439,13 +456,15 @@ public final class Matcher implements MatchResult {
 
     @Override
     public String toString() {
+        // By probe, nothing after usePattern, which forgets group 0 (fixture MatcherState).
+        String last = spans == null ? null : group();
         return "java.util.regex.Matcher[pattern=" + pattern + " region=" + regionStart() + "," + regionEnd()
-                + " lastmatch=" + (spans == null ? "" : group()) + "]";
+                + " lastmatch=" + (last == null ? "" : last) + "]";
     }
 
     /** What toMatchResult returns: the match frozen over a copy of the text. */
-    private record Snapshot(String text, int[] spans, int groupCount, Map<String, Integer> names)
-            implements MatchResult {
+    private record Snapshot(String text, int[] spans, int groupCount, Map<String, Integer> names,
+            int from, int to) implements MatchResult {
         private int[] matched(int group) {
             if (spans == null) {
                 throw new IllegalStateException("No match found");
@@ -458,7 +477,8 @@ public final class Matcher implements MatchResult {
 
         @Override
         public int start() {
-            return start(0);
+            matched(0);
+            return from;
         }
 
         @Override
@@ -468,7 +488,8 @@ public final class Matcher implements MatchResult {
 
         @Override
         public int end() {
-            return end(0);
+            matched(0);
+            return to;
         }
 
         @Override

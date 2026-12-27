@@ -20,7 +20,9 @@
 
 package java.io;
 
+import java.net.MalformedURLException;
 import java.net.URI;
+import java.net.URL;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -139,7 +141,7 @@ public class File implements Serializable, Comparable<File> {
         if (isInvalid()) {
             throw new IOException("Invalid file path");
         }
-        return RealPaths.canonical(getAbsolutePath());
+        return NativeFiles.composed(RealPaths.canonical(getAbsolutePath()));
     }
 
     public File getCanonicalFile() throws IOException {
@@ -195,7 +197,7 @@ public class File implements Serializable, Comparable<File> {
         if (isInvalid()) {
             return null;
         }
-        return NativeFiles.list(queryPath(), new int[1]);
+        return NativeFiles.composed(path, NativeFiles.list(queryPath(), new int[1]));
     }
 
     public String[] list(FilenameFilter filter) {
@@ -410,6 +412,17 @@ public class File implements Serializable, Comparable<File> {
         } catch (URISyntaxException e) {
             throw new AssertionError(e);
         }
+    }
+
+    /** Nothing is escaped, as the documentation of this deprecated method warns. */
+    @Deprecated
+    public URL toURL() throws MalformedURLException {
+        File absolute = getAbsoluteFile();
+        String name = absolute.path;
+        if (absolute.isDirectory() && !name.endsWith(separator)) {
+            name += separator;
+        }
+        return new URL("file", "", name);
     }
 
     public Path toPath() {

@@ -233,11 +233,33 @@ final class IntStages {
         }
 
         @Override
+        void push(IntReceiver r) {
+            if (isBarrier()) {
+                requireArraySize(up);
+            }
+            super.push(r);
+        }
+
+        /** An iterator refuses at its first step, not when it is made. */
+        @Override
+        Cursor cursor(IntReceiver r) {
+            Cursor cursor = super.cursor(r);
+            if (!(isBarrier())) {
+                return cursor;
+            }
+            return () -> {
+                requireArraySize(up);
+                return cursor.step();
+            };
+        }
+
+        @Override
         void pushNone(IntReceiver r) {
             if (!isBarrier()) {
                 up.pushNone(r);
                 return;
             }
+            requireArraySize(up);
             untaken = true;
             up.push(wrap(r));
         }

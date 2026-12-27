@@ -17,7 +17,8 @@ import subprocess
 import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-TESTS = ["inflater_calls", "gzip_and_inflater", "crafted_deflate"]
+TESTS = ["inflater_calls", "gzip_and_inflater", "crafted_deflate",
+         "inflater_stream_skip", "inflater_streams_answer_after_damage"]
 
 ENGINE = "jstdlib/brolga/internal/Inflate.java"
 TABLES = "jstdlib/brolga/internal/InflateTables.java"
@@ -85,12 +86,15 @@ MISTAKES = {
         "if ((value & 0xff) == value) {", "if (value != -1) {"),
     "gzip header: a negative count is read on": (GZIP,
         "(read <= 0 && emptyReadEnds)", "(read == 0 && emptyReadEnds)"),
-    "stream skip: no limit for one call": (STREAM, "n = Math.min(n, Integer.MAX_VALUE);", ""),
+    "stream skip: no limit for one call": (STREAM,
+        "long wanted = Math.min(n, Integer.MAX_VALUE);", "long wanted = n;"),
     "adapter: input count": (INFLATER,
         "bytesRead += remaining - open.availIn;", "bytesRead += remaining;"),
     "adapter: full output forgotten": (INFLATER,
         "case Inflate.Z_BUF_ERROR:\n                    outputFilled = written == len;",
         "case Inflate.Z_BUF_ERROR:\n                    outputFilled = false;"),
+    "adapter: damage forgets the full output before it": (INFLATER,
+        "case Inflate.Z_DATA_ERROR:\n", "case Inflate.Z_DATA_ERROR:\n                    outputFilled = false;\n"),
 }
 
 

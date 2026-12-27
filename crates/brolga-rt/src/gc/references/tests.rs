@@ -394,3 +394,22 @@ fn processing_waits_for_the_rescan_of_refused_pushes() {
 
     assert_eq!(get(reference), referent);
 }
+
+#[test]
+fn both_reference_lists_reduce_the_room_for_backing() {
+    for registered in [true, false] {
+        let mut state = GcState::new_const();
+        let list = if registered {
+            &mut state.references.registered
+        } else {
+            &mut state.references.pending
+        };
+        list.reserve_exact(73);
+        let bytes = list.capacity() * size_of::<*mut JrtObjectHeader>();
+        state.heap_max = bytes + 4096;
+        state.sample_tables();
+        assert_eq!(state.table_bytes, bytes);
+        assert!(state.may_acquire(4096));
+        assert!(!state.may_acquire(4097));
+    }
+}

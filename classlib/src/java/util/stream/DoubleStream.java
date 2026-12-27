@@ -169,7 +169,7 @@ public interface DoubleStream extends BaseStream<Double, DoubleStream> {
 
     static DoubleStream generate(DoubleSupplier s) {
         Objects.requireNonNull(s);
-        return new DoubleSources.Generate(s);
+        return new DoubleSources.Generate(s, -1);
     }
 
     static DoubleStream concat(DoubleStream a, DoubleStream b) {

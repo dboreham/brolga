@@ -12,8 +12,8 @@ use tempfile::TempDir;
 use super::common::{
     CachedJavac, JIT_STDLIB, assert_jit_cli_parity, classes_with_stdlib, collect_files_with_ext,
     compile_java_stages, compile_program_to_executable_with_opts, fixture, javac_command,
-    log_compile, runtime_staticlib, spawn_in_test, stdlib_classes, stdlib_dir, test_build,
-    workspace_root,
+    jit_arguments, log_compile, runtime_staticlib, spawn_in_test, stdlib_classes, stdlib_dir,
+    test_build, workspace_root,
 };
 use crate::{
     oracle,
@@ -164,9 +164,9 @@ fn jit_cache_runs_print_what_uncached_runs_print() {
         .output()
         .expect("failed to invoke java");
     let mut inputs = Vec::new();
-    collect_files_with_ext(stdlib_dir(), "class", &mut inputs);
     collect_files_with_ext(classes.path(), "class", &mut inputs);
     inputs.sort();
+    let inputs = jit_arguments(inputs);
 
     let run = |cache: Option<&Path>, env: &[(&str, &str)], label: &str| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_brolgac"));

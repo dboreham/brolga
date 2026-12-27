@@ -82,7 +82,13 @@ pub fn run(
     }
 
     let ctx = &mut Context::new();
-    let lifted = lift_program_with_library(ctx, None, class_binaries, entry_class)?;
+    let lifted = lift_program_with_library(
+        ctx,
+        None,
+        class_binaries,
+        brolga_frontend::KnownFacts::default(),
+        entry_class,
+    )?;
     let contents = Contents {
         wrong_analysis: WrongAnalysis::default(),
         resources: None,

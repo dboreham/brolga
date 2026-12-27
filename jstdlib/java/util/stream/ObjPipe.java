@@ -311,6 +311,14 @@ abstract class ObjPipe<T> extends Pipe implements Stream<T> {
         push(new Each<>(action));
     }
 
+    /**
+     * forEach(null) on this stage, which the JVM refuses at once. A source made from a spliterator
+     * hands the null on instead, so the spliterator decides (fixture StreamState).
+     */
+    void forEachNull() {
+        throw new NullPointerException();
+    }
+
     @Override
     public void forEachOrdered(Consumer<? super T> action) {
         forEach(action);
@@ -323,21 +331,36 @@ abstract class ObjPipe<T> extends Pipe implements Stream<T> {
     }
 
     @Override
-    @SuppressWarnings("SuspiciousSystemArraycopy")
+    @SuppressWarnings({"SuspiciousSystemArraycopy", "unchecked"})
     public <A> A[] toArray(IntFunction<A[]> generator) {
         linkTerminal();
         // The JVM calls the generator before it reads a source of known size, and after reading any
         // other, so only then does a missing generator wait for the source (fixture StreamState).
-        if (knownSize() >= 0) {
+        boolean sized = knownSize() >= 0;
+        if (sized) {
             Objects.requireNonNull(generator);
         }
         Object[] items = gather();
         A[] out = generator.apply(items.length);
+        // By probe (fixture StreamToArray), a longer array is refused only by a sequential stream of
+        // known size; otherwise its other slots are left as they were.
         if (out.length != items.length) {
-            throw new IllegalStateException(
-                    "Begin size " + items.length + " is not equal to fixed size " + out.length);
+            if (sized && (out.length < items.length || !isParallel())) {
+                throw new IllegalStateException(
+                        "Begin size " + items.length + " is not equal to fixed size " + out.length);
+            }
+            if (out.length < items.length) {
+                throw new IndexOutOfBoundsException("does not fit");
+            }
         }
-        System.arraycopy(items, 0, out, 0, items.length);
+        if (sized) {
+            // One store at a time, so a refused element is named as on the JVM.
+            for (int i = 0; i < items.length; i++) {
+                out[i] = (A) items[i];
+            }
+        } else {
+            System.arraycopy(items, 0, out, 0, items.length);
+        }
         return out;
     }
 

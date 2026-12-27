@@ -21,6 +21,9 @@ package java.util.stream;
 
 import java.util.Objects;
 import java.util.Spliterator;
+import java.util.function.DoubleSupplier;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -69,5 +72,23 @@ public final class StreamSupport {
             boolean parallel) {
         Objects.requireNonNull(supplier);
         return new DoubleSources.OfSpliterator(null, supplier, characteristics, parallel);
+    }
+
+    // The library's own sources of a known number of drawn values, for Random and
+    // SplittableRandom (fixture RandomStreamCharacteristics).
+    public static IntStream __jrtDrawnInts(IntSupplier draw, long size) {
+        return new IntSources.Generate(draw, size);
+    }
+
+    public static LongStream __jrtDrawnLongs(LongSupplier draw, long size) {
+        return new LongSources.Generate(draw, size);
+    }
+
+    public static DoubleStream __jrtDrawnDoubles(DoubleSupplier draw, long size) {
+        return new DoubleSources.Generate(draw, size);
+    }
+
+    public static <T> Stream<T> __jrtDrawn(Supplier<? extends T> draw, long size) {
+        return new ObjSources.Generate<>(draw, size);
     }
 }

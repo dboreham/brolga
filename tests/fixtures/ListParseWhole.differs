@@ -1,0 +1,720 @@
+< review <a> +'m' parse ParseException object null 1 1
+> review <a> +'m' parse <am> object <am> 3 -1
+< review <b> +'m' parse ParseException object null 1 1
+> review <b> +'m' parse <bm> object <bm> 3 -1
+< review <a><a> +'' parse ParseException object null 1 1
+> review <a><a> +'' parse <a><a> object <a><a> 5 -1
+< review <a><a> +'m' parse ParseException object null 1 1
+> review <a><a> +'m' parse <a><a> object <a><a> 5 -1
+< review <a><a> +'x' parse <a><a><x> object <a><a><x> 6 -1
+> review <a><a> +'x' parse <a><a> object <a><a> 5 -1
+< review <a><a> +'-' parse <a><a><-> object <a><a><-> 6 -1
+> review <a><a> +'-' parse <a><a> object <a><a> 5 -1
+< review <a><b> +'' parse ParseException object null 1 1
+> review <a><b> +'' parse <a><b> object <a><b> 5 -1
+< review <a><b> +'m' parse ParseException object null 1 1
+> review <a><b> +'m' parse <a><b> object <a><b> 5 -1
+< review <a><b> +'x' parse <a><b><x> object <a><b><x> 6 -1
+> review <a><b> +'x' parse <a><b> object <a><b> 5 -1
+< review <a><b> +'-' parse <a><b><-> object <a><b><-> 6 -1
+> review <a><b> +'-' parse <a><b> object <a><b> 5 -1
+< review <b><a> +'' parse ParseException object null 1 1
+> review <b><a> +'' parse <b><a> object <b><a> 5 -1
+< review <b><a> +'m' parse ParseException object null 1 1
+> review <b><a> +'m' parse <b><a> object <b><a> 5 -1
+< review <b><a> +'x' parse <b><a><x> object <b><a><x> 6 -1
+> review <b><a> +'x' parse <b><a> object <b><a> 5 -1
+< review <b><a> +'-' parse <b><a><-> object <b><a><-> 6 -1
+> review <b><a> +'-' parse <b><a> object <b><a> 5 -1
+< review <b><b> +'' parse ParseException object null 1 1
+> review <b><b> +'' parse <b><b> object <b><b> 5 -1
+< review <b><b> +'m' parse ParseException object null 1 1
+> review <b><b> +'m' parse <b><b> object <b><b> 5 -1
+< review <b><b> +'x' parse <b><b><x> object <b><b><x> 6 -1
+> review <b><b> +'x' parse <b><b> object <b><b> 5 -1
+< review <b><b> +'-' parse <b><b><-> object <b><b><-> 6 -1
+> review <b><b> +'-' parse <b><b> object <b><b> 5 -1
+< review <a><a><a> +'' parse <a><a><a> object <a><a><a> 6 -1
+> review <a><a><a> +'' parse <a><a> object <a><a> 5 -1
+< review <a><a><a> +'m' parse ParseException object null 1 1
+> review <a><a><a> +'m' parse <a><a> object <a><a> 5 -1
+< review <a><a><a> +'x' parse <a><a><ax> object <a><a><ax> 7 -1
+> review <a><a><a> +'x' parse <a><a> object <a><a> 5 -1
+< review <a><a><a> +'-' parse <a><a><a-> object <a><a><a-> 7 -1
+> review <a><a><a> +'-' parse <a><a> object <a><a> 5 -1
+< review <a><a><b> +'' parse <a><a><b> object <a><a><b> 6 -1
+> review <a><a><b> +'' parse <a><a> object <a><a> 5 -1
+< review <a><a><b> +'m' parse ParseException object null 1 1
+> review <a><a><b> +'m' parse <a><a> object <a><a> 5 -1
+< review <a><a><b> +'x' parse <a><a><bx> object <a><a><bx> 7 -1
+> review <a><a><b> +'x' parse <a><a> object <a><a> 5 -1
+< review <a><a><b> +'-' parse <a><a><b-> object <a><a><b-> 7 -1
+> review <a><a><b> +'-' parse <a><a> object <a><a> 5 -1
+< review <a><b><a> +'' parse <a><b><a> object <a><b><a> 6 -1
+> review <a><b><a> +'' parse <a><b> object <a><b> 5 -1
+< review <a><b><a> +'m' parse ParseException object null 1 1
+> review <a><b><a> +'m' parse <a><b> object <a><b> 5 -1
+< review <a><b><a> +'x' parse <a><b><ax> object <a><b><ax> 7 -1
+> review <a><b><a> +'x' parse <a><b> object <a><b> 5 -1
+< review <a><b><a> +'-' parse <a><b><a-> object <a><b><a-> 7 -1
+> review <a><b><a> +'-' parse <a><b> object <a><b> 5 -1
+< review <a><b><b> +'' parse <a><b><b> object <a><b><b> 6 -1
+> review <a><b><b> +'' parse <a><b> object <a><b> 5 -1
+< review <a><b><b> +'m' parse ParseException object null 1 1
+> review <a><b><b> +'m' parse <a><b> object <a><b> 5 -1
+< review <a><b><b> +'x' parse <a><b><bx> object <a><b><bx> 7 -1
+> review <a><b><b> +'x' parse <a><b> object <a><b> 5 -1
+< review <a><b><b> +'-' parse <a><b><b-> object <a><b><b-> 7 -1
+> review <a><b><b> +'-' parse <a><b> object <a><b> 5 -1
+< review <b><a><a> +'' parse <b><a><a> object <b><a><a> 6 -1
+> review <b><a><a> +'' parse <b><a> object <b><a> 5 -1
+< review <b><a><a> +'m' parse ParseException object null 1 1
+> review <b><a><a> +'m' parse <b><a> object <b><a> 5 -1
+< review <b><a><a> +'x' parse <b><a><ax> object <b><a><ax> 7 -1
+> review <b><a><a> +'x' parse <b><a> object <b><a> 5 -1
+< review <b><a><a> +'-' parse <b><a><a-> object <b><a><a-> 7 -1
+> review <b><a><a> +'-' parse <b><a> object <b><a> 5 -1
+< review <b><a><b> +'' parse <b><a><b> object <b><a><b> 6 -1
+> review <b><a><b> +'' parse <b><a> object <b><a> 5 -1
+< review <b><a><b> +'m' parse ParseException object null 1 1
+> review <b><a><b> +'m' parse <b><a> object <b><a> 5 -1
+< review <b><a><b> +'x' parse <b><a><bx> object <b><a><bx> 7 -1
+> review <b><a><b> +'x' parse <b><a> object <b><a> 5 -1
+< review <b><a><b> +'-' parse <b><a><b-> object <b><a><b-> 7 -1
+> review <b><a><b> +'-' parse <b><a> object <b><a> 5 -1
+< review <b><b><a> +'' parse <b><b><a> object <b><b><a> 6 -1
+> review <b><b><a> +'' parse <b><b> object <b><b> 5 -1
+< review <b><b><a> +'m' parse ParseException object null 1 1
+> review <b><b><a> +'m' parse <b><b> object <b><b> 5 -1
+< review <b><b><a> +'x' parse <b><b><ax> object <b><b><ax> 7 -1
+> review <b><b><a> +'x' parse <b><b> object <b><b> 5 -1
+< review <b><b><a> +'-' parse <b><b><a-> object <b><b><a-> 7 -1
+> review <b><b><a> +'-' parse <b><b> object <b><b> 5 -1
+< review <b><b><b> +'' parse <b><b><b> object <b><b><b> 6 -1
+> review <b><b><b> +'' parse <b><b> object <b><b> 5 -1
+< review <b><b><b> +'m' parse ParseException object null 1 1
+> review <b><b><b> +'m' parse <b><b> object <b><b> 5 -1
+< review <b><b><b> +'x' parse <b><b><bx> object <b><b><bx> 7 -1
+> review <b><b><b> +'x' parse <b><b> object <b><b> 5 -1
+< review <b><b><b> +'-' parse <b><b><b-> object <b><b><b-> 7 -1
+> review <b><b><b> +'-' parse <b><b> object <b><b> 5 -1
+< review <a><a><a><a> +'m' parse ParseException object null 1 1
+> review <a><a><a><a> +'m' parse <a><a><a><am> object <a><a><a><am> 9 -1
+< review <a><a><a><b> +'m' parse ParseException object null 1 1
+> review <a><a><a><b> +'m' parse <a><a><a><bm> object <a><a><a><bm> 9 -1
+< review <a><a><b><a> +'m' parse ParseException object null 1 1
+> review <a><a><b><a> +'m' parse <a><a><b><am> object <a><a><b><am> 9 -1
+< review <a><a><b><b> +'m' parse ParseException object null 1 1
+> review <a><a><b><b> +'m' parse <a><a><b><bm> object <a><a><b><bm> 9 -1
+< review <a><b><a><a> +'m' parse ParseException object null 1 1
+> review <a><b><a><a> +'m' parse <a><b><a><am> object <a><b><a><am> 9 -1
+< review <a><b><a><b> +'m' parse ParseException object null 1 1
+> review <a><b><a><b> +'m' parse <a><b><a><bm> object <a><b><a><bm> 9 -1
+< review <a><b><b><a> +'m' parse ParseException object null 1 1
+> review <a><b><b><a> +'m' parse <a><b><b><am> object <a><b><b><am> 9 -1
+< review <a><b><b><b> +'m' parse ParseException object null 1 1
+> review <a><b><b><b> +'m' parse <a><b><b><bm> object <a><b><b><bm> 9 -1
+< review <b><a><a><a> +'m' parse ParseException object null 1 1
+> review <b><a><a><a> +'m' parse <b><a><a><am> object <b><a><a><am> 9 -1
+< review <b><a><a><b> +'m' parse ParseException object null 1 1
+> review <b><a><a><b> +'m' parse <b><a><a><bm> object <b><a><a><bm> 9 -1
+< review <b><a><b><a> +'m' parse ParseException object null 1 1
+> review <b><a><b><a> +'m' parse <b><a><b><am> object <b><a><b><am> 9 -1
+< review <b><a><b><b> +'m' parse ParseException object null 1 1
+> review <b><a><b><b> +'m' parse <b><a><b><bm> object <b><a><b><bm> 9 -1
+< review <b><b><a><a> +'m' parse ParseException object null 1 1
+> review <b><b><a><a> +'m' parse <b><b><a><am> object <b><b><a><am> 9 -1
+< review <b><b><a><b> +'m' parse ParseException object null 1 1
+> review <b><b><a><b> +'m' parse <b><b><a><bm> object <b><b><a><bm> 9 -1
+< review <b><b><b><a> +'m' parse ParseException object null 1 1
+> review <b><b><b><a> +'m' parse <b><b><b><am> object <b><b><b><am> 9 -1
+< review <b><b><b><b> +'m' parse ParseException object null 1 1
+> review <b><b><b><b> +'m' parse <b><b><b><bm> object <b><b><b><bm> 9 -1
+< review <a><a><a><a><a> +'m' parse ParseException object null 1 1
+> review <a><a><a><a><a> +'m' parse <a><a><a><a><am> object <a><a><a><a><am> 11 -1
+< review <a><a><a><a><b> +'m' parse ParseException object null 1 1
+> review <a><a><a><a><b> +'m' parse <a><a><a><a><bm> object <a><a><a><a><bm> 11 -1
+< review <a><a><a><b><a> +'m' parse ParseException object null 1 1
+> review <a><a><a><b><a> +'m' parse <a><a><a><b><am> object <a><a><a><b><am> 11 -1
+< review <a><a><a><b><b> +'m' parse ParseException object null 1 1
+> review <a><a><a><b><b> +'m' parse <a><a><a><b><bm> object <a><a><a><b><bm> 11 -1
+< review <a><a><b><a><a> +'m' parse ParseException object null 1 1
+> review <a><a><b><a><a> +'m' parse <a><a><b><a><am> object <a><a><b><a><am> 11 -1
+< review <a><a><b><a><b> +'m' parse ParseException object null 1 1
+> review <a><a><b><a><b> +'m' parse <a><a><b><a><bm> object <a><a><b><a><bm> 11 -1
+< review <a><a><b><b><a> +'m' parse ParseException object null 1 1
+> review <a><a><b><b><a> +'m' parse <a><a><b><b><am> object <a><a><b><b><am> 11 -1
+< review <a><a><b><b><b> +'m' parse ParseException object null 1 1
+> review <a><a><b><b><b> +'m' parse <a><a><b><b><bm> object <a><a><b><b><bm> 11 -1
+< review <a><b><a><a><a> +'m' parse ParseException object null 1 1
+> review <a><b><a><a><a> +'m' parse <a><b><a><a><am> object <a><b><a><a><am> 11 -1
+< review <a><b><a><a><b> +'m' parse ParseException object null 1 1
+> review <a><b><a><a><b> +'m' parse <a><b><a><a><bm> object <a><b><a><a><bm> 11 -1
+< review <a><b><a><b><a> +'m' parse ParseException object null 1 1
+> review <a><b><a><b><a> +'m' parse <a><b><a><b><am> object <a><b><a><b><am> 11 -1
+< review <a><b><a><b><b> +'m' parse ParseException object null 1 1
+> review <a><b><a><b><b> +'m' parse <a><b><a><b><bm> object <a><b><a><b><bm> 11 -1
+< review <a><b><b><a><a> +'m' parse ParseException object null 1 1
+> review <a><b><b><a><a> +'m' parse <a><b><b><a><am> object <a><b><b><a><am> 11 -1
+< review <a><b><b><a><b> +'m' parse ParseException object null 1 1
+> review <a><b><b><a><b> +'m' parse <a><b><b><a><bm> object <a><b><b><a><bm> 11 -1
+< review <a><b><b><b><a> +'m' parse ParseException object null 1 1
+> review <a><b><b><b><a> +'m' parse <a><b><b><b><am> object <a><b><b><b><am> 11 -1
+< review <a><b><b><b><b> +'m' parse ParseException object null 1 1
+> review <a><b><b><b><b> +'m' parse <a><b><b><b><bm> object <a><b><b><b><bm> 11 -1
+< review <b><a><a><a><a> +'m' parse ParseException object null 1 1
+> review <b><a><a><a><a> +'m' parse <b><a><a><a><am> object <b><a><a><a><am> 11 -1
+< review <b><a><a><a><b> +'m' parse ParseException object null 1 1
+> review <b><a><a><a><b> +'m' parse <b><a><a><a><bm> object <b><a><a><a><bm> 11 -1
+< review <b><a><a><b><a> +'m' parse ParseException object null 1 1
+> review <b><a><a><b><a> +'m' parse <b><a><a><b><am> object <b><a><a><b><am> 11 -1
+< review <b><a><a><b><b> +'m' parse ParseException object null 1 1
+> review <b><a><a><b><b> +'m' parse <b><a><a><b><bm> object <b><a><a><b><bm> 11 -1
+< review <b><a><b><a><a> +'m' parse ParseException object null 1 1
+> review <b><a><b><a><a> +'m' parse <b><a><b><a><am> object <b><a><b><a><am> 11 -1
+< review <b><a><b><a><b> +'m' parse ParseException object null 1 1
+> review <b><a><b><a><b> +'m' parse <b><a><b><a><bm> object <b><a><b><a><bm> 11 -1
+< review <b><a><b><b><a> +'m' parse ParseException object null 1 1
+> review <b><a><b><b><a> +'m' parse <b><a><b><b><am> object <b><a><b><b><am> 11 -1
+< review <b><a><b><b><b> +'m' parse ParseException object null 1 1
+> review <b><a><b><b><b> +'m' parse <b><a><b><b><bm> object <b><a><b><b><bm> 11 -1
+< review <b><b><a><a><a> +'m' parse ParseException object null 1 1
+> review <b><b><a><a><a> +'m' parse <b><b><a><a><am> object <b><b><a><a><am> 11 -1
+< review <b><b><a><a><b> +'m' parse ParseException object null 1 1
+> review <b><b><a><a><b> +'m' parse <b><b><a><a><bm> object <b><b><a><a><bm> 11 -1
+< review <b><b><a><b><a> +'m' parse ParseException object null 1 1
+> review <b><b><a><b><a> +'m' parse <b><b><a><b><am> object <b><b><a><b><am> 11 -1
+< review <b><b><a><b><b> +'m' parse ParseException object null 1 1
+> review <b><b><a><b><b> +'m' parse <b><b><a><b><bm> object <b><b><a><b><bm> 11 -1
+< review <b><b><b><a><a> +'m' parse ParseException object null 1 1
+> review <b><b><b><a><a> +'m' parse <b><b><b><a><am> object <b><b><b><a><am> 11 -1
+< review <b><b><b><a><b> +'m' parse ParseException object null 1 1
+> review <b><b><b><a><b> +'m' parse <b><b><b><a><bm> object <b><b><b><a><bm> 11 -1
+< review <b><b><b><b><a> +'m' parse ParseException object null 1 1
+> review <b><b><b><b><a> +'m' parse <b><b><b><b><am> object <b><b><b><b><am> 11 -1
+< review <b><b><b><b><b> +'m' parse ParseException object null 1 1
+> review <b><b><b><b><b> +'m' parse <b><b><b><b><bm> object <b><b><b><b><bm> 11 -1
+< two closes <a><a><a> +'m' parse ParseException object null 1 1
+> two closes <a><a><a> +'m' parse <a><a><am> object <a><a><am> 7 -1
+< two closes <a><a><b> +'m' parse ParseException object null 1 1
+> two closes <a><a><b> +'m' parse <a><a><bm> object <a><a><bm> 7 -1
+< two closes <a><b><a> +'m' parse ParseException object null 1 1
+> two closes <a><b><a> +'m' parse <a><b><am> object <a><b><am> 7 -1
+< two closes <a><b><b> +'m' parse ParseException object null 1 1
+> two closes <a><b><b> +'m' parse <a><b><bm> object <a><b><bm> 7 -1
+< two closes <b><a><a> +'m' parse ParseException object null 1 1
+> two closes <b><a><a> +'m' parse <b><a><am> object <b><a><am> 7 -1
+< two closes <b><a><b> +'m' parse ParseException object null 1 1
+> two closes <b><a><b> +'m' parse <b><a><bm> object <b><a><bm> 7 -1
+< two closes <b><b><a> +'m' parse ParseException object null 1 1
+> two closes <b><b><a> +'m' parse <b><b><am> object <b><b><am> 7 -1
+< two closes <b><b><b> +'m' parse ParseException object null 1 1
+> two closes <b><b><b> +'m' parse <b><b><bm> object <b><b><bm> 7 -1
+< two closes <a><a><a><a> +'m' parse ParseException object null 1 1
+> two closes <a><a><a><a> +'m' parse <a><a><a><am> object <a><a><a><am> 9 -1
+< two closes <a><a><a><b> +'m' parse ParseException object null 1 1
+> two closes <a><a><a><b> +'m' parse <a><a><a><bm> object <a><a><a><bm> 9 -1
+< two closes <a><a><b><a> +'m' parse ParseException object null 1 1
+> two closes <a><a><b><a> +'m' parse <a><a><b><am> object <a><a><b><am> 9 -1
+< two closes <a><a><b><b> +'m' parse ParseException object null 1 1
+> two closes <a><a><b><b> +'m' parse <a><a><b><bm> object <a><a><b><bm> 9 -1
+< two closes <a><b><a><a> +'m' parse ParseException object null 1 1
+> two closes <a><b><a><a> +'m' parse <a><b><a><am> object <a><b><a><am> 9 -1
+< two closes <a><b><a><b> +'m' parse ParseException object null 1 1
+> two closes <a><b><a><b> +'m' parse <a><b><a><bm> object <a><b><a><bm> 9 -1
+< two closes <a><b><b><a> +'m' parse ParseException object null 1 1
+> two closes <a><b><b><a> +'m' parse <a><b><b><am> object <a><b><b><am> 9 -1
+< two closes <a><b><b><b> +'m' parse ParseException object null 1 1
+> two closes <a><b><b><b> +'m' parse <a><b><b><bm> object <a><b><b><bm> 9 -1
+< two closes <b><a><a><a> +'m' parse ParseException object null 1 1
+> two closes <b><a><a><a> +'m' parse <b><a><a><am> object <b><a><a><am> 9 -1
+< two closes <b><a><a><b> +'m' parse ParseException object null 1 1
+> two closes <b><a><a><b> +'m' parse <b><a><a><bm> object <b><a><a><bm> 9 -1
+< two closes <b><a><b><a> +'m' parse ParseException object null 1 1
+> two closes <b><a><b><a> +'m' parse <b><a><b><am> object <b><a><b><am> 9 -1
+< two closes <b><a><b><b> +'m' parse ParseException object null 1 1
+> two closes <b><a><b><b> +'m' parse <b><a><b><bm> object <b><a><b><bm> 9 -1
+< two closes <b><b><a><a> +'m' parse ParseException object null 1 1
+> two closes <b><b><a><a> +'m' parse <b><b><a><am> object <b><b><a><am> 9 -1
+< two closes <b><b><a><b> +'m' parse ParseException object null 1 1
+> two closes <b><b><a><b> +'m' parse <b><b><a><bm> object <b><b><a><bm> 9 -1
+< two closes <b><b><b><a> +'m' parse ParseException object null 1 1
+> two closes <b><b><b><a> +'m' parse <b><b><b><am> object <b><b><b><am> 9 -1
+< two closes <b><b><b><b> +'m' parse ParseException object null 1 1
+> two closes <b><b><b><b> +'m' parse <b><b><b><bm> object <b><b><b><bm> 9 -1
+< two closes <a><a><a><a><a> +'m' parse ParseException object null 1 1
+> two closes <a><a><a><a><a> +'m' parse <a><a><a><a><am> object <a><a><a><a><am> 11 -1
+< two closes <a><a><a><a><b> +'m' parse ParseException object null 1 1
+> two closes <a><a><a><a><b> +'m' parse <a><a><a><a><bm> object <a><a><a><a><bm> 11 -1
+< two closes <a><a><a><b><a> +'m' parse ParseException object null 1 1
+> two closes <a><a><a><b><a> +'m' parse <a><a><a><b><am> object <a><a><a><b><am> 11 -1
+< two closes <a><a><a><b><b> +'m' parse ParseException object null 1 1
+> two closes <a><a><a><b><b> +'m' parse <a><a><a><b><bm> object <a><a><a><b><bm> 11 -1
+< two closes <a><a><b><a><a> +'m' parse ParseException object null 1 1
+> two closes <a><a><b><a><a> +'m' parse <a><a><b><a><am> object <a><a><b><a><am> 11 -1
+< two closes <a><a><b><a><b> +'m' parse ParseException object null 1 1
+> two closes <a><a><b><a><b> +'m' parse <a><a><b><a><bm> object <a><a><b><a><bm> 11 -1
+< two closes <a><a><b><b><a> +'m' parse ParseException object null 1 1
+> two closes <a><a><b><b><a> +'m' parse <a><a><b><b><am> object <a><a><b><b><am> 11 -1
+< two closes <a><a><b><b><b> +'m' parse ParseException object null 1 1
+> two closes <a><a><b><b><b> +'m' parse <a><a><b><b><bm> object <a><a><b><b><bm> 11 -1
+< two closes <a><b><a><a><a> +'m' parse ParseException object null 1 1
+> two closes <a><b><a><a><a> +'m' parse <a><b><a><a><am> object <a><b><a><a><am> 11 -1
+< two closes <a><b><a><a><b> +'m' parse ParseException object null 1 1
+> two closes <a><b><a><a><b> +'m' parse <a><b><a><a><bm> object <a><b><a><a><bm> 11 -1
+< two closes <a><b><a><b><a> +'m' parse ParseException object null 1 1
+> two closes <a><b><a><b><a> +'m' parse <a><b><a><b><am> object <a><b><a><b><am> 11 -1
+< two closes <a><b><a><b><b> +'m' parse ParseException object null 1 1
+> two closes <a><b><a><b><b> +'m' parse <a><b><a><b><bm> object <a><b><a><b><bm> 11 -1
+< two closes <a><b><b><a><a> +'m' parse ParseException object null 1 1
+> two closes <a><b><b><a><a> +'m' parse <a><b><b><a><am> object <a><b><b><a><am> 11 -1
+< two closes <a><b><b><a><b> +'m' parse ParseException object null 1 1
+> two closes <a><b><b><a><b> +'m' parse <a><b><b><a><bm> object <a><b><b><a><bm> 11 -1
+< two closes <a><b><b><b><a> +'m' parse ParseException object null 1 1
+> two closes <a><b><b><b><a> +'m' parse <a><b><b><b><am> object <a><b><b><b><am> 11 -1
+< two closes <a><b><b><b><b> +'m' parse ParseException object null 1 1
+> two closes <a><b><b><b><b> +'m' parse <a><b><b><b><bm> object <a><b><b><b><bm> 11 -1
+< two closes <b><a><a><a><a> +'m' parse ParseException object null 1 1
+> two closes <b><a><a><a><a> +'m' parse <b><a><a><a><am> object <b><a><a><a><am> 11 -1
+< two closes <b><a><a><a><b> +'m' parse ParseException object null 1 1
+> two closes <b><a><a><a><b> +'m' parse <b><a><a><a><bm> object <b><a><a><a><bm> 11 -1
+< two closes <b><a><a><b><a> +'m' parse ParseException object null 1 1
+> two closes <b><a><a><b><a> +'m' parse <b><a><a><b><am> object <b><a><a><b><am> 11 -1
+< two closes <b><a><a><b><b> +'m' parse ParseException object null 1 1
+> two closes <b><a><a><b><b> +'m' parse <b><a><a><b><bm> object <b><a><a><b><bm> 11 -1
+< two closes <b><a><b><a><a> +'m' parse ParseException object null 1 1
+> two closes <b><a><b><a><a> +'m' parse <b><a><b><a><am> object <b><a><b><a><am> 11 -1
+< two closes <b><a><b><a><b> +'m' parse ParseException object null 1 1
+> two closes <b><a><b><a><b> +'m' parse <b><a><b><a><bm> object <b><a><b><a><bm> 11 -1
+< two closes <b><a><b><b><a> +'m' parse ParseException object null 1 1
+> two closes <b><a><b><b><a> +'m' parse <b><a><b><b><am> object <b><a><b><b><am> 11 -1
+< two closes <b><a><b><b><b> +'m' parse ParseException object null 1 1
+> two closes <b><a><b><b><b> +'m' parse <b><a><b><b><bm> object <b><a><b><b><bm> 11 -1
+< two closes <b><b><a><a><a> +'m' parse ParseException object null 1 1
+> two closes <b><b><a><a><a> +'m' parse <b><b><a><a><am> object <b><b><a><a><am> 11 -1
+< two closes <b><b><a><a><b> +'m' parse ParseException object null 1 1
+> two closes <b><b><a><a><b> +'m' parse <b><b><a><a><bm> object <b><b><a><a><bm> 11 -1
+< two closes <b><b><a><b><a> +'m' parse ParseException object null 1 1
+> two closes <b><b><a><b><a> +'m' parse <b><b><a><b><am> object <b><b><a><b><am> 11 -1
+< two closes <b><b><a><b><b> +'m' parse ParseException object null 1 1
+> two closes <b><b><a><b><b> +'m' parse <b><b><a><b><bm> object <b><b><a><b><bm> 11 -1
+< two closes <b><b><b><a><a> +'m' parse ParseException object null 1 1
+> two closes <b><b><b><a><a> +'m' parse <b><b><b><a><am> object <b><b><b><a><am> 11 -1
+< two closes <b><b><b><a><b> +'m' parse ParseException object null 1 1
+> two closes <b><b><b><a><b> +'m' parse <b><b><b><a><bm> object <b><b><b><a><bm> 11 -1
+< two closes <b><b><b><b><a> +'m' parse ParseException object null 1 1
+> two closes <b><b><b><b><a> +'m' parse <b><b><b><b><am> object <b><b><b><b><am> 11 -1
+< two closes <b><b><b><b><b> +'m' parse ParseException object null 1 1
+> two closes <b><b><b><b><b> +'m' parse <b><b><b><b><bm> object <b><b><b><b><bm> 11 -1
+< three closes <a><a><a><a> +'m' parse ParseException object null 1 1
+> three closes <a><a><a><a> +'m' parse <a><a><a><am> object <a><a><a><am> 9 -1
+< three closes <a><a><a><b> +'m' parse ParseException object null 1 1
+> three closes <a><a><a><b> +'m' parse <a><a><a><bm> object <a><a><a><bm> 9 -1
+< three closes <a><a><b><a> +'m' parse ParseException object null 1 1
+> three closes <a><a><b><a> +'m' parse <a><a><b><am> object <a><a><b><am> 9 -1
+< three closes <a><a><b><b> +'m' parse ParseException object null 1 1
+> three closes <a><a><b><b> +'m' parse <a><a><b><bm> object <a><a><b><bm> 9 -1
+< three closes <a><b><a><a> +'m' parse ParseException object null 1 1
+> three closes <a><b><a><a> +'m' parse <a><b><a><am> object <a><b><a><am> 9 -1
+< three closes <a><b><a><b> +'m' parse ParseException object null 1 1
+> three closes <a><b><a><b> +'m' parse <a><b><a><bm> object <a><b><a><bm> 9 -1
+< three closes <a><b><b><a> +'m' parse ParseException object null 1 1
+> three closes <a><b><b><a> +'m' parse <a><b><b><am> object <a><b><b><am> 9 -1
+< three closes <a><b><b><b> +'m' parse ParseException object null 1 1
+> three closes <a><b><b><b> +'m' parse <a><b><b><bm> object <a><b><b><bm> 9 -1
+< three closes <b><a><a><a> +'m' parse ParseException object null 1 1
+> three closes <b><a><a><a> +'m' parse <b><a><a><am> object <b><a><a><am> 9 -1
+< three closes <b><a><a><b> +'m' parse ParseException object null 1 1
+> three closes <b><a><a><b> +'m' parse <b><a><a><bm> object <b><a><a><bm> 9 -1
+< three closes <b><a><b><a> +'m' parse ParseException object null 1 1
+> three closes <b><a><b><a> +'m' parse <b><a><b><am> object <b><a><b><am> 9 -1
+< three closes <b><a><b><b> +'m' parse ParseException object null 1 1
+> three closes <b><a><b><b> +'m' parse <b><a><b><bm> object <b><a><b><bm> 9 -1
+< three closes <b><b><a><a> +'m' parse ParseException object null 1 1
+> three closes <b><b><a><a> +'m' parse <b><b><a><am> object <b><b><a><am> 9 -1
+< three closes <b><b><a><b> +'m' parse ParseException object null 1 1
+> three closes <b><b><a><b> +'m' parse <b><b><a><bm> object <b><b><a><bm> 9 -1
+< three closes <b><b><b><a> +'m' parse ParseException object null 1 1
+> three closes <b><b><b><a> +'m' parse <b><b><b><am> object <b><b><b><am> 9 -1
+< three closes <b><b><b><b> +'m' parse ParseException object null 1 1
+> three closes <b><b><b><b> +'m' parse <b><b><b><bm> object <b><b><b><bm> 9 -1
+< three closes <a><a><a><a><a> +'m' parse ParseException object null 1 1
+> three closes <a><a><a><a><a> +'m' parse <a><a><a><a><am> object <a><a><a><a><am> 11 -1
+< three closes <a><a><a><a><b> +'m' parse ParseException object null 1 1
+> three closes <a><a><a><a><b> +'m' parse <a><a><a><a><bm> object <a><a><a><a><bm> 11 -1
+< three closes <a><a><a><b><a> +'m' parse ParseException object null 1 1
+> three closes <a><a><a><b><a> +'m' parse <a><a><a><b><am> object <a><a><a><b><am> 11 -1
+< three closes <a><a><a><b><b> +'m' parse ParseException object null 1 1
+> three closes <a><a><a><b><b> +'m' parse <a><a><a><b><bm> object <a><a><a><b><bm> 11 -1
+< three closes <a><a><b><a><a> +'m' parse ParseException object null 1 1
+> three closes <a><a><b><a><a> +'m' parse <a><a><b><a><am> object <a><a><b><a><am> 11 -1
+< three closes <a><a><b><a><b> +'m' parse ParseException object null 1 1
+> three closes <a><a><b><a><b> +'m' parse <a><a><b><a><bm> object <a><a><b><a><bm> 11 -1
+< three closes <a><a><b><b><a> +'m' parse ParseException object null 1 1
+> three closes <a><a><b><b><a> +'m' parse <a><a><b><b><am> object <a><a><b><b><am> 11 -1
+< three closes <a><a><b><b><b> +'m' parse ParseException object null 1 1
+> three closes <a><a><b><b><b> +'m' parse <a><a><b><b><bm> object <a><a><b><b><bm> 11 -1
+< three closes <a><b><a><a><a> +'m' parse ParseException object null 1 1
+> three closes <a><b><a><a><a> +'m' parse <a><b><a><a><am> object <a><b><a><a><am> 11 -1
+< three closes <a><b><a><a><b> +'m' parse ParseException object null 1 1
+> three closes <a><b><a><a><b> +'m' parse <a><b><a><a><bm> object <a><b><a><a><bm> 11 -1
+< three closes <a><b><a><b><a> +'m' parse ParseException object null 1 1
+> three closes <a><b><a><b><a> +'m' parse <a><b><a><b><am> object <a><b><a><b><am> 11 -1
+< three closes <a><b><a><b><b> +'m' parse ParseException object null 1 1
+> three closes <a><b><a><b><b> +'m' parse <a><b><a><b><bm> object <a><b><a><b><bm> 11 -1
+< three closes <a><b><b><a><a> +'m' parse ParseException object null 1 1
+> three closes <a><b><b><a><a> +'m' parse <a><b><b><a><am> object <a><b><b><a><am> 11 -1
+< three closes <a><b><b><a><b> +'m' parse ParseException object null 1 1
+> three closes <a><b><b><a><b> +'m' parse <a><b><b><a><bm> object <a><b><b><a><bm> 11 -1
+< three closes <a><b><b><b><a> +'m' parse ParseException object null 1 1
+> three closes <a><b><b><b><a> +'m' parse <a><b><b><b><am> object <a><b><b><b><am> 11 -1
+< three closes <a><b><b><b><b> +'m' parse ParseException object null 1 1
+> three closes <a><b><b><b><b> +'m' parse <a><b><b><b><bm> object <a><b><b><b><bm> 11 -1
+< three closes <b><a><a><a><a> +'m' parse ParseException object null 1 1
+> three closes <b><a><a><a><a> +'m' parse <b><a><a><a><am> object <b><a><a><a><am> 11 -1
+< three closes <b><a><a><a><b> +'m' parse ParseException object null 1 1
+> three closes <b><a><a><a><b> +'m' parse <b><a><a><a><bm> object <b><a><a><a><bm> 11 -1
+< three closes <b><a><a><b><a> +'m' parse ParseException object null 1 1
+> three closes <b><a><a><b><a> +'m' parse <b><a><a><b><am> object <b><a><a><b><am> 11 -1
+< three closes <b><a><a><b><b> +'m' parse ParseException object null 1 1
+> three closes <b><a><a><b><b> +'m' parse <b><a><a><b><bm> object <b><a><a><b><bm> 11 -1
+< three closes <b><a><b><a><a> +'m' parse ParseException object null 1 1
+> three closes <b><a><b><a><a> +'m' parse <b><a><b><a><am> object <b><a><b><a><am> 11 -1
+< three closes <b><a><b><a><b> +'m' parse ParseException object null 1 1
+> three closes <b><a><b><a><b> +'m' parse <b><a><b><a><bm> object <b><a><b><a><bm> 11 -1
+< three closes <b><a><b><b><a> +'m' parse ParseException object null 1 1
+> three closes <b><a><b><b><a> +'m' parse <b><a><b><b><am> object <b><a><b><b><am> 11 -1
+< three closes <b><a><b><b><b> +'m' parse ParseException object null 1 1
+> three closes <b><a><b><b><b> +'m' parse <b><a><b><b><bm> object <b><a><b><b><bm> 11 -1
+< three closes <b><b><a><a><a> +'m' parse ParseException object null 1 1
+> three closes <b><b><a><a><a> +'m' parse <b><b><a><a><am> object <b><b><a><a><am> 11 -1
+< three closes <b><b><a><a><b> +'m' parse ParseException object null 1 1
+> three closes <b><b><a><a><b> +'m' parse <b><b><a><a><bm> object <b><b><a><a><bm> 11 -1
+< three closes <b><b><a><b><a> +'m' parse ParseException object null 1 1
+> three closes <b><b><a><b><a> +'m' parse <b><b><a><b><am> object <b><b><a><b><am> 11 -1
+< three closes <b><b><a><b><b> +'m' parse ParseException object null 1 1
+> three closes <b><b><a><b><b> +'m' parse <b><b><a><b><bm> object <b><b><a><b><bm> 11 -1
+< three closes <b><b><b><a><a> +'m' parse ParseException object null 1 1
+> three closes <b><b><b><a><a> +'m' parse <b><b><b><a><am> object <b><b><b><a><am> 11 -1
+< three closes <b><b><b><a><b> +'m' parse ParseException object null 1 1
+> three closes <b><b><b><a><b> +'m' parse <b><b><b><a><bm> object <b><b><b><a><bm> 11 -1
+< three closes <b><b><b><b><a> +'m' parse ParseException object null 1 1
+> three closes <b><b><b><b><a> +'m' parse <b><b><b><b><am> object <b><b><b><b><am> 11 -1
+< three closes <b><b><b><b><b> +'m' parse ParseException object null 1 1
+> three closes <b><b><b><b><b> +'m' parse <b><b><b><b><bm> object <b><b><b><b><bm> 11 -1
+< close is a delimiter <a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a> +'m' parse <am> object <am> 3 -1
+< close is a delimiter <b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b> +'m' parse <bm> object <bm> 3 -1
+< close is a delimiter <a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a> +'m' parse <a><am> object <a><am> 5 -1
+< close is a delimiter <a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b> +'m' parse <a><bm> object <a><bm> 5 -1
+< close is a delimiter <b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a> +'m' parse <b><am> object <b><am> 5 -1
+< close is a delimiter <b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b> +'m' parse <b><bm> object <b><bm> 5 -1
+< close is a delimiter <a><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><a> +'m' parse <a><a><am> object <a><a><am> 7 -1
+< close is a delimiter <a><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><b> +'m' parse <a><a><bm> object <a><a><bm> 7 -1
+< close is a delimiter <a><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><a> +'m' parse <a><b><am> object <a><b><am> 7 -1
+< close is a delimiter <a><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><b> +'m' parse <a><b><bm> object <a><b><bm> 7 -1
+< close is a delimiter <b><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><a> +'m' parse <b><a><am> object <b><a><am> 7 -1
+< close is a delimiter <b><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><b> +'m' parse <b><a><bm> object <b><a><bm> 7 -1
+< close is a delimiter <b><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><a> +'m' parse <b><b><am> object <b><b><am> 7 -1
+< close is a delimiter <b><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><b> +'m' parse <b><b><bm> object <b><b><bm> 7 -1
+< close is a delimiter <a><a><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a> +'m' parse <a><a><a><a> object <a><a><a><a> 9 -1
+< close is a delimiter <a><a><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a> +'x' parse <a><a><a><a> object <a><a><a><a> 9 -1
+< close is a delimiter <a><a><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a> +'-' parse <a><a><a><a> object <a><a><a><a> 9 -1
+< close is a delimiter <a><a><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b> +'m' parse <a><a><a><b> object <a><a><a><b> 9 -1
+< close is a delimiter <a><a><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b> +'x' parse <a><a><a><b> object <a><a><a><b> 9 -1
+< close is a delimiter <a><a><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b> +'-' parse <a><a><a><b> object <a><a><a><b> 9 -1
+< close is a delimiter <a><a><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a> +'m' parse <a><a><b><a> object <a><a><b><a> 9 -1
+< close is a delimiter <a><a><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a> +'x' parse <a><a><b><a> object <a><a><b><a> 9 -1
+< close is a delimiter <a><a><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a> +'-' parse <a><a><b><a> object <a><a><b><a> 9 -1
+< close is a delimiter <a><a><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b> +'m' parse <a><a><b><b> object <a><a><b><b> 9 -1
+< close is a delimiter <a><a><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b> +'x' parse <a><a><b><b> object <a><a><b><b> 9 -1
+< close is a delimiter <a><a><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b> +'-' parse <a><a><b><b> object <a><a><b><b> 9 -1
+< close is a delimiter <a><b><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a> +'m' parse <a><b><a><a> object <a><b><a><a> 9 -1
+< close is a delimiter <a><b><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a> +'x' parse <a><b><a><a> object <a><b><a><a> 9 -1
+< close is a delimiter <a><b><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a> +'-' parse <a><b><a><a> object <a><b><a><a> 9 -1
+< close is a delimiter <a><b><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b> +'m' parse <a><b><a><b> object <a><b><a><b> 9 -1
+< close is a delimiter <a><b><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b> +'x' parse <a><b><a><b> object <a><b><a><b> 9 -1
+< close is a delimiter <a><b><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b> +'-' parse <a><b><a><b> object <a><b><a><b> 9 -1
+< close is a delimiter <a><b><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a> +'m' parse <a><b><b><a> object <a><b><b><a> 9 -1
+< close is a delimiter <a><b><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a> +'x' parse <a><b><b><a> object <a><b><b><a> 9 -1
+< close is a delimiter <a><b><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a> +'-' parse <a><b><b><a> object <a><b><b><a> 9 -1
+< close is a delimiter <a><b><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b> +'m' parse <a><b><b><b> object <a><b><b><b> 9 -1
+< close is a delimiter <a><b><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b> +'x' parse <a><b><b><b> object <a><b><b><b> 9 -1
+< close is a delimiter <a><b><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b> +'-' parse <a><b><b><b> object <a><b><b><b> 9 -1
+< close is a delimiter <b><a><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a> +'m' parse <b><a><a><a> object <b><a><a><a> 9 -1
+< close is a delimiter <b><a><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a> +'x' parse <b><a><a><a> object <b><a><a><a> 9 -1
+< close is a delimiter <b><a><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a> +'-' parse <b><a><a><a> object <b><a><a><a> 9 -1
+< close is a delimiter <b><a><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b> +'m' parse <b><a><a><b> object <b><a><a><b> 9 -1
+< close is a delimiter <b><a><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b> +'x' parse <b><a><a><b> object <b><a><a><b> 9 -1
+< close is a delimiter <b><a><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b> +'-' parse <b><a><a><b> object <b><a><a><b> 9 -1
+< close is a delimiter <b><a><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a> +'m' parse <b><a><b><a> object <b><a><b><a> 9 -1
+< close is a delimiter <b><a><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a> +'x' parse <b><a><b><a> object <b><a><b><a> 9 -1
+< close is a delimiter <b><a><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a> +'-' parse <b><a><b><a> object <b><a><b><a> 9 -1
+< close is a delimiter <b><a><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b> +'m' parse <b><a><b><b> object <b><a><b><b> 9 -1
+< close is a delimiter <b><a><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b> +'x' parse <b><a><b><b> object <b><a><b><b> 9 -1
+< close is a delimiter <b><a><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b> +'-' parse <b><a><b><b> object <b><a><b><b> 9 -1
+< close is a delimiter <b><b><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a> +'m' parse <b><b><a><a> object <b><b><a><a> 9 -1
+< close is a delimiter <b><b><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a> +'x' parse <b><b><a><a> object <b><b><a><a> 9 -1
+< close is a delimiter <b><b><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a> +'-' parse <b><b><a><a> object <b><b><a><a> 9 -1
+< close is a delimiter <b><b><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b> +'m' parse <b><b><a><b> object <b><b><a><b> 9 -1
+< close is a delimiter <b><b><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b> +'x' parse <b><b><a><b> object <b><b><a><b> 9 -1
+< close is a delimiter <b><b><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b> +'-' parse <b><b><a><b> object <b><b><a><b> 9 -1
+< close is a delimiter <b><b><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a> +'m' parse <b><b><b><a> object <b><b><b><a> 9 -1
+< close is a delimiter <b><b><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a> +'x' parse <b><b><b><a> object <b><b><b><a> 9 -1
+< close is a delimiter <b><b><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a> +'-' parse <b><b><b><a> object <b><b><b><a> 9 -1
+< close is a delimiter <b><b><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b> +'m' parse <b><b><b><b> object <b><b><b><b> 9 -1
+< close is a delimiter <b><b><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b> +'x' parse <b><b><b><b> object <b><b><b><b> 9 -1
+< close is a delimiter <b><b><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b> +'-' parse <b><b><b><b> object <b><b><b><b> 9 -1
+< close is a delimiter <a><a><a><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a><a> +'m' parse <a><a><a><a><a> object <a><a><a><a><a> 11 -1
+< close is a delimiter <a><a><a><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a><a> +'x' parse <a><a><a><a><a> object <a><a><a><a><a> 11 -1
+< close is a delimiter <a><a><a><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a><a> +'-' parse <a><a><a><a><a> object <a><a><a><a><a> 11 -1
+< close is a delimiter <a><a><a><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a><b> +'m' parse <a><a><a><a><b> object <a><a><a><a><b> 11 -1
+< close is a delimiter <a><a><a><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a><b> +'x' parse <a><a><a><a><b> object <a><a><a><a><b> 11 -1
+< close is a delimiter <a><a><a><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><a><b> +'-' parse <a><a><a><a><b> object <a><a><a><a><b> 11 -1
+< close is a delimiter <a><a><a><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b><a> +'m' parse <a><a><a><b><a> object <a><a><a><b><a> 11 -1
+< close is a delimiter <a><a><a><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b><a> +'x' parse <a><a><a><b><a> object <a><a><a><b><a> 11 -1
+< close is a delimiter <a><a><a><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b><a> +'-' parse <a><a><a><b><a> object <a><a><a><b><a> 11 -1
+< close is a delimiter <a><a><a><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b><b> +'m' parse <a><a><a><b><b> object <a><a><a><b><b> 11 -1
+< close is a delimiter <a><a><a><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b><b> +'x' parse <a><a><a><b><b> object <a><a><a><b><b> 11 -1
+< close is a delimiter <a><a><a><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><a><b><b> +'-' parse <a><a><a><b><b> object <a><a><a><b><b> 11 -1
+< close is a delimiter <a><a><b><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a><a> +'m' parse <a><a><b><a><a> object <a><a><b><a><a> 11 -1
+< close is a delimiter <a><a><b><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a><a> +'x' parse <a><a><b><a><a> object <a><a><b><a><a> 11 -1
+< close is a delimiter <a><a><b><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a><a> +'-' parse <a><a><b><a><a> object <a><a><b><a><a> 11 -1
+< close is a delimiter <a><a><b><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a><b> +'m' parse <a><a><b><a><b> object <a><a><b><a><b> 11 -1
+< close is a delimiter <a><a><b><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a><b> +'x' parse <a><a><b><a><b> object <a><a><b><a><b> 11 -1
+< close is a delimiter <a><a><b><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><a><b> +'-' parse <a><a><b><a><b> object <a><a><b><a><b> 11 -1
+< close is a delimiter <a><a><b><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b><a> +'m' parse <a><a><b><b><a> object <a><a><b><b><a> 11 -1
+< close is a delimiter <a><a><b><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b><a> +'x' parse <a><a><b><b><a> object <a><a><b><b><a> 11 -1
+< close is a delimiter <a><a><b><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b><a> +'-' parse <a><a><b><b><a> object <a><a><b><b><a> 11 -1
+< close is a delimiter <a><a><b><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b><b> +'m' parse <a><a><b><b><b> object <a><a><b><b><b> 11 -1
+< close is a delimiter <a><a><b><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b><b> +'x' parse <a><a><b><b><b> object <a><a><b><b><b> 11 -1
+< close is a delimiter <a><a><b><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><a><b><b><b> +'-' parse <a><a><b><b><b> object <a><a><b><b><b> 11 -1
+< close is a delimiter <a><b><a><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a><a> +'m' parse <a><b><a><a><a> object <a><b><a><a><a> 11 -1
+< close is a delimiter <a><b><a><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a><a> +'x' parse <a><b><a><a><a> object <a><b><a><a><a> 11 -1
+< close is a delimiter <a><b><a><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a><a> +'-' parse <a><b><a><a><a> object <a><b><a><a><a> 11 -1
+< close is a delimiter <a><b><a><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a><b> +'m' parse <a><b><a><a><b> object <a><b><a><a><b> 11 -1
+< close is a delimiter <a><b><a><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a><b> +'x' parse <a><b><a><a><b> object <a><b><a><a><b> 11 -1
+< close is a delimiter <a><b><a><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><a><b> +'-' parse <a><b><a><a><b> object <a><b><a><a><b> 11 -1
+< close is a delimiter <a><b><a><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b><a> +'m' parse <a><b><a><b><a> object <a><b><a><b><a> 11 -1
+< close is a delimiter <a><b><a><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b><a> +'x' parse <a><b><a><b><a> object <a><b><a><b><a> 11 -1
+< close is a delimiter <a><b><a><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b><a> +'-' parse <a><b><a><b><a> object <a><b><a><b><a> 11 -1
+< close is a delimiter <a><b><a><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b><b> +'m' parse <a><b><a><b><b> object <a><b><a><b><b> 11 -1
+< close is a delimiter <a><b><a><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b><b> +'x' parse <a><b><a><b><b> object <a><b><a><b><b> 11 -1
+< close is a delimiter <a><b><a><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><a><b><b> +'-' parse <a><b><a><b><b> object <a><b><a><b><b> 11 -1
+< close is a delimiter <a><b><b><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a><a> +'m' parse <a><b><b><a><a> object <a><b><b><a><a> 11 -1
+< close is a delimiter <a><b><b><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a><a> +'x' parse <a><b><b><a><a> object <a><b><b><a><a> 11 -1
+< close is a delimiter <a><b><b><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a><a> +'-' parse <a><b><b><a><a> object <a><b><b><a><a> 11 -1
+< close is a delimiter <a><b><b><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a><b> +'m' parse <a><b><b><a><b> object <a><b><b><a><b> 11 -1
+< close is a delimiter <a><b><b><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a><b> +'x' parse <a><b><b><a><b> object <a><b><b><a><b> 11 -1
+< close is a delimiter <a><b><b><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><a><b> +'-' parse <a><b><b><a><b> object <a><b><b><a><b> 11 -1
+< close is a delimiter <a><b><b><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b><a> +'m' parse <a><b><b><b><a> object <a><b><b><b><a> 11 -1
+< close is a delimiter <a><b><b><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b><a> +'x' parse <a><b><b><b><a> object <a><b><b><b><a> 11 -1
+< close is a delimiter <a><b><b><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b><a> +'-' parse <a><b><b><b><a> object <a><b><b><b><a> 11 -1
+< close is a delimiter <a><b><b><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b><b> +'m' parse <a><b><b><b><b> object <a><b><b><b><b> 11 -1
+< close is a delimiter <a><b><b><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b><b> +'x' parse <a><b><b><b><b> object <a><b><b><b><b> 11 -1
+< close is a delimiter <a><b><b><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <a><b><b><b><b> +'-' parse <a><b><b><b><b> object <a><b><b><b><b> 11 -1
+< close is a delimiter <b><a><a><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a><a> +'m' parse <b><a><a><a><a> object <b><a><a><a><a> 11 -1
+< close is a delimiter <b><a><a><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a><a> +'x' parse <b><a><a><a><a> object <b><a><a><a><a> 11 -1
+< close is a delimiter <b><a><a><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a><a> +'-' parse <b><a><a><a><a> object <b><a><a><a><a> 11 -1
+< close is a delimiter <b><a><a><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a><b> +'m' parse <b><a><a><a><b> object <b><a><a><a><b> 11 -1
+< close is a delimiter <b><a><a><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a><b> +'x' parse <b><a><a><a><b> object <b><a><a><a><b> 11 -1
+< close is a delimiter <b><a><a><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><a><b> +'-' parse <b><a><a><a><b> object <b><a><a><a><b> 11 -1
+< close is a delimiter <b><a><a><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b><a> +'m' parse <b><a><a><b><a> object <b><a><a><b><a> 11 -1
+< close is a delimiter <b><a><a><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b><a> +'x' parse <b><a><a><b><a> object <b><a><a><b><a> 11 -1
+< close is a delimiter <b><a><a><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b><a> +'-' parse <b><a><a><b><a> object <b><a><a><b><a> 11 -1
+< close is a delimiter <b><a><a><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b><b> +'m' parse <b><a><a><b><b> object <b><a><a><b><b> 11 -1
+< close is a delimiter <b><a><a><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b><b> +'x' parse <b><a><a><b><b> object <b><a><a><b><b> 11 -1
+< close is a delimiter <b><a><a><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><a><b><b> +'-' parse <b><a><a><b><b> object <b><a><a><b><b> 11 -1
+< close is a delimiter <b><a><b><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a><a> +'m' parse <b><a><b><a><a> object <b><a><b><a><a> 11 -1
+< close is a delimiter <b><a><b><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a><a> +'x' parse <b><a><b><a><a> object <b><a><b><a><a> 11 -1
+< close is a delimiter <b><a><b><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a><a> +'-' parse <b><a><b><a><a> object <b><a><b><a><a> 11 -1
+< close is a delimiter <b><a><b><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a><b> +'m' parse <b><a><b><a><b> object <b><a><b><a><b> 11 -1
+< close is a delimiter <b><a><b><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a><b> +'x' parse <b><a><b><a><b> object <b><a><b><a><b> 11 -1
+< close is a delimiter <b><a><b><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><a><b> +'-' parse <b><a><b><a><b> object <b><a><b><a><b> 11 -1
+< close is a delimiter <b><a><b><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b><a> +'m' parse <b><a><b><b><a> object <b><a><b><b><a> 11 -1
+< close is a delimiter <b><a><b><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b><a> +'x' parse <b><a><b><b><a> object <b><a><b><b><a> 11 -1
+< close is a delimiter <b><a><b><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b><a> +'-' parse <b><a><b><b><a> object <b><a><b><b><a> 11 -1
+< close is a delimiter <b><a><b><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b><b> +'m' parse <b><a><b><b><b> object <b><a><b><b><b> 11 -1
+< close is a delimiter <b><a><b><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b><b> +'x' parse <b><a><b><b><b> object <b><a><b><b><b> 11 -1
+< close is a delimiter <b><a><b><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><a><b><b><b> +'-' parse <b><a><b><b><b> object <b><a><b><b><b> 11 -1
+< close is a delimiter <b><b><a><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a><a> +'m' parse <b><b><a><a><a> object <b><b><a><a><a> 11 -1
+< close is a delimiter <b><b><a><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a><a> +'x' parse <b><b><a><a><a> object <b><b><a><a><a> 11 -1
+< close is a delimiter <b><b><a><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a><a> +'-' parse <b><b><a><a><a> object <b><b><a><a><a> 11 -1
+< close is a delimiter <b><b><a><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a><b> +'m' parse <b><b><a><a><b> object <b><b><a><a><b> 11 -1
+< close is a delimiter <b><b><a><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a><b> +'x' parse <b><b><a><a><b> object <b><b><a><a><b> 11 -1
+< close is a delimiter <b><b><a><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><a><b> +'-' parse <b><b><a><a><b> object <b><b><a><a><b> 11 -1
+< close is a delimiter <b><b><a><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b><a> +'m' parse <b><b><a><b><a> object <b><b><a><b><a> 11 -1
+< close is a delimiter <b><b><a><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b><a> +'x' parse <b><b><a><b><a> object <b><b><a><b><a> 11 -1
+< close is a delimiter <b><b><a><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b><a> +'-' parse <b><b><a><b><a> object <b><b><a><b><a> 11 -1
+< close is a delimiter <b><b><a><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b><b> +'m' parse <b><b><a><b><b> object <b><b><a><b><b> 11 -1
+< close is a delimiter <b><b><a><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b><b> +'x' parse <b><b><a><b><b> object <b><b><a><b><b> 11 -1
+< close is a delimiter <b><b><a><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><a><b><b> +'-' parse <b><b><a><b><b> object <b><b><a><b><b> 11 -1
+< close is a delimiter <b><b><b><a><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a><a> +'m' parse <b><b><b><a><a> object <b><b><b><a><a> 11 -1
+< close is a delimiter <b><b><b><a><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a><a> +'x' parse <b><b><b><a><a> object <b><b><b><a><a> 11 -1
+< close is a delimiter <b><b><b><a><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a><a> +'-' parse <b><b><b><a><a> object <b><b><b><a><a> 11 -1
+< close is a delimiter <b><b><b><a><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a><b> +'m' parse <b><b><b><a><b> object <b><b><b><a><b> 11 -1
+< close is a delimiter <b><b><b><a><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a><b> +'x' parse <b><b><b><a><b> object <b><b><b><a><b> 11 -1
+< close is a delimiter <b><b><b><a><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><a><b> +'-' parse <b><b><b><a><b> object <b><b><b><a><b> 11 -1
+< close is a delimiter <b><b><b><b><a> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b><a> +'m' parse <b><b><b><b><a> object <b><b><b><b><a> 11 -1
+< close is a delimiter <b><b><b><b><a> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b><a> +'x' parse <b><b><b><b><a> object <b><b><b><b><a> 11 -1
+< close is a delimiter <b><b><b><b><a> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b><a> +'-' parse <b><b><b><b><a> object <b><b><b><b><a> 11 -1
+< close is a delimiter <b><b><b><b><b> +'m' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b><b> +'m' parse <b><b><b><b><b> object <b><b><b><b><b> 11 -1
+< close is a delimiter <b><b><b><b><b> +'x' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b><b> +'x' parse <b><b><b><b><b> object <b><b><b><b><b> 11 -1
+< close is a delimiter <b><b><b><b><b> +'-' parse ParseException object null 1 1
+> close is a delimiter <b><b><b><b><b> +'-' parse <b><b><b><b><b> object <b><b><b><b><b> 11 -1

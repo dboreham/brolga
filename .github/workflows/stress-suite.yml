@@ -3,13 +3,14 @@ name: Stress suite
 # Runs the differential tests with a collection at every allocation, and again with a runtime that
 # AddressSanitizer checks, divided over several machines. `just verify` runs these two parts in full
 # only for a change to the runtime, the collector or code generation. For other changes a failure
-# shows here first.
+# shows here first. A run takes about five hours of machine time in all, so there is one a day and
+# not one for each merge. The owner starts one by hand for the commit of a release.
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '41 9 * * *'
   workflow_dispatch:
 
-# A run in progress finishes. Of the commits that arrive meanwhile only the newest gets a run.
+# A run in progress finishes before the next one starts.
 concurrency:
   group: stress-suite
   cancel-in-progress: false

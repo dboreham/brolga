@@ -19,9 +19,11 @@
  */
 package java.lang;
 
+import java.lang.constant.ConstantDesc;
+import java.lang.constant.Constable;
 import java.util.Objects;
 
-public final class Long extends Number implements Comparable<Long> {
+public final class Long extends Number implements Comparable<Long>, Constable, ConstantDesc {
     public static final long MIN_VALUE = -0x8000000000000000L;
     public static final long MAX_VALUE = 0x7FFFFFFFFFFFFFFFL;
     public static final Class<Long> TYPE = long.class;
@@ -213,18 +215,33 @@ public final class Long extends Number implements Comparable<Long> {
         if (radix < Character.MIN_RADIX || radix > Character.MAX_RADIX || radix == 10) {
             return String.valueOf(i);
         }
+        if ((radix & (radix - 1)) == 0) {
+            // The magnitude of the least long reads correctly as an unsigned value.
+            return toPowerOfTwoString(i < 0 ? -i : i, shiftOf(radix), i < 0);
+        }
         // Collects digits negatively, because MIN_VALUE has no positive counterpart.
         char[] buffer = new char[65];
         int pos = buffer.length;
         long rest = i < 0 ? i : -i;
         do {
-            buffer[--pos] = Character.forDigit((int) -(rest % radix), radix);
-            rest /= radix;
+            long higher = rest / radix;
+            buffer[--pos] = digitChar((int) (higher * radix - rest));
+            rest = higher;
         } while (rest != 0);
         if (i < 0) {
             buffer[--pos] = '-';
         }
         return new String(buffer, pos, buffer.length - pos);
+    }
+
+    /** The exponent of a radix that is a power of two from 2 to 32. */
+    static int shiftOf(int radix) {
+        return radix == 16 ? 4 : radix == 8 ? 3 : radix == 2 ? 1 : radix == 4 ? 2 : 5;
+    }
+
+    /** The character for a digit value below 36. */
+    static char digitChar(int digit) {
+        return (char) (digit < 10 ? '0' + digit : 'a' - 10 + digit);
     }
 
     public static String toUnsignedString(long i, int radix) {
@@ -234,9 +251,17 @@ public final class Long extends Number implements Comparable<Long> {
         if (radix < Character.MIN_RADIX || radix > Character.MAX_RADIX) {
             radix = 10;
         }
+        // The unsigned quotient by the radix is positive, so signed division takes the rest.
         long quotient = divideUnsigned(i, radix);
-        int last = (int) (i - quotient * radix);
-        return toString(quotient, radix) + Character.forDigit(last, radix);
+        char[] buffer = new char[64];
+        int pos = buffer.length;
+        buffer[--pos] = digitChar((int) (i - quotient * radix));
+        do {
+            long higher = quotient / radix;
+            buffer[--pos] = digitChar((int) (quotient - higher * radix));
+            quotient = higher;
+        } while (quotient != 0);
+        return new String(buffer, pos, buffer.length - pos);
     }
 
     public static String toUnsignedString(long i) {
@@ -257,12 +282,23 @@ public final class Long extends Number implements Comparable<Long> {
 
     /** Formats {@code i} as unsigned in radix {@code 1 << shift}. */
     static String toUnsignedPowerOfTwoString(long i, int shift) {
-        int digits = Math.max(1, (SIZE - numberOfLeadingZeros(i) + shift - 1) / shift);
-        char[] buffer = new char[digits];
+        return toPowerOfTwoString(i, shift, false);
+    }
+
+    static String toPowerOfTwoString(long i, int shift, boolean negative) {
+        // Counted by shifting, which costs no call and no division.
+        int digits = 1;
+        for (long rest = i >>> shift; rest != 0; rest >>>= shift) {
+            digits++;
+        }
+        char[] buffer = new char[negative ? digits + 1 : digits];
         int mask = (1 << shift) - 1;
-        for (int pos = digits - 1; pos >= 0; --pos) {
-            buffer[pos] = Character.forDigit((int) i & mask, 1 << shift);
+        for (int pos = buffer.length - 1; pos >= buffer.length - digits; --pos) {
+            buffer[pos] = digitChar((int) i & mask);
             i >>>= shift;
+        }
+        if (negative) {
+            buffer[0] = '-';
         }
         return new String(buffer);
     }
@@ -499,5 +535,10 @@ public final class Long extends Number implements Comparable<Long> {
             ++position;
         }
         return result;
+    }
+
+    @Override
+    public java.util.Calendar __jrtCalendar() {
+        return java.util.Calendar.__jrtOfMillis(value);
     }
 }

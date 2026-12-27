@@ -23,6 +23,10 @@ impl<const N: usize> StackText<N> {
         std::str::from_utf8(&self.bytes[..self.len]).expect("text written as UTF-8 stays UTF-8")
     }
 
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -52,6 +56,44 @@ impl<const N: usize> fmt::Write for StackText<N> {
 /// The longest decimal an `i64` has: 19 digits and a sign.
 pub(crate) type IntegerText = StackText<20>;
 
+/// The decimal digits of an integer as UTF-16 code units, which a string takes as they are.
+pub(crate) struct DecimalUnits {
+    units: [u16; 20],
+    start: usize,
+}
+
+impl DecimalUnits {
+    pub(crate) fn new(value: i64) -> Self {
+        let mut units = [0; 20];
+        let mut start = units.len();
+        let mut put = |digit: u64| {
+            start -= 1;
+            units[start] = u16::from(b'0' + u8::try_from(digit).expect("a digit is below ten"));
+        };
+        // Two digits for each division of the whole number.
+        let mut rest = value.unsigned_abs();
+        while rest >= 100 {
+            let pair = rest % 100;
+            rest /= 100;
+            put(pair % 10);
+            put(pair / 10);
+        }
+        put(rest % 10);
+        if rest >= 10 {
+            put(rest / 10);
+        }
+        if value < 0 {
+            start -= 1;
+            units[start] = u16::from(b'-');
+        }
+        Self { units, start }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u16] {
+        &self.units[self.start..]
+    }
+}
+
 /// The longest text `Double.toString` gives, and room for the digits Rust prints before it.
 pub(crate) type NumberText = StackText<48>;
 
@@ -74,6 +116,16 @@ mod tests {
         assert_eq!(integer_text(i64::MIN).as_str(), "-9223372036854775808");
         assert_eq!(integer_text(i64::MAX).as_str(), "9223372036854775807");
         assert_eq!(integer_text(0).as_str(), "0");
+    }
+
+    #[test]
+    fn decimal_units_match_the_formatter_at_every_digit_count() {
+        let powers = (0..19).map(|exponent| 10_i64.pow(exponent));
+        let around = powers.flat_map(|power| [power - 1, power, -power, 1 - power]);
+        for value in around.chain([i64::MIN, i64::MAX]) {
+            let units: Vec<u16> = value.to_string().encode_utf16().collect();
+            assert_eq!(DecimalUnits::new(value).as_slice(), units, "{value}");
+        }
     }
 
     #[test]

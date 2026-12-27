@@ -18,3 +18,5 @@ public class EntryInitError {
         System.out.println("main");
     }
 }
+
+// Ends with an uncaught exception.

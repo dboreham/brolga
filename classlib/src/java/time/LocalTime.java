@@ -97,7 +97,7 @@ import java.time.temporal.ValueRange;
  * This class is immutable and thread-safe.
  */
 public final class LocalTime
-        implements Temporal, TemporalAdjuster, Comparable<LocalTime>, Serializable, TemporalAccessor {
+        implements Temporal, TemporalAdjuster, Comparable<LocalTime>, Serializable {
 
     /**
      * The minimum supported {@code LocalTime}, '00:00'.

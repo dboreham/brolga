@@ -41,11 +41,11 @@ public class ConcurrentSkipListMap<K, V> extends AbstractMap<K, V>
         whole = new SortedRange<>(new SortedEntries<>(comparator));
     }
 
+    // Through putAll(), which a subclass may override (fixture CollectionConstructorCalls).
+    @SuppressWarnings("this-escape")
     public ConcurrentSkipListMap(Map<? extends K, ? extends V> m) {
         whole = new SortedRange<>(new SortedEntries<>(null));
-        for (Map.Entry<? extends K, ? extends V> e : m.entrySet()) {
-            whole.put(e.getKey(), e.getValue());
-        }
+        putAll(m);
     }
 
     public ConcurrentSkipListMap(SortedMap<K, ? extends V> m) {
@@ -61,7 +61,13 @@ public class ConcurrentSkipListMap<K, V> extends AbstractMap<K, V>
         try {
             @SuppressWarnings("unchecked")
             ConcurrentSkipListMap<K, V> copy = (ConcurrentSkipListMap<K, V>) super.clone();
-            copy.whole = new SortedRange<>(whole.copy());
+            // From entrySet(), which a subclass may override, appended without comparing (fixture
+            // CloneCalls).
+            var entries = new SortedEntries<K, V>(whole.comparator());
+            for (Map.Entry<K, V> entry : entrySet()) {
+                entries.append(Objects.requireNonNull(entry.getKey()), Objects.requireNonNull(entry.getValue()));
+            }
+            copy.whole = new SortedRange<>(entries);
             return copy;
         } catch (CloneNotSupportedException e) {
             throw new InternalError(e);

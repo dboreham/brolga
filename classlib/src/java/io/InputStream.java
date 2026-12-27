@@ -27,7 +27,6 @@ import java.util.Arrays;
 import java.util.List;
 
 public abstract class InputStream extends Object implements Closeable {
-    private static final int BUFFER_SIZE = 2048;
     private static final int COPY_CHUNK = 16384;
 
     public InputStream() {
@@ -95,48 +94,36 @@ public abstract class InputStream extends Object implements Closeable {
         return readNBytes(Integer.MAX_VALUE);
     }
 
+    // The calls and array sizes are the JVM's (JudgeQuestions, OverridesStreams): each array is
+    // read into until an answer is not positive, and only what was read of it is kept.
     public byte[] readNBytes(int len) throws IOException {
         if (len < 0) {
             throw new IllegalArgumentException("len < 0");
         }
-        // A length of 0 still reads once, so that a closed stream can say so.
-        List<byte[]> buffers = null;
-        var buffer = new byte[len == 0 ? 0 : BUFFER_SIZE];
-        var positionInBuffer = 0;
-        var totalBytesRead = 0;
-        while (true) {
-            var bytesToRead = Math.min(buffer.length - positionInBuffer, len - totalBytesRead);
-            var bytesRead = read(buffer, positionInBuffer, bytesToRead);
-            if (bytesRead < 0) {
-                break;
+        var parts = new ArrayList<byte[]>();
+        int total = 0;
+        int got;
+        do {
+            var part = new byte[Math.min(len - total, COPY_CHUNK)];
+            int filled = 0;
+            while ((got = read(part, filled, part.length - filled)) > 0) {
+                filled += got;
             }
-            positionInBuffer += bytesRead;
-            totalBytesRead += bytesRead;
-            if (totalBytesRead == len) {
-                break;
+            if (filled > 0) {
+                parts.add(filled == part.length ? part : Arrays.copyOf(part, filled));
+                total += filled;
             }
-            if (positionInBuffer * 2 > buffer.length) {
-                if (buffers == null) {
-                    buffers = new ArrayList<>();
-                }
-                buffers.add(Arrays.copyOf(buffer, positionInBuffer));
-                positionInBuffer = 0;
-            }
+        } while (got >= 0 && total < len);
+        if (parts.size() == 1) {
+            return parts.getFirst();
         }
-        if (buffers == null) {
-            return positionInBuffer == buffer.length ? buffer : Arrays.copyOf(buffer, positionInBuffer);
+        var all = new byte[total];
+        int at = 0;
+        for (var part : parts) {
+            System.arraycopy(part, 0, all, at, part.length);
+            at += part.length;
         }
-
-        var result = new byte[totalBytesRead];
-        var ptr = 0;
-        for (var part : buffers) {
-            System.arraycopy(part, 0, result, ptr, part.length);
-            ptr += part.length;
-        }
-        if (positionInBuffer > 0) {
-            System.arraycopy(buffer, 0, result, ptr, positionInBuffer);
-        }
-        return result;
+        return all;
     }
 
     public int readNBytes(byte[] b, int off, int len) throws IOException {

@@ -160,7 +160,7 @@ public abstract class Reader implements Readable, Closeable {
         }
 
         @Override
-        public String readAllAsString() throws IOException {
+        String readRest() throws IOException {
             CharSequence source = open();
             int length = source.length();
             int from = position;
@@ -216,7 +216,7 @@ public abstract class Reader implements Readable, Closeable {
 
     public int read() throws IOException {
         char[] buf = new char[1];
-        return read(buf) >= 0 ? buf[0] : -1;
+        return read(buf, 0, 1) >= 0 ? buf[0] : -1;
     }
 
     public int read(char[] cbuf) throws IOException {
@@ -265,9 +265,15 @@ public abstract class Reader implements Readable, Closeable {
     }
 
     public String readAllAsString() throws IOException {
+        return readRest();
+    }
+
+    // What readAllAsString() and readAllLines() read by, so that neither calls a method a subclass
+    // can override but read(char[], int, int), as on the JVM. Reader.of's reader overrides it.
+    String readRest() throws IOException {
         StringBuilder text = new StringBuilder();
         char[] buffer = new char[8192];
-        for (int n = read(buffer); n >= 0; n = read(buffer)) {
+        for (int n = read(buffer, 0, buffer.length); n >= 0; n = read(buffer, 0, buffer.length)) {
             text.append(buffer, 0, n);
         }
         return text.toString();
@@ -275,7 +281,7 @@ public abstract class Reader implements Readable, Closeable {
 
     // brolgac: lines end at '\n', '\r' or "\r\n", and the list cannot be modified.
     public List<String> readAllLines() throws IOException {
-        String text = readAllAsString();
+        String text = readRest();
         List<String> lines = new ArrayList<>();
         int start = 0;
         int i = 0;

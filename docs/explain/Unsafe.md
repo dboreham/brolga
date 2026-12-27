@@ -2,7 +2,7 @@
 
 This compiler does not provide `sun.misc.Unsafe` or other JDK internals.
 
-Use ordinary fields, arrays and supported atomics such as `AtomicInteger` for their documented operations. Native memory needs the planned foreign function API or a JVM; those operations have different access and lifetime rules.
+Use ordinary fields, arrays and supported atomics such as `AtomicInteger` for their documented operations. For native memory, `java.lang.foreign` has global, confined and shared arenas and native `MemorySegment`s. `Arena.ofAuto` and segments over arrays and buffers are not supported. Its access and lifetime rules differ from those of `Unsafe`.
 
 ```java
 static void exampleUnsafe() throws Exception {

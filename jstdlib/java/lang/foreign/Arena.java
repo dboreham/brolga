@@ -3,7 +3,7 @@ package java.lang.foreign;
 import brolga.internal.foreign.BlockArena;
 
 /** Allocates segments that all live until the arena is closed. */
-public interface Arena extends AutoCloseable, SegmentAllocator {
+public interface Arena extends SegmentAllocator, AutoCloseable {
     static Arena global() {
         return BlockArena.GLOBAL;
     }

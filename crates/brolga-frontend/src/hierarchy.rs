@@ -1,5 +1,6 @@
 //! Closed-world class and interface hierarchy metadata extracted from JVM class files.
 
+use crate::resolve::package_of;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{borrow::Cow, collections::BTreeSet, sync::OnceLock};
 
@@ -9,7 +10,7 @@ use ristretto_classfile::{
 };
 
 use crate::{
-    FrontendError,
+    Enclosing, FrontendError, MethodName,
     descriptor::{ArrayComponent, JvmType, array_component, element_class},
     enum_shape::StoreElsewhere,
     facts::{ClassFacts, is_package_info},
@@ -18,7 +19,7 @@ use crate::{
         SupertypeEdge, UnloadableSuperclass, WrongSupertype, is_jdk_class,
     },
     indy::{LAMBDA_INSTANCE_FIELD, SynthesizedLambda},
-    mangle_method_symbol,
+    is_library_class, mangle_method_symbol,
     subtypes::SubtypeIndex,
 };
 
@@ -41,6 +42,8 @@ pub struct FieldInfo {
     pub jvm_type: JvmType,
     pub visibility: Visibility,
     pub is_final: bool,
+    pub is_volatile: bool,
+    pub is_transient: bool,
 }
 
 /// Declared access level of a field or method.
@@ -74,12 +77,21 @@ pub struct MethodInfo {
     pub declared_exceptions: Vec<String>,
 }
 
+/// The generic signature `java.lang.Class` would have, with the interfaces it has here.
+pub(crate) const CLASS_SIGNATURE: &str = "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/io/Serializable;\
+     Ljava/lang/reflect/GenericDeclaration;Ljava/lang/reflect/Type;\
+     Ljava/lang/reflect/AnnotatedElement;";
+
 /// The standard library class whose static methods implement `Class`'s resource methods.
 const RESOURCES_HELPER: &str = "brolga/internal/Resources";
 
 /// The standard library class whose static methods implement `Class`'s simple and canonical
 /// names. A program carries the declared-name data only when it compiles one of them.
 pub const CLASS_NAMES_HELPER: &str = "brolga/internal/Classes";
+
+/// The standard library class whose static methods implement `Class`'s generic signature
+/// methods. A program carries the signature table only when it compiles one of them.
+pub const SIGNATURES_HELPER: &str = "brolga/internal/Signatures";
 
 /// The standard library class whose static methods implement `Object`'s monitor methods.
 const MONITORS_HELPER: &str = "brolga/internal/Monitors";
@@ -195,6 +207,19 @@ pub struct DeclaredNames {
     /// The name as written in source with its enclosing classes, or `None` for a local or
     /// anonymous class and for a member of one.
     pub canonical: Option<String>,
+    pub nesting: Nesting,
+    /// The binary name of the immediately enclosing class. `None` for a top-level class, and for
+    /// a local or anonymous class whose class file names none.
+    pub enclosing: Option<String>,
+}
+
+/// Where a class is declared (JLS 8, 14.3, 15.9.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nesting {
+    TopLevel,
+    Member,
+    Local,
+    Anonymous,
 }
 
 impl DeclaredNames {
@@ -206,6 +231,8 @@ impl DeclaredNames {
                 .map_or(binary, |(_, simple)| simple)
                 .to_owned(),
             canonical: Some(binary.replace('/', ".")),
+            nesting: Nesting::TopLevel,
+            enclosing: None,
         }
     }
 }
@@ -261,9 +288,112 @@ pub struct NullnessMetadata {
     pub native_nonnull_returns: FxHashSet<String>,
 }
 
+/// What a class file says about its nest (JVMS §5.4.4).
+#[derive(Debug, Clone)]
+pub(crate) struct Nest {
+    host: Option<String>,
+    members: Vec<String>,
+}
+
+/// The nests that the class files of `facts` name. A host that the JVM could not load is left
+/// with no members, so that each class that names it is its own host (JVMS §5.4.4).
+pub(crate) fn nests(facts: &[ClassFacts]) -> FxHashMap<String, Nest> {
+    let mut nests: FxHashMap<String, Nest> = facts
+        .iter()
+        .filter(|class| class.nest_host.is_some() || !class.nest_members.is_empty())
+        .map(|class| {
+            let nest = Nest {
+                host: class.nest_host.clone(),
+                members: class.nest_members.clone(),
+            };
+            (class.info.name.clone(), nest)
+        })
+        .collect();
+    let hosts = |nest: &Nest| !nest.members.is_empty();
+    if nests.values().any(hosts) {
+        let classes: FxHashMap<&str, &ClassInfo> = facts
+            .iter()
+            .map(|class| (class.info.name.as_str(), &class.info))
+            .collect();
+        let mut loads = FxHashMap::default();
+        for (name, nest) in &mut nests {
+            if hosts(nest) && !is_library_class(name) && !loadable(name, &classes, &mut loads) {
+                nest.members.clear();
+            }
+        }
+    }
+    nests
+}
+
+/// Whether the JVM can load the class `name` of `classes`: every supertype is there, is of the
+/// right kind, is not a `final` superclass and is accessible to its subtype (JVMS §5.3.5). The
+/// JDK has a supertype under its names, also one that the class library lacks. `loads` keeps
+/// the answers.
+fn loadable<'a>(
+    name: &'a str,
+    classes: &FxHashMap<&'a str, &'a ClassInfo>,
+    loads: &mut FxHashMap<&'a str, bool>,
+) -> bool {
+    if let Some(&known) = loads.get(name) {
+        return known;
+    }
+    // A class that is its own supertype does not load.
+    loads.insert(name, false);
+    let answer = classes.get(name).is_some_and(|info| {
+        let superclass = info.super_name.iter().map(|name| (name, false));
+        let interfaces = info.interfaces.iter().map(|name| (name, true));
+        info.super_name.is_some()
+            && superclass.chain(interfaces).all(|(supertype, interface)| {
+                if is_library_class(supertype) {
+                    return true;
+                }
+                match classes.get(supertype.as_str()) {
+                    None => is_jdk_class(supertype),
+                    Some(found) => {
+                        found.is_interface == interface
+                            && (interface || !found.is_final)
+                            && (found.is_public || package_of(supertype) == package_of(name))
+                            && loadable(supertype, classes, loads)
+                    }
+                }
+            })
+    });
+    loads.insert(name, answer);
+    answer
+}
+
+/// The host of `class`'s nest as a JVM determines it: the class its `NestHost` names when that
+/// one can be loaded, is of the same package and lists it, and else `class` itself.
+pub(crate) fn nest_host_of<'a>(nests: &'a FxHashMap<String, Nest>, class: &'a str) -> &'a str {
+    nests
+        .get(class)
+        .and_then(|nest| nest.host.as_deref())
+        .filter(|host| {
+            package_of(host) == package_of(class)
+                && nests
+                    .get(*host)
+                    .is_some_and(|nest| nest.members.iter().any(|member| member == class))
+        })
+        .unwrap_or(class)
+}
+
+impl ProgramMetadata {
+    /// The class that `class`'s `NestHost` names.
+    pub(crate) fn named_nest_host(&self, class: &str) -> Option<&str> {
+        self.nests.get(class)?.host.as_deref()
+    }
+
+    /// Whether the two classes are in one nest, so that each may use the other's private members.
+    pub(crate) fn nestmates(&self, first: &str, second: &str) -> bool {
+        nest_host_of(&self.nests, first) == nest_host_of(&self.nests, second)
+    }
+}
+
 /// Topologically ordered class and interface hierarchy (superclasses/superinterfaces first).
 #[derive(Debug, Clone)]
 pub struct ProgramMetadata {
+    /// The nest attributes of the classes that have them.
+    pub(crate) nests: FxHashMap<String, Nest>,
     pub classes: Vec<ClassInfo>,
     pub class_index: FxHashMap<String, usize>,
     pub interface_ids: FxHashMap<String, u32>,
@@ -275,9 +405,21 @@ pub struct ProgramMetadata {
     /// reason. These include every class that is outside the superclass tree under `Object`, so
     /// no code may test for, allocate or call through one.
     pub unloadable: FxHashMap<String, LoadFailure>,
+    /// Each class's generic signature, for the classes that have one.
+    pub signatures: FxHashMap<String, String>,
+    /// The class each member class is declared in.
+    pub declaring_classes: FxHashMap<String, String>,
+    /// Where each local and anonymous class is declared.
+    pub enclosing_classes: FxHashMap<String, Enclosing>,
+    /// The signature of each method that declares type parameters, by class and by name
+    /// followed by descriptor.
+    pub generic_methods: FxHashMap<(String, MethodName), String>,
     /// The classes whose `<clinit>` only stores a new instance of the class itself, which no code
     /// can observe. The lambda classes that capture nothing are these.
     unobservable_initializers: FxHashSet<String>,
+    /// Whether `java.io.File` gives the names it finds in Unicode Normalization Form C on the
+    /// system the program is built for. Set it before a body is lifted.
+    pub composes_file_names: bool,
     /// Built on the first subtype query, after which no class may be added.
     subtype_index: OnceLock<SubtypeIndex>,
 }
@@ -290,6 +432,36 @@ const CLS_SYSTEM: &str = "java/lang/System";
 /// the runtime's static metadata for `Class` names it.
 pub const SERIALIZABLE: &str = "java/io/Serializable";
 pub const SERIALIZABLE_INTERFACE_ID: u32 = 0;
+
+/// The interfaces `Class` implements beside `Serializable`. The runtime's `Class` record does
+/// not list them; a program that needs one installs a table.
+pub const CLASS_REFLECT_INTERFACES: &[&str] = &[
+    "java/lang/reflect/GenericDeclaration",
+    "java/lang/reflect/Type",
+    "java/lang/reflect/AnnotatedElement",
+    "java/lang/invoke/TypeDescriptor",
+    "java/lang/invoke/TypeDescriptor$OfField",
+    "java/lang/constant/Constable",
+];
+
+/// The interfaces that take their ids after every other interface, so that a program that names
+/// none of them numbers its interfaces as if the library lacked them.
+const LATE_INTERFACES: &[&str] = &[
+    "java/lang/annotation/Annotation",
+    "java/lang/constant/Constable",
+    "java/lang/constant/ConstantDesc",
+    "java/lang/invoke/TypeDescriptor",
+    "java/lang/invoke/TypeDescriptor$OfField",
+    "java/lang/invoke/TypeDescriptor$OfMethod",
+    "java/nio/file/Watchable",
+    "java/lang/reflect/AnnotatedElement",
+    "java/lang/reflect/GenericArrayType",
+    "java/lang/reflect/GenericDeclaration",
+    "java/lang/reflect/ParameterizedType",
+    "java/lang/reflect/Type",
+    "java/lang/reflect/TypeVariable",
+    "java/lang/reflect/WildcardType",
+];
 
 /// The interfaces every array type implements (JLS 10.8).
 pub const ARRAY_INTERFACES: &[&str] = &["java/lang/Cloneable", "java/io/Serializable"];
@@ -647,7 +819,10 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
         ClassInfo {
             name: "java/lang/Class".to_owned(),
             super_name: Some("java/lang/Object".to_owned()),
-            interfaces: vec![SERIALIZABLE.to_owned()],
+            interfaces: std::iter::once(SERIALIZABLE)
+                .chain(CLASS_REFLECT_INTERFACES.iter().copied())
+                .map(str::to_owned)
+                .collect(),
             is_interface: false,
             is_abstract: false,
             is_final: true,
@@ -668,6 +843,30 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     "()Ljava/lang/String;",
                     CLASS_NAMES_HELPER,
                     "(Ljava/lang/Class;)Ljava/lang/String;",
+                ),
+                MethodInfo::java_helper(
+                    "getTypeName",
+                    "()Ljava/lang/String;",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Ljava/lang/String;",
+                ),
+                MethodInfo::java_helper(
+                    "getGenericSuperclass",
+                    "()Ljava/lang/reflect/Type;",
+                    SIGNATURES_HELPER,
+                    "(Ljava/lang/Class;)Ljava/lang/reflect/Type;",
+                ),
+                MethodInfo::java_helper(
+                    "getGenericInterfaces",
+                    "()[Ljava/lang/reflect/Type;",
+                    SIGNATURES_HELPER,
+                    "(Ljava/lang/Class;)[Ljava/lang/reflect/Type;",
+                ),
+                MethodInfo::java_helper(
+                    "getTypeParameters",
+                    "()[Ljava/lang/reflect/TypeVariable;",
+                    SIGNATURES_HELPER,
+                    "(Ljava/lang/Class;)[Ljava/lang/reflect/TypeVariable;",
                 ),
                 MethodInfo::runtime("toString", "()Ljava/lang/String;", "jrt_class_to_string"),
                 MethodInfo::runtime("getName", "()Ljava/lang/String;", "jrt_class_get_name"),
@@ -704,6 +903,78 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     "jrt_class_desired_assertion_status",
                 ),
                 MethodInfo::runtime("isArray", "()Z", "jrt_class_is_array"),
+                MethodInfo::java_helper(
+                    "isEnum",
+                    "()Z",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Z",
+                ),
+                MethodInfo::java_helper(
+                    "isRecord",
+                    "()Z",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Z",
+                ),
+                MethodInfo::java_helper(
+                    "isAnnotation",
+                    "()Z",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Z",
+                ),
+                MethodInfo::java_helper(
+                    "isSynthetic",
+                    "()Z",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Z",
+                ),
+                MethodInfo::java_helper(
+                    "getInterfaces",
+                    "()[Ljava/lang/Class;",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)[Ljava/lang/Class;",
+                ),
+                MethodInfo::java_helper(
+                    "getPackageName",
+                    "()Ljava/lang/String;",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Ljava/lang/String;",
+                ),
+                MethodInfo::java_helper(
+                    "asSubclass",
+                    "(Ljava/lang/Class;)Ljava/lang/Class;",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/Class;",
+                ),
+                MethodInfo::java_helper(
+                    "getEnclosingClass",
+                    "()Ljava/lang/Class;",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Ljava/lang/Class;",
+                ),
+                MethodInfo::java_helper(
+                    "getDeclaringClass",
+                    "()Ljava/lang/Class;",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Ljava/lang/Class;",
+                ),
+                MethodInfo::java_helper(
+                    "isMemberClass",
+                    "()Z",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Z",
+                ),
+                MethodInfo::java_helper(
+                    "isLocalClass",
+                    "()Z",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Z",
+                ),
+                MethodInfo::java_helper(
+                    "isAnonymousClass",
+                    "()Z",
+                    CLASS_NAMES_HELPER,
+                    "(Ljava/lang/Class;)Z",
+                ),
                 MethodInfo::java_helper(
                     "getResourceAsStream",
                     "(Ljava/lang/String;)Ljava/io/InputStream;",
@@ -758,6 +1029,8 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     jvm_type: JvmType::Reference("java/lang/String".to_owned()),
                     visibility: Visibility::Private,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
                 FieldInfo {
                     name: "cause".to_owned(),
@@ -765,6 +1038,8 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     jvm_type: JvmType::Reference("java/lang/Throwable".to_owned()),
                     visibility: Visibility::Private,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
                 FieldInfo {
                     name: "suppressedExceptions".to_owned(),
@@ -772,6 +1047,8 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     jvm_type: JvmType::Reference("[Ljava/lang/Throwable;".to_owned()),
                     visibility: Visibility::Private,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
                 FieldInfo {
                     name: "suppressionDisabled".to_owned(),
@@ -779,6 +1056,8 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     jvm_type: JvmType::Int,
                     visibility: Visibility::Private,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
                 FieldInfo {
                     name: "backtrace".to_owned(),
@@ -786,6 +1065,8 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     jvm_type: JvmType::Reference("[J".to_owned()),
                     visibility: Visibility::Private,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
                 FieldInfo {
                     name: "stackTrace".to_owned(),
@@ -793,6 +1074,8 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     jvm_type: JvmType::Reference("[Ljava/lang/StackTraceElement;".to_owned()),
                     visibility: Visibility::Private,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
                 FieldInfo {
                     name: "stackTraceDisabled".to_owned(),
@@ -800,6 +1083,8 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     jvm_type: JvmType::Int,
                     visibility: Visibility::Private,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
                 FieldInfo {
                     name: "causeSet".to_owned(),
@@ -807,6 +1092,8 @@ pub(crate) fn builtin_classes() -> FxHashMap<String, ClassInfo> {
                     jvm_type: JvmType::Int,
                     visibility: Visibility::Private,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
             ]
         } else {
@@ -932,6 +1219,18 @@ pub fn build_program_metadata(
     lambdas: &[SynthesizedLambda],
     entry_class: Option<&str>,
 ) -> Result<ProgramMetadata, FrontendError> {
+    build_metadata_without(classes, lambdas, entry_class, &FxHashSet::default())
+}
+
+/// [`build_program_metadata`] for a program that left out the files of the classes in
+/// `set_aside`, which are therefore no gap of the library.
+pub(crate) fn build_metadata_without(
+    classes: Vec<ClassFacts>,
+    lambdas: &[SynthesizedLambda],
+    entry_class: Option<&str>,
+    set_aside: &FxHashSet<String>,
+) -> Result<ProgramMetadata, FrontendError> {
+    let class_nests = nests(&classes);
     let mut raw_classes = builtin_classes();
 
     let mut nullness = NullnessMetadata::default();
@@ -980,6 +1279,8 @@ pub fn build_program_metadata(
                 jvm_type: jvm_type.clone(),
                 visibility: Visibility::Private,
                 is_final: false,
+                is_volatile: false,
+                is_transient: false,
             })
             .collect();
         let init_sym = mangle_method_symbol(&lambda.class_name, "<init>", &lambda.init_descriptor);
@@ -1053,6 +1354,8 @@ pub fn build_program_metadata(
                 jvm_type: JvmType::Reference(lambda.class_name.clone()),
                 visibility: Visibility::Private,
                 is_final: false,
+                is_volatile: false,
+                is_transient: false,
             };
             (vec![field], Some(clinit))
         } else {
@@ -1146,15 +1449,34 @@ pub fn build_program_metadata(
     let mut next_iface_id = SERIALIZABLE_INTERFACE_ID + 1;
 
     let mut unloadable = FxHashMap::default();
+    // A lambda's class is made by its site, which is where its interfaces are checked.
+    let closures: FxHashSet<&str> = lambdas.iter().map(|l| l.class_name.as_str()).collect();
     for (idx, info) in sorted.iter().enumerate() {
-        if let Some(failure) = load_failure(info, &sorted, &class_index, &unloadable) {
+        let checks_access = !is_library_class(&info.name) && !closures.contains(info.name.as_str());
+        let failure =
+            load_failure(info, &sorted, &class_index, &unloadable, set_aside).or_else(|| {
+                checks_access
+                    .then(|| inaccessible_supertype(info, &sorted, &class_index))
+                    .flatten()
+            });
+        if let Some(failure) = failure {
             unloadable.insert(info.name.clone(), failure);
         }
         class_index.insert(info.name.clone(), idx);
         if info.name == SERIALIZABLE {
             interface_ids.insert(info.name.clone(), SERIALIZABLE_INTERFACE_ID);
-        } else if info.is_interface {
+        } else if info.is_interface && !LATE_INTERFACES.contains(&info.name.as_str()) {
             interface_ids.insert(info.name.clone(), next_iface_id);
+            next_iface_id += 1;
+        }
+    }
+
+    for &name in LATE_INTERFACES {
+        if class_index
+            .get(name)
+            .is_some_and(|&i| sorted[i].is_interface)
+        {
+            interface_ids.insert(name.to_owned(), next_iface_id);
             next_iface_id += 1;
         }
     }
@@ -1169,6 +1491,11 @@ pub fn build_program_metadata(
     };
 
     Ok(ProgramMetadata {
+        nests: class_nests,
+        signatures: FxHashMap::default(),
+        declaring_classes: FxHashMap::default(),
+        enclosing_classes: FxHashMap::default(),
+        generic_methods: FxHashMap::default(),
         classes: sorted,
         class_index,
         interface_ids,
@@ -1182,6 +1509,7 @@ pub fn build_program_metadata(
             .filter(|l| l.is_singleton())
             .map(|l| l.class_name.clone())
             .collect(),
+        composes_file_names: true,
         subtype_index: OnceLock::new(),
     })
 }
@@ -1190,12 +1518,13 @@ pub fn build_program_metadata(
 /// `unloadable` hold every supertype of `info` that is in the program.
 ///
 /// A missing interface of the JDK is a gap in the class library, and the class is laid out
-/// correctly without it.
+/// correctly without it, unless the program has a file of that name in `set_aside`.
 fn load_failure(
     info: &ClassInfo,
     classes: &[ClassInfo],
     class_index: &FxHashMap<String, usize>,
     unloadable: &FxHashMap<String, LoadFailure>,
+    set_aside: &FxHashSet<String>,
 ) -> Option<LoadFailure> {
     let forbidden = match &info.super_name {
         None => info.name != "java/lang/Object",
@@ -1217,7 +1546,10 @@ fn load_failure(
         .map(|name| (name, SupertypeEdge::Superinterface));
     superclass.chain(interfaces).find_map(|(name, edge)| {
         let Some(&idx) = class_index.get(name) else {
-            let tolerated = edge == SupertypeEdge::Superinterface && is_jdk_class(name);
+            // A name the class path holds a file for, which cannot be loaded, is no library gap.
+            let tolerated = edge == SupertypeEdge::Superinterface
+                && is_jdk_class(name)
+                && !set_aside.contains(name);
             return (!tolerated).then(|| {
                 LoadFailure::MissingSupertype(MissingSupertype {
                     class: info.name.clone(),
@@ -1235,6 +1567,27 @@ fn load_failure(
         }
         unloadable.get(name).cloned()
     })
+}
+
+/// The first supertype of `info` that it may not access, which stops the JVM from loading it
+/// (JVMS 5.3.5).
+fn inaccessible_supertype(
+    info: &ClassInfo,
+    classes: &[ClassInfo],
+    class_index: &FxHashMap<String, usize>,
+) -> Option<LoadFailure> {
+    info.super_name
+        .iter()
+        .chain(&info.interfaces)
+        .filter(|name| !is_library_class(name))
+        .filter_map(|name| class_index.get(name).map(|&idx| &classes[idx]))
+        .find(|supertype| {
+            !supertype.is_public && package_of(&supertype.name) != package_of(&info.name)
+        })
+        .map(|supertype| LoadFailure::InaccessibleSupertype {
+            class: info.name.clone(),
+            supertype: supertype.name.clone(),
+        })
 }
 
 /// A native method, one with no Java body, that returns a non-null reference on every path that
@@ -1262,6 +1615,7 @@ const fn native(
 }
 
 const STRING: &str = "java/lang/String";
+const ARRAYS: &str = "java/util/Arrays";
 
 /// The native methods the null-check pass trusts never to return null. A test checks that
 /// lowering sends every call of each to the runtime.
@@ -1301,7 +1655,34 @@ pub const NATIVE_NONNULL_RETURNS: &[NativeNonnullReturn] = &[
         true,
     ),
     native(STRING, "replace", "(CC)Ljava/lang/String;", false),
+    native(STRING, "charsOf", "(Ljava/lang/String;)[C", true),
+    native(
+        STRING,
+        "repeated",
+        "(Ljava/lang/String;I)Ljava/lang/String;",
+        true,
+    ),
+    native(ARRAYS, "copyElements", "([ZII)[Z", true),
+    native(ARRAYS, "copyElements", "([BII)[B", true),
+    native(ARRAYS, "copyElements", "([CII)[C", true),
+    native(ARRAYS, "copyElements", "([SII)[S", true),
+    native(ARRAYS, "copyElements", "([III)[I", true),
+    native(ARRAYS, "copyElements", "([JII)[J", true),
+    native(ARRAYS, "copyElements", "([FII)[F", true),
+    native(ARRAYS, "copyElements", "([DII)[D", true),
+    native(
+        ARRAYS,
+        "copyElements",
+        "([Ljava/lang/Object;II)[Ljava/lang/Object;",
+        true,
+    ),
 ];
+
+/// Whether a static call is a string concatenation, which returns a new string or throws. Its
+/// descriptor lists the pieces, so `NATIVE_NONNULL_RETURNS` can't name it.
+pub fn is_concatenation(owner: &str, name: &str) -> bool {
+    owner == "__jrt/StringBuilder" && name == "concat"
+}
 
 fn seed_native_nonnull_returns(nullness: &mut NullnessMetadata) {
     for m in NATIVE_NONNULL_RETURNS {

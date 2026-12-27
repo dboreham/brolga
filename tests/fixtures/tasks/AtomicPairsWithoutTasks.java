@@ -65,6 +65,8 @@ public class AtomicPairsWithoutTasks {
         int[] stamp = new int[1];
         System.out.println(stamped.compareAndSet("a", "b", 1, 2) + " " + stamped.get(stamp) + " " + stamp[0]);
         Owned owned = new Owned();
+        // Keep the abstract base's record even when its accessors are inlined.
+        System.out.println(owned.getClass().getSuperclass() == AbstractOwnableSynchronizer.class);
         owned.own(Thread.currentThread());
         System.out.println(owned.owner() == Thread.currentThread());
         ExecutorService wrapped = Executors.unconfigurableExecutorService(new Inline());

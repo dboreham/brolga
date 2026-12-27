@@ -7,18 +7,21 @@
 //! - JVM-invariant & dominator-based null-check elimination (`null_check`)
 //! - Exact-type and subtype-check elimination (`type_check`)
 //! - Loop and guarded array bounds-check elimination (`bounds_check`)
+//! - Objects that nothing keeps, put in their function's frame (`frame_alloc`)
 //! - Loop bounds tested once, before a copy of the loop (`loop_bounds`)
 
 pub mod bounds_check;
 pub mod cha;
 pub mod check_exception;
-pub(crate) mod class_switch;
+mod class_switch;
 mod constant_fields;
 pub mod decisions;
 pub mod domtree;
 pub mod escape;
 pub mod exact_fields;
 pub mod field_facts;
+pub mod frame_alloc;
+mod if_select;
 pub mod inline;
 pub mod load_elim;
 pub mod local_promote;
@@ -29,6 +32,7 @@ pub mod peel;
 mod receiver_check;
 mod referent_check;
 pub mod singleton_fields;
+mod sole_caller;
 pub mod type_check;
 mod view_check;
 
@@ -44,7 +48,8 @@ use pliron::{
     },
     context::{Context, Ptr},
     linked_list::ContainsLinkedList,
-    operation::Operation,
+    op::Op,
+    operation::{Operation, verify_operation},
     r#type::Typed,
     value::Value,
 };
@@ -248,12 +253,15 @@ pub struct OptStats {
     /// Loads replaced by the constant a field holds (`constant_fields`).
     pub constant_loads: usize,
     pub allocs_scalar_replaced: usize,
+    pub allocs_in_frame: usize,
     pub null_checks_eliminated: usize,
     pub type_checks_eliminated: usize,
     pub store_checks_elided: usize,
     pub bounds_checks_eliminated: usize,
     /// Runs of class tests turned into one switch on the class id (`class_switch`).
     pub class_switches: usize,
+    /// Branches turned into `jrt.select` (`if_select`).
+    pub selects: usize,
     /// Loops given a copy without bounds checks.
     pub loops_versioned: usize,
     pub loads_eliminated: usize,
@@ -399,6 +407,8 @@ pub struct Planted<'a> {
     pub loop_bounds_widened: &'a [&'a str],
     /// Functions whose field writes the constant field facts overlook.
     pub field_writes_unwatched: &'a [&'a str],
+    /// Functions whose parameters frame allocation takes as never kept.
+    pub params_assumed_borrowed: &'a [&'a str],
 }
 
 /// Runs the configured `java` dialect optimization pipeline in place on `module`, verifying the
@@ -549,6 +559,30 @@ pub fn optimize_java_module(
                 verify_pass(ctx, module, config, Pass::NullCheck)?;
             }
         }
+        // Last, so that each method is moved in the shape the rounds gave it.
+        let changed = sole_caller::run(
+            ctx,
+            module,
+            sole_caller::Sole {
+                metadata,
+                provenance: &mut *provenance,
+                log: &mut *log,
+                param_facts: (config.proof_checks == ProofChecks::Trap).then_some(&field_facts),
+                marks_entries,
+                often: &often,
+            },
+        );
+        stats.calls_inlined += changed.calls;
+        if changed.calls > 0 {
+            verify_pass(ctx, module, config, Pass::Inline)?;
+            if config.local_promote {
+                for func in changed.callers {
+                    stats.locals_promoted +=
+                        local_promote::promote_locals_in_func(ctx, func, metadata);
+                }
+                verify_pass(ctx, module, config, Pass::LocalPromote)?;
+            }
+        }
     }
 
     // After inlining, which gives loops the bodies of their calls, and before every pass that
@@ -619,6 +653,7 @@ pub fn optimize_java_module(
             load_elim::LoadElimConfig {
                 java_threads: reach.java_threads,
                 checks_trap: config.proof_checks == ProofChecks::Trap,
+                c_calls_run_java: reach.methods.contains(crate::upcalls::RUN_SYMBOL.as_str()),
                 poll_effect_free: planted.poll_effect_free,
                 loop_writes_ignored: planted.loop_writes_ignored,
             },
@@ -627,6 +662,7 @@ pub fn optimize_java_module(
         );
         stats.loads_eliminated += loads.loads_eliminated;
         stats.loads_hoisted += loads.loads_hoisted;
+        stats.type_checks_eliminated += loads.casts_eliminated;
         verify_pass(ctx, module, config, Pass::LoadElim)?;
     }
 
@@ -655,12 +691,59 @@ pub fn optimize_java_module(
         }
     }
 
+    // Last, so that nothing moves what it relied on.
+    if config.escape_sra {
+        stats.allocs_in_frame = frame_alloc::run_frame_alloc(
+            ctx,
+            module,
+            metadata,
+            &reach.instantiated,
+            log,
+            planted.params_assumed_borrowed,
+        );
+    }
+
     match config.verify_ir {
-        VerifyIr::EachPass => exact_fields.verify(ctx, module)?,
+        VerifyIr::EachPass => {
+            exact_fields.verify(ctx, module)?;
+            if stats.allocs_in_frame > 0 {
+                frame_alloc::verify(ctx, module, metadata, &reach.instantiated)?;
+            }
+        }
         VerifyIr::AtEnd => verify_after(ctx, module, Pass::All)?,
     }
     stats.class_init = ClassInitStats::of(&reach.class_init, ctx, module);
     Ok(stats)
+}
+
+/// The passes over the lowered `jrt` program, `class_switch` and then `if_select`, one function
+/// at a time, then at most one verification of each function. A function with a new class switch
+/// is verified in every build, and one that only `if_select` changed when `verify` asks for
+/// verification after each pass. Returns how many class switches and how many selects they made.
+pub(crate) fn run_jrt_passes(
+    ctx: &mut Context,
+    module: ModuleOp,
+    verify: VerifyIr,
+) -> Result<(usize, usize), CompilerError> {
+    let funcs: Vec<FuncOp> = module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
+        .collect();
+    let (mut switches, mut selects) = (0, 0);
+    for func in funcs {
+        let switched = class_switch::switch_func(ctx, func);
+        let (selected, changed) = if_select::select_in(ctx, func);
+        if switched > 0 || (changed && verify == VerifyIr::EachPass) {
+            verify_operation(func.get_operation(), ctx).map_err(|e| {
+                CompilerError::Verification(format!("after class switches and selects: {e}"))
+            })?;
+        }
+        switches += switched;
+        selects += selected;
+    }
+    Ok((switches, selects))
 }
 
 /// Whether any op in `func` satisfies `pred`. Passes use it to skip a function that holds nothing
@@ -798,6 +881,8 @@ mod tests {
                 jvm_type: JvmType::Int,
                 visibility: Visibility::Public,
                 is_final: false,
+                is_volatile: false,
+                is_transient: false,
             }],
             static_fields: Vec::new(),
             methods: Vec::new(),
@@ -2209,6 +2294,8 @@ mod tests {
                 jvm_type: ty.clone(),
                 visibility: Visibility::Public,
                 is_final: false,
+                is_volatile: false,
+                is_transient: false,
             })
             .collect();
         meta.classes.push(narrow);
@@ -2272,6 +2359,84 @@ mod tests {
             }
             assert_eq!(def.deref(ctx).get_operand(0), wide.get_result(ctx));
         }
+    }
+
+    /// A field that Java code writes keeps its value through a call to C only where C runs no
+    /// Java code. Returns how many of the two loads around the call went.
+    fn loads_reused_across_a_c_call(c_calls_run_java: bool) -> usize {
+        use brolga_frontend::java_dialect::{CSignature, JavaCCallOp};
+
+        let ctx = &mut Context::new();
+        let meta = test_metadata_with_holder();
+        let module = ModuleOp::new(ctx, "c_call_mod".try_into().unwrap());
+        let i32_ty: TypeHandle = IntegerType::get(ctx, 32, Signedness::Signed).into();
+        let i64_ty: TypeHandle = IntegerType::get(ctx, 64, Signedness::Signed).into();
+        let holder_ty: TypeHandle = JavaRefType::get(ctx, "Holder".to_owned()).into();
+
+        let store_ty = FunctionType::get(ctx, vec![holder_ty, i32_ty], vec![]);
+        let store = FuncOp::new(ctx, "store".try_into().unwrap(), store_ty);
+        let bb = store.get_entry_block(ctx);
+        let (holder, value) = (bb.deref(ctx).get_argument(0), bb.deref(ctx).get_argument(1));
+        let put = JavaPutFieldOp::new(ctx, holder, value, "Holder", "x", "I");
+        let ret = JavaReturnOp::new(ctx, None);
+        put.get_operation().insert_at_back(bb, ctx);
+        ret.get_operation().insert_at_back(bb, ctx);
+        module.append_operation(ctx, store.get_operation(), 0);
+
+        let read_ty = FunctionType::get(ctx, vec![holder_ty, i64_ty], vec![i32_ty]);
+        let read = FuncOp::new(ctx, "read".try_into().unwrap(), read_ty);
+        let bb = read.get_entry_block(ctx);
+        let (holder, address) = (bb.deref(ctx).get_argument(0), bb.deref(ctx).get_argument(1));
+        let before = JavaGetFieldOp::new(ctx, holder, "Holder", "x", "I", i32_ty);
+        let signature = CSignature::parse("()V").expect("a signature");
+        let call = JavaCCallOp::new(ctx, &signature, address, vec![], None);
+        let after = JavaGetFieldOp::new(ctx, holder, "Holder", "x", "I", i32_ty);
+        let (first, second) = (before.get_result(ctx), after.get_result(ctx));
+        let sum = JavaBinOp::new(ctx, JavaBinOpKind::Add, first, second, i32_ty);
+        let ret = JavaReturnOp::new(ctx, Some(sum.get_result(ctx)));
+        for op in [
+            before.get_operation(),
+            call.get_operation(),
+            after.get_operation(),
+            sum.get_operation(),
+            ret.get_operation(),
+        ] {
+            op.insert_at_back(bb, ctx);
+        }
+        module.append_operation(ctx, read.get_operation(), 0);
+        verify_op(&module, ctx).unwrap();
+
+        let (mut locations, mut methods) = (FxHashMap::default(), FxHashMap::default());
+        let mut frames = OpFrames::default();
+        let mut provenance = OpProvenance {
+            locations: &mut locations,
+            methods: &mut methods,
+            func_methods: &FxHashMap::default(),
+            frames: &mut frames,
+        };
+        let stats = load_elim::run_load_elim(
+            ctx,
+            module,
+            &meta,
+            &Reachability::default().class_init,
+            load_elim::LoadElimConfig {
+                java_threads: JavaThreads::One,
+                checks_trap: false,
+                c_calls_run_java,
+                poll_effect_free: false,
+                loop_writes_ignored: &[],
+            },
+            &mut provenance,
+            &mut DecisionLog::off(),
+        );
+        verify_op(&module, ctx).unwrap();
+        stats.loads_eliminated
+    }
+
+    #[test]
+    fn a_field_is_read_again_after_a_c_call_that_can_run_java() {
+        assert_eq!(loads_reused_across_a_c_call(true), 0);
+        assert_eq!(loads_reused_across_a_c_call(false), 1);
     }
 
     /// Local promotion replaces a reference load only with a value whose type is a subtype of

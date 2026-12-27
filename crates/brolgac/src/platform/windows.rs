@@ -31,6 +31,10 @@ impl Platform for Windows {
         Some("Windows")
     }
 
+    fn composes_file_names(&self) -> bool {
+        false
+    }
+
     fn binary_format(&self) -> BinaryFormat {
         BinaryFormat::Coff
     }
@@ -106,8 +110,12 @@ impl Platform for Windows {
         Ok(Vec::new())
     }
 
-    fn missing_linker(&self) -> &'static str {
-        "on Debian or Ubuntu, install the package mingw-w64"
+    fn linker_not_started(&self, error: &io::Error) -> CompilerError {
+        CompilerError::Linker(format!(
+            "cannot run the C compiler `{}`: {error}. brolgac links with it; on Debian or \
+             Ubuntu, install the package mingw-w64",
+            self.linker()
+        ))
     }
 
     fn explain_link_failure(&self, printed: &str) -> String {

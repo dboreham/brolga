@@ -22,13 +22,31 @@ public class ScannerMatch {
         return b.append('"').toString();
     }
 
+    /** Whether groupCount, group(i), start(i) and end(i) agree, whatever the count is. */
+    static boolean consistent(MatchResult m) {
+        for (int i = 0; i <= m.groupCount(); i++) {
+            String group = m.group(i);
+            boolean agrees = group == null ? m.start(i) == -1 && m.end(i) == -1
+                    : m.end(i) - m.start(i) == group.length();
+            if (!agrees) {
+                return false;
+            }
+        }
+        try {
+            m.group(m.groupCount() + 1);
+            return false;
+        } catch (IndexOutOfBoundsException e) {
+            return true;
+        }
+    }
+
     static String show(MatchResult m) {
         StringBuilder b = new StringBuilder();
         b.append(esc(m.group())).append(' ').append(m.start()).append('-').append(m.end());
         // After a number method the JVM's result has the groups of its number pattern, more than
         // thirty, and this library's has none. Neither count is printed.
         if (m.groupCount() == 0 || m.groupCount() > 30) {
-            return b.toString();
+            return b.append(consistent(m) ? "" : " inconsistent groups").toString();
         }
         b.append(" groups=").append(m.groupCount());
         for (int i = 1; i <= m.groupCount(); i++) {

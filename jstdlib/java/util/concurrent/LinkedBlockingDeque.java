@@ -36,9 +36,11 @@ public class LinkedBlockingDeque<E> extends AbstractQueue<E> implements Blocking
         elements = new BlockingElements<>(this, capacity);
     }
 
+    // Through addAll(), which a subclass may override (fixture CollectionConstructorCalls).
+    @SuppressWarnings("this-escape")
     public LinkedBlockingDeque(Collection<? extends E> c) {
         this(Integer.MAX_VALUE);
-        elements.fill(c);
+        addAll(c);
     }
 
     @Override

@@ -1,6 +1,6 @@
 # Sockets
 
-TCP sockets and name lookup work, but channels, `isReachable`, `NetworkInterface`, proxies, `SocketImpl` and socket factories of your own do not exist yet.
+TCP sockets and name lookup work, but channels, `isReachable`, `NetworkInterface`, a `Socket` through a given `Proxy`, SOCKS proxies, `SocketImpl` and socket factories of your own do not exist yet.
 
 To learn whether a host answers, connect to the port of the service with a time limit instead of calling `isReachable`. To change what a socket does, subclass `Socket` or `ServerSocket` instead of writing a `SocketImpl`.
 

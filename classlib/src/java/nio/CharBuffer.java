@@ -82,6 +82,30 @@ public abstract class CharBuffer extends Buffer implements Comparable<CharBuffer
         return n;
     }
 
+    // brolgac: ByteBuffer.__jrtDecodeRun's and __jrtDecodeUtf8's counterpart, in one method so that
+    // a program that prints links one. limit is 0 for UTF-8, which takes chars and surrogate
+    // pairs, and otherwise 0x80 or 0x100, below which a char is the byte of its value.
+    public final void __jrtEncodeRun(ByteBuffer out, int limit) {
+        if (!(this instanceof CharBufferOverArray in) || in.readOnly
+                || !(out instanceof ByteBufferImpl to) || to.readOnly) {
+            return;
+        }
+        int from = in.start + position;
+        int at = to.start + to.position();
+        int count = limit() - position;
+        int room = to.limit() - to.position();
+        // The chars read are the upper half and the bytes written the lower.
+        long done = limit == 0
+                ? encodeUtf8(in.array, from, count, to.array, at, room)
+                : narrow(in.array, from, Math.min(count, room), to.array, at, limit) * 0x1_0000_0001L;
+        position += (int) (done >>> 32);
+        ((Buffer) to).position += (int) done;
+    }
+
+    private static native long encodeUtf8(char[] src, int from, int count, byte[] dst, int to, int room);
+
+    private static native int narrow(char[] src, int from, int count, byte[] dst, int to, int limit);
+
     public abstract CharBuffer slice();
 
     public abstract CharBuffer slice(int index, int length);
@@ -299,10 +323,7 @@ public abstract class CharBuffer extends Buffer implements Comparable<CharBuffer
     @Override
     public String toString() {
         char[] chars = new char[limit - position];
-        int pos = position;
-        for (int i = 0; i < chars.length; ++i) {
-            chars[i] = getChar(pos++);
-        }
+        getImpl(position, chars, 0, chars.length);
         return new String(chars);
     }
 

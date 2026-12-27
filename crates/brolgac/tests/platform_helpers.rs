@@ -147,6 +147,17 @@ fn the_helpers_describe_a_child_from_its_start_to_its_end() {
         "`executable` is wrong: it said {executable:?}"
     );
 
+    let arguments = platform::arguments(pid)
+        .unwrap_or_else(|| panic!("`arguments` is wrong: nothing for a running child"));
+    assert_eq!(
+        arguments[1..]
+            .iter()
+            .map(|one| String::from_utf8_lossy(one))
+            .collect::<Vec<_>>(),
+        ["--exact", NAME, "--nocapture", "--test-threads=1"],
+        "`arguments` is wrong"
+    );
+
     wait_for(
         "process_state",
         "the child waits to read, so it is `S`",

@@ -156,7 +156,7 @@ This is a simplified list. For more details, see [docs/jdk-differences.md](./doc
 | Dates and numbers in other languages | [#474](https://github.com/brolgac/brolga/issues/474) | |
 | Files and standard streams | ✅ | |
 | Threads, locks, executors and concurrent collections | ✅ | Threads take turns on one core |
-| Threads running in parallel | [0.6](https://github.com/brolgac/brolga/milestone/16) | |
+| Threads running in parallel | [0.7](https://github.com/brolgac/brolga/milestone/16) | |
 | Shutdown hooks and signals | ✅ | |
 | Class path resources and `ServiceLoader` | ✅ | Built into the binary |
 | Networking | ⚠️ | TCP sockets on Linux. macOS and the rest come in [0.3](https://github.com/brolgac/brolga/milestone/13) |
@@ -178,7 +178,7 @@ Some things behave differently:
 
 ## License
 
-brolgac's own code is offered under your choice of either the MIT license or the Apache License 2.0. Code and data from elsewhere keep their own terms. `classlib/` comes from TeaVM under Apache-2.0, and its `java.time` from ThreeTen-Backport, which adds BSD-3-Clause. The decompressor under `java.util.zip.Inflater` is translated from zlib and keeps its notice. The runtime's port of fdlibm keeps Sun's notice. The data tables keep the terms of Unicode and CLDR, and the IANA time zone database is in the public domain. The name and logo are not under the code's licenses; [docs/brand](docs/brand/README.md) has their terms.
+brolgac's own code is offered under your choice of either the MIT license or the Apache License 2.0. Code and data from elsewhere keep their own terms. `classlib/` comes from TeaVM under Apache-2.0, and its `java.time` from ThreeTen-Backport, which adds BSD-3-Clause. The compressor and decompressor under `java.util.zip` are translated from zlib and keep its notice. The runtime's port of fdlibm keeps Sun's notice. The data tables keep the terms of Unicode and CLDR, and the IANA time zone database is in the public domain. The name and logo are not under the code's licenses; [docs/brand](docs/brand/README.md) has their terms.
 
 A program brolgac builds contains some of this code, which means distributions of `brolgac`-compiled applications need to also distribute those licenses. `brolgac --notices` prints these notices. [INSTALL.md](INSTALL.md#distributing-a-program-you-built) has more information.
 

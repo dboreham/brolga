@@ -1,5 +1,5 @@
 # FileSystem
 
-This library has common file operations but lacks `File.toURL`, which returns a `java.net.URL`.
+This library has common file operations but lacks parts of the file system API, such as `RandomAccessFile.getFD`.
 
-For a file’s address, `File.toURI` or `Path.toUri` gives it as a `URI`. Code that requires a `URL` needs a JVM.
+`Files` reads and writes a file by its `Path`. Code that requires the missing member needs a JVM.

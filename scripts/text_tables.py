@@ -194,8 +194,33 @@ REGION_FIXTURE = tables.ROOT / "tests/fixtures/CurrencyRegionNumbers.java"
 def region_probe():
     rows = [line.split("|") for line in REGION_PROBE.read_text().splitlines() if not line.startswith("#")]
     assert [row[0] for row in rows] == region_codes()
-    assert all(len(row) == 8 for row in rows)
+    assert all(len(row) == 8 + len(PROBED_SYMBOLS) for row in rows)
     return rows
+
+
+# The columns after the eighth, in the order LocaleRegionProbe.java writes them.
+PROBED_SYMBOLS = ("zero", "group", "decimal", "permill", "percent", "digit", "pattern-separator", "nan",
+                  "infinity", "minus", "monetary-decimal", "exponent", "monetary-group")
+# The symbols the English rows have, escaped as the probe writes them.
+ENGLISH_SYMBOLS = ("0", ",", ".", "\\u2030", "%", "#", ";", "NaN", "\\u221E", "-", ".", "E", ",")
+
+
+def other_region(row):
+    return row[1:5] != ["1,234.5", ",", ".", "25%"]
+
+
+def small_exponent_regions(rows):
+    """Regions the library formats with whose exponent symbol is `e`. No other symbol of one differs."""
+    found = []
+    for row in rows:
+        if other_region(row):
+            continue
+        differing = {name: value for name, value, english
+                     in zip(PROBED_SYMBOLS, row[8:], ENGLISH_SYMBOLS) if value != english}
+        assert differing in ({}, {"exponent": "e"}), (row[0], differing)
+        if differing:
+            found.append(row[0])
+    return found
 
 
 def jvm_currency_codes():
@@ -503,7 +528,9 @@ def constants():
     out.append("\n    // OpenJDK 25 probe over the CLDR 47 territory list.\n")
     out.append(constant("CURRENCY_CODES", packed_codes(jvm_currency_codes())))
     out.append(constant("NUMBER_OTHER_REGIONS", packed_codes(
-        row[0].lower() for row in rows if row[1:5] != ["1,234.5", ",", ".", "25%"])))
+        row[0].lower() for row in rows if other_region(row))))
+    out.append(constant("SMALL_EXPONENT_REGIONS", packed_codes(
+        code.lower() for code in small_exponent_regions(rows))))
     out.append(constant("USD_ROOT_SYMBOL_REGIONS", packed_codes(
         row[0].lower() for row in rows if row[5] == "US$")))
     out.append(constant("USD_CODE_SYMBOL_REGIONS", packed_codes(
@@ -540,8 +567,7 @@ def constants():
 def region_fixture():
     rows = region_probe()
     regions = " ".join(row[0] for row in rows)
-    other = packed_codes(row[0] for row in rows
-                         if row[1:5] != ["1,234.5", ",", ".", "25%"])
+    other = packed_codes(row[0] for row in rows if other_region(row))
     dollar = packed_codes(row[0] for row in rows
                           if row[6] not in ("USD", "XXX") and row[7] == "$")
     dollar_codes = " ".join(row[0] + ":" + row[6] for row in rows
@@ -584,6 +610,8 @@ public class CurrencyRegionNumbers {
                     () -> new DecimalFormatSymbols(locale).getDecimalSeparator());
             show(kind, region + " scanner", locale,
                     () -> new Scanner("1,234.5").useLocale(locale).nextDouble());
+            show(kind, region + " exponent", locale,
+                    () -> new DecimalFormat("0.0E0", new DecimalFormatSymbols(locale)).format(12345));
             if (dollar.contains(" " + region + " ")) {
                 show("N", region + " selected symbol", locale,
                         () -> new DecimalFormatSymbols(locale).getCurrencySymbol());

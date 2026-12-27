@@ -6,7 +6,7 @@ use std::{cell::OnceCell, collections::BTreeSet, mem::size_of, ops::Deref};
 
 use crate::lowering::CLS_REFERENCE;
 use brolga_frontend::{
-    ClassOrigin, EmptySlot, ProgramMetadata, Visibility,
+    CLASS_REFLECT_INTERFACES, ClassInfo, ClassOrigin, EmptySlot, ProgramMetadata, Visibility,
     descriptor::{ArrayComponent, array_component, parse_field_descriptor},
     hierarchy::{ARRAY_INTERFACES, SERIALIZABLE, SERIALIZABLE_INTERFACE_ID},
     java_dialect::{
@@ -177,6 +177,8 @@ pub struct ProgramLayout {
     pub array_interface_ids: Vec<u32>,
     /// The first subtype id after every class interval, where array type ids start.
     array_id_base: u32,
+    /// The generic signatures, in a program that asks for one.
+    pub(crate) signature_table: Option<crate::signatures::SignatureTable>,
 }
 
 /// The table entries [`ProgramLayout::retarget_uninstantiated`] points away from removed
@@ -254,6 +256,18 @@ impl<'a> Layouts<'a> {
         Some(self.layout.lay_out(self.metadata, idx))
     }
 
+    /// The layout of interface `name` for code that asks an object about it by id alone. Lays
+    /// out the interface's record too when `java/lang/Class` implements it, because
+    /// [`ProgramLayout::class_record_itables`] installs `Class`'s table for those records.
+    pub fn asked_interface(self, name: &str) -> Option<&'a InterfaceLayout> {
+        let interface = self.layout.interfaces.get(name)?;
+        if CLASS_REFLECT_INTERFACES.contains(&name) {
+            self.class(name)
+                .expect("an interface with an interface layout has a class layout");
+        }
+        Some(interface)
+    }
+
     /// The slot through which a call to `declarer`'s method `name descriptor` dispatches on a
     /// receiver of static type `owner`.
     pub fn method_vtable_slot(
@@ -296,7 +310,8 @@ pub(crate) fn unused_native_symbol(runtime: &str) -> String {
 
 /// Array types the runtime creates whatever the program contains: `main`'s arguments,
 /// `Throwable.getSuppressed()` and a throwable's captured return addresses.
-pub const RUNTIME_ARRAY_TYPES: &[&str] = &["[Ljava/lang/String;", "[Ljava/lang/Throwable;", "[J"];
+pub const RUNTIME_ARRAY_TYPES: &[&str] =
+    &["[Ljava/lang/String;", "[Ljava/lang/Throwable;", "[J", "[C"];
 
 /// Every array type `module` creates, tests, casts to or names as a class constant.
 pub fn array_types_in(ctx: &Context, module: ModuleOp) -> BTreeSet<String> {
@@ -472,6 +487,7 @@ impl ProgramLayout {
             array_index: FxHashMap::default(),
             array_interface_ids,
             array_id_base: timer,
+            signature_table: None,
         };
         let classes = layout.view(metadata);
 
@@ -768,6 +784,10 @@ impl ProgramLayout {
             }
         }
 
+        if info.name == "java/lang/Class" {
+            itables = self.class_itables(metadata, info);
+        }
+
         let super_meta_symbol = parent_layout.map(|p| p.meta_symbol.clone());
 
         let interval = if info.is_interface {
@@ -806,6 +826,51 @@ impl ProgramLayout {
             retarget.apply(&mut layout);
         }
         layout
+    }
+
+    /// The itables of `java/lang/Class` for [`CLASS_REFLECT_INTERFACES`]. The runtime's record
+    /// names `Serializable` alone, so a program that uses one of these installs a table.
+    fn class_itables(&self, metadata: &ProgramMetadata, info: &ClassInfo) -> Vec<ITableLayout> {
+        let mut itables: Vec<ITableLayout> = CLASS_REFLECT_INTERFACES
+            .iter()
+            .filter_map(|name| self.interfaces.get(*name))
+            .map(|il| ITableLayout {
+                interface_id: il.interface_id,
+                methods: il
+                    .methods
+                    .iter()
+                    .map(|(name, descriptor)| {
+                        let selected = metadata
+                            .select_virtual(&info.name, name, descriptor)
+                            .expect("Class has a method for each of its interfaces' methods");
+                        Some((selected.method.symbol.clone(), selected.method.is_runtime))
+                    })
+                    .collect(),
+            })
+            .collect();
+        itables.sort_by_key(|table| table.interface_id);
+        itables
+    }
+
+    /// Every entry of the table a program installs in the runtime's `Class` record, or `None`
+    /// when it has the metadata of none of [`CLASS_REFLECT_INTERFACES`], without which no code
+    /// can ask a `Class` object about them. Final once every layout is.
+    pub(crate) fn class_record_itables(&self) -> Option<Vec<ITableLayout>> {
+        CLASS_REFLECT_INTERFACES
+            .iter()
+            .any(|name| self.laid_out_class(name).is_some())
+            .then(|| {
+                let serializable = ITableLayout {
+                    interface_id: SERIALIZABLE_INTERFACE_ID,
+                    methods: Vec::new(),
+                };
+                let class = self
+                    .laid_out_class("java/lang/Class")
+                    .expect("Class is laid out in every program");
+                std::iter::once(serializable)
+                    .chain(class.itables.iter().cloned())
+                    .collect()
+            })
     }
 
     /// Points every table entry naming a runtime function outside `dispatched` at its
@@ -1103,6 +1168,8 @@ mod tests {
                     jvm_type: JvmType::Byte,
                     visibility: Visibility::Public,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
                 FieldInfo {
                     name: "label".to_owned(),
@@ -1110,6 +1177,8 @@ mod tests {
                     jvm_type: JvmType::Reference("java/lang/String".to_owned()),
                     visibility: Visibility::Public,
                     is_final: false,
+                    is_volatile: false,
+                    is_transient: false,
                 },
             ],
             static_fields: Vec::new(),
@@ -1154,6 +1223,8 @@ mod tests {
                 jvm_type: JvmType::Long,
                 visibility: Visibility::Public,
                 is_final: false,
+                is_volatile: false,
+                is_transient: false,
             }],
             static_fields: Vec::new(),
             methods: vec![MethodInfo {

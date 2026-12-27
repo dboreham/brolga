@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import brolga.internal.FileUris;
 import brolga.internal.NativeFiles;
@@ -23,6 +22,8 @@ import brolga.internal.StartDirectory;
  * name; the root has none.
  */
 final class UnixPath implements Path {
+    private static final String HEX_DIGITS = "0123456789ABCDEF";
+
     private final String path;
     private String[] names;
 
@@ -407,7 +408,8 @@ final class UnixPath implements Path {
                 text.append(c);
             } else {
                 // The byte is 0x80 or more, so it has two hexadecimal digits.
-                text.append('%').append(Integer.toHexString(c - 0x100).toUpperCase(Locale.ROOT));
+                int value = c - 0x100;
+                text.append('%').append(HEX_DIGITS.charAt(value >> 4)).append(HEX_DIGITS.charAt(value & 0xF));
             }
         }
         // The file system is asked about the path as it was given, which can be examined where the

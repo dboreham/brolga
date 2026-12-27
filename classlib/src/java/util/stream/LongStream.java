@@ -172,7 +172,7 @@ public interface LongStream extends BaseStream<Long, LongStream> {
 
     static LongStream generate(LongSupplier s) {
         Objects.requireNonNull(s);
-        return new LongSources.Generate(s);
+        return new LongSources.Generate(s, -1);
     }
 
     static LongStream range(long startInclusive, long endExclusive) {

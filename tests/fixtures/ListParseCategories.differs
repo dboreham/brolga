@@ -1,0 +1,200 @@
+<  STANDARD FULL empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+>  STANDARD FULL empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+<  STANDARD FULL empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+>  STANDARD FULL empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+<  STANDARD SHORT empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+>  STANDARD SHORT empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+<  STANDARD SHORT empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+>  STANDARD SHORT empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+<  STANDARD NARROW empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+>  STANDARD NARROW empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+<  STANDARD NARROW empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+>  STANDARD NARROW empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+<  OR FULL empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+>  OR FULL empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+<  OR SHORT empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+>  OR SHORT empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+<  OR NARROW empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+>  OR NARROW empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+<  UNIT FULL empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+>  UNIT FULL empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+<  UNIT FULL empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+>  UNIT FULL empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+<  UNIT SHORT empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+>  UNIT SHORT empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+<  UNIT SHORT empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+>  UNIT SHORT empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+<  UNIT NARROW empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+>  UNIT NARROW empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+<  UNIT NARROW empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+>  UNIT NARROW empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+< en STANDARD FULL empty 4 '1, 2, , and 4' parse <1><2><><4> at <1><2><><4>15 object <1><2><><4>
+> en STANDARD FULL empty 4 '1, 2, , and 4' parse <1><2, ><4> at <1><2, ><4>15 object <1><2, ><4>
+< en STANDARD SHORT empty 4 '1, 2, , & 4' parse <1><2><><4> at <1><2><><4>13 object <1><2><><4>
+> en STANDARD SHORT empty 4 '1, 2, , & 4' parse <1><2, ><4> at <1><2, ><4>13 object <1><2, ><4>
+< en STANDARD NARROW empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+> en STANDARD NARROW empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+< en STANDARD NARROW empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+> en STANDARD NARROW empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+< en OR FULL empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+> en OR FULL empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+< en OR SHORT empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+> en OR SHORT empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+< en OR NARROW empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+> en OR NARROW empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+< en UNIT FULL empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+> en UNIT FULL empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+< en UNIT FULL empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+> en UNIT FULL empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+< en UNIT SHORT empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+> en UNIT SHORT empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+< en UNIT SHORT empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+> en UNIT SHORT empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+< en UNIT NARROW empty 3 '1  3' parse <1><><3> at <1><><3>6 object <1><><3>
+> en UNIT NARROW empty 3 '1  3' parse <1>< 3> at <1>< 3>6 object <1>< 3>
+< en UNIT NARROW empty 4 '1 2  4' parse <1><2><><4> at <1><2><><4>8 object <1><2><><4>
+> en UNIT NARROW empty 4 '1 2  4' parse <1><2>< 4> at <1><2>< 4>8 object <1><2>< 4>
+< en_US STANDARD FULL empty 4 '1, 2, , and 4' parse <1><2><><4> at <1><2><><4>15 object <1><2><><4>
+> en_US STANDARD FULL empty 4 '1, 2, , and 4' parse <1><2, ><4> at <1><2, ><4>15 object <1><2, ><4>
+< en_US STANDARD SHORT empty 4 '1, 2, , & 4' parse <1><2><><4> at <1><2><><4>13 object <1><2><><4>
+> en_US STANDARD SHORT empty 4 '1, 2, , & 4' parse <1><2, ><4> at <1><2, ><4>13 object <1><2, ><4>
+< en_US STANDARD NARROW empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+> en_US STANDARD NARROW empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+< en_US STANDARD NARROW empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+> en_US STANDARD NARROW empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+< en_US OR FULL empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+> en_US OR FULL empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+< en_US OR SHORT empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+> en_US OR SHORT empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+< en_US OR NARROW empty 4 '1, 2, , or 4' parse <1><2><><4> at <1><2><><4>14 object <1><2><><4>
+> en_US OR NARROW empty 4 '1, 2, , or 4' parse <1><2, ><4> at <1><2, ><4>14 object <1><2, ><4>
+< en_US UNIT FULL empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+> en_US UNIT FULL empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+< en_US UNIT FULL empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+> en_US UNIT FULL empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+< en_US UNIT SHORT empty 3 '1, , 3' parse <1><><3> at <1><><3>8 object <1><><3>
+> en_US UNIT SHORT empty 3 '1, , 3' parse <1><, 3> at <1><, 3>8 object <1><, 3>
+< en_US UNIT SHORT empty 4 '1, 2, , 4' parse <1><2><><4> at <1><2><><4>11 object <1><2><><4>
+> en_US UNIT SHORT empty 4 '1, 2, , 4' parse <1><2><, 4> at <1><2><, 4>11 object <1><2><, 4>
+< en_US UNIT NARROW empty 3 '1  3' parse <1><><3> at <1><><3>6 object <1><><3>
+> en_US UNIT NARROW empty 3 '1  3' parse <1>< 3> at <1>< 3>6 object <1>< 3>
+< en_US UNIT NARROW empty 4 '1 2  4' parse <1><2><><4> at <1><2><><4>8 object <1><2><><4>
+> en_US UNIT NARROW empty 4 '1 2  4' parse <1><2>< 4> at <1><2>< 4>8 object <1><2>< 4>
+< distinct empty 4 '1s2me4' parse <1><2><><4> at <1><2><><4>8 object <1><2><><4>
+> distinct empty 4 '1s2me4' parse <1><2m><4> at <1><2m><4>8 object <1><2m><4>
+< distinct holding 5 '1s2mxeym4e5' parse ParseException at error 2 object ParseException
+> distinct holding 5 '1s2mxeym4e5' parse <1><2><xey><4><5> at <1><2><xey><4><5>13 object <1><2><xey><4><5>
+< middle holds end holding 2 '1mxmy' parse ParseException at error 2 object ParseException
+> middle holds end holding 2 '1mxmy' parse <1><xmy> at <1><xmy>7 object <1><xmy>
+< middle holds end holding 3 '1sxmym3' parse ParseException at error 2 object ParseException
+> middle holds end holding 3 '1sxmym3' parse <1><x><ym3> at <1><x><ym3>9 object <1><x><ym3>
+< middle holds end holding 4 '1s2mmxmym4' parse ParseException at error 2 object ParseException
+> middle holds end holding 4 '1s2mmxmym4' parse <1><2><x><ym4> at <1><2><x><ym4>12 object <1><2><x><ym4>
+< middle holds end empty 4 '1s2mmm4' parse <1><2><><4> at <1><2><><4>9 object <1><2><><4>
+> middle holds end empty 4 '1s2mmm4' parse <1><2><mm4> at <1><2><mm4>9 object <1><2><mm4>
+< middle holds end holding 5 '1s2mmxmymm4m5' parse ParseException at error 2 object ParseException
+> middle holds end holding 5 '1s2mmxmymm4m5' parse <1><2><xmy><4><5> at <1><2><xmy><4><5>15 object <1><2><xmy><4><5>
+< middle holds end after start holding 2 '1 x y' parse ParseException at error 2 object ParseException
+> middle holds end after start holding 2 '1 x y' parse <1><x y> at <1><x y>7 object <1><x y>
+< middle holds end after start holding 3 '1:x y 3' parse ParseException at error 2 object ParseException
+> middle holds end after start holding 3 '1:x y 3' parse <1><x><y 3> at <1><x><y 3>9 object <1><x><y 3>
+< middle holds end after start holding 4 '1:2; x y 4' parse ParseException at error 2 object ParseException
+> middle holds end after start holding 4 '1:2; x y 4' parse <1><2><x><y 4> at <1><2><x><y 4>12 object <1><2><x><y 4>
+< middle holds end after start empty 4 '1:2;  4' parse <1><2><><4> at <1><2><><4>9 object <1><2><><4>
+> middle holds end after start empty 4 '1:2;  4' parse <1><2;>< 4> at <1><2;>< 4>9 object <1><2;>< 4>
+< middle holds end after start holding 5 '1:2; x y; 4 5' parse ParseException at error 2 object ParseException
+> middle holds end after start holding 5 '1:2; x y; 4 5' parse <1><2><x y><4><5> at <1><2><x y><4><5>15 object <1><2><x y><4><5>
+< end holds middle holding 2 '1mmxmmy' parse ParseException at error 2 object ParseException
+> end holds middle holding 2 '1mmxmmy' parse <1><xmmy> at <1><xmmy>9 object <1><xmmy>
+< end holds middle empty 4 '1s2mmm4' parse <1><2><><4> at <1><2><><4>9 object <1><2><><4>
+> end holds middle empty 4 '1s2mmm4' parse <1><2><m4> at <1><2><m4>9 object <1><2><m4>
+< start holds middle holding 2 '1exey' parse ParseException at error 2 object ParseException
+> start holds middle holding 2 '1exey' parse <1><xey> at <1><xey>7 object <1><xey>
+< start holds middle holding 3 '1mmxeye3' parse ParseException at error 2 object ParseException
+> start holds middle holding 3 '1mmxeye3' parse <1><x><ye3> at <1><x><ye3>10 object <1><x><ye3>
+< start holds middle holding 4 '1mm2mxeye4' parse ParseException at error 2 object ParseException
+> start holds middle holding 4 '1mm2mxeye4' parse <1><2><x><ye4> at <1><2><x><ye4>12 object <1><2><x><ye4>
+< start holds middle empty 4 '1mm2me4' parse <1><2><><4> at <1><2><><4>9 object <1><2><><4>
+> start holds middle empty 4 '1mm2me4' parse <1><2m><4> at <1><2m><4>9 object <1><2m><4>
+< start holds middle holding 5 '1mm2mxeym4e5' parse ParseException at error 2 object ParseException
+> start holds middle holding 5 '1mm2mxeym4e5' parse <1><2><xey><4><5> at <1><2><xey><4><5>14 object <1><2><xey><4><5>
+< middle holds start holding 2 '1exey' parse ParseException at error 2 object ParseException
+> middle holds start holding 2 '1exey' parse <1><xey> at <1><xey>7 object <1><xey>
+< middle holds start holding 3 '1mxeye3' parse ParseException at error 2 object ParseException
+> middle holds start holding 3 '1mxeye3' parse <1><x><ye3> at <1><x><ye3>9 object <1><x><ye3>
+< middle holds start holding 4 '1m2mmxeye4' parse ParseException at error 2 object ParseException
+> middle holds start holding 4 '1m2mmxeye4' parse <1><2><x><ye4> at <1><2><x><ye4>12 object <1><2><x><ye4>
+< middle holds start empty 4 '1m2mme4' parse <1><2><><4> at <1><2><><4>9 object <1><2><><4>
+> middle holds start empty 4 '1m2mme4' parse <1><2mm><4> at <1><2mm><4>9 object <1><2mm><4>
+< middle holds start holding 5 '1m2mmxeymm4e5' parse ParseException at error 2 object ParseException
+> middle holds start holding 5 '1m2mmxeymm4e5' parse <1><2><xey><4><5> at <1><2><xey><4><5>15 object <1><2><xey><4><5>
+< start holds end holding 2 '1exey' parse ParseException at error 2 object ParseException
+> start holds end holding 2 '1exey' parse <1><xey> at <1><xey>7 object <1><xey>
+< start holds end holding 3 '1eexeye3' parse ParseException at error 2 object ParseException
+> start holds end holding 3 '1eexeye3' parse <1><x><ye3> at <1><x><ye3>10 object <1><x><ye3>
+< start holds end holding 4 '1ee2mxeye4' parse ParseException at error 2 object ParseException
+> start holds end holding 4 '1ee2mxeye4' parse <1><2><x><ye4> at <1><2><x><ye4>12 object <1><2><x><ye4>
+< start holds end empty 4 '1ee2me4' parse <1><2><><4> at <1><2><><4>9 object <1><2><><4>
+> start holds end empty 4 '1ee2me4' parse <1><2m><4> at <1><2m><4>9 object <1><2m><4>
+< start holds end holding 5 '1ee2mxeym4e5' parse ParseException at error 2 object ParseException
+> start holds end holding 5 '1ee2mxeym4e5' parse <1><2><xey><4><5> at <1><2><xey><4><5>14 object <1><2><xey><4><5>
+< end holds start holding 2 '1ssxssy' parse ParseException at error 2 object ParseException
+> end holds start holding 2 '1ssxssy' parse <1><sx><y> at <1><sx><y>9 object <1><sx><y>
+< end holds start holding 3 '1sxssyss3' parse ParseException at error 2 object ParseException
+> end holds start holding 3 '1sxssyss3' parse <1><x><yss3> at <1><x><yss3>11 object <1><x><yss3>
+< end holds start empty 3 '1sss3' parse <1><><3> at <1><><3>7 object <1><><3>
+> end holds start empty 3 '1sss3' parse <1><s3> at <1><s3>7 object <1><s3>
+< end holds start holding 4 '1s2mxssyss4' parse ParseException at error 2 object ParseException
+> end holds start holding 4 '1s2mxssyss4' parse <1><2><x><yss4> at <1><2><x><yss4>13 object <1><2><x><yss4>
+< end holds start empty 4 '1s2mss4' parse <1><2><><4> at <1><2><><4>9 object <1><2><><4>
+> end holds start empty 4 '1s2mss4' parse <1><2m><4> at <1><2m><4>9 object <1><2m><4>
+< end holds start holding 5 '1s2mxssym4ss5' parse ParseException at error 2 object ParseException
+> end holds start holding 5 '1s2mxssym4ss5' parse <1><2><xssy><4><5> at <1><2><xssy><4><5>15 object <1><2><xssy><4><5>
+< all equal empty 3 '1,,3' parse <1><><3> at <1><><3>6 object <1><><3>
+> all equal empty 3 '1,,3' parse <1><,3> at <1><,3>6 object <1><,3>
+< all equal empty 4 '1,2,,4' parse <1><2><><4> at <1><2><><4>8 object <1><2><><4>
+> all equal empty 4 '1,2,,4' parse <1><2><,4> at <1><2><,4>8 object <1><2><,4>
+< start is middle empty 4 '1,2,;4' parse <1><2><><4> at <1><2><><4>8 object <1><2><><4>
+> start is middle empty 4 '1,2,;4' parse <1><2,><4> at <1><2,><4>8 object <1><2,><4>
+< start is middle holding 5 '1,2,x;y,4;5' parse ParseException at error 2 object ParseException
+> start is middle holding 5 '1,2,x;y,4;5' parse <1><2><x;y><4><5> at <1><2><x;y><4><5>13 object <1><2><x;y><4><5>
+< middle is end empty 4 '1s2ee4' parse <1><2><><4> at <1><2><><4>8 object <1><2><><4>
+> middle is end empty 4 '1s2ee4' parse <1><2><e4> at <1><2><e4>8 object <1><2><e4>
+< start is end empty 3 '1ss3' parse <1><><3> at <1><><3>6 object <1><><3>
+> start is end empty 3 '1ss3' parse <1><s3> at <1><s3>6 object <1><s3>
+< start is end empty 4 '1s2ms4' parse <1><2><><4> at <1><2><><4>8 object <1><2><><4>
+> start is end empty 4 '1s2ms4' parse <1><2m><4> at <1><2m><4>8 object <1><2m><4>
+< start is end holding 5 '1s2mxsym4s5' parse ParseException at error 2 object ParseException
+> start is end holding 5 '1s2mxsym4s5' parse <1><2><xsy><4><5> at <1><2><xsy><4><5>13 object <1><2><xsy><4><5>
+< delimiters overlap holding 2 '1cxcy' parse ParseException at error 2 object ParseException
+> delimiters overlap holding 2 '1cxcy' parse <1><xcy> at <1><xcy>7 object <1><xcy>
+< delimiters overlap holding 3 '1abxcyc3' parse ParseException at error 2 object ParseException
+> delimiters overlap holding 3 '1abxcyc3' parse <1><x><yc3> at <1><x><yc3>10 object <1><x><yc3>
+< delimiters overlap holding 4 '1ab2baxcyc4' parse ParseException at error 2 object ParseException
+> delimiters overlap holding 4 '1ab2baxcyc4' parse <1><2><x><yc4> at <1><2><x><yc4>13 object <1><2><x><yc4>
+< delimiters overlap empty 4 '1ab2bac4' parse <1><2><><4> at <1><2><><4>10 object <1><2><><4>
+> delimiters overlap empty 4 '1ab2bac4' parse <1><2ba><4> at <1><2ba><4>10 object <1><2ba><4>
+< delimiters overlap holding 5 '1ab2baxcyba4c5' parse ParseException at error 2 object ParseException
+> delimiters overlap holding 5 '1ab2baxcyba4c5' parse <1><2><xcy><4><5> at <1><2><xcy><4><5>16 object <1><2><xcy><4><5>
+< text before and after empty 4 '<1s2me4>' parse <1><2><><4> at <1><2><><4>10 object <1><2><><4>
+> text before and after empty 4 '<1s2me4>' parse <1><2m><4> at <1><2m><4>10 object <1><2m><4>
+< text before and after holding 5 '<1s2mxeym4e5>' parse ParseException at error 2 object ParseException
+> text before and after holding 5 '<1s2mxeym4e5>' parse <1><2><x><ym4e5> at <1><2><x><ym4e5>15 object <1><2><x><ym4e5>
+< text before and after, holding holding 1 'x a y' parse ParseException at error 2 object ParseException
+> text before and after, holding holding 1 'x a y' parse <x a y> at <x a y>7 object <x a y>
+< text before and after, holding holding 2 'a 1 a x a y a' parse ParseException at error 2 object ParseException
+> text before and after, holding holding 2 'a 1 a x a y a' parse <1><x> at <1><x>11 object <1><x>
+< text before and after, holding holding 3 'a 1, x a y a 3 a' parse ParseException at error 2 object ParseException
+> text before and after, holding holding 3 'a 1, x a y a 3 a' parse <1><x><y> at <1><x><y>14 object <1><x><y>
+< text before and after, holding holding 4 'a 1, 2, x a y a 4 a' parse ParseException at error 2 object ParseException
+> text before and after, holding holding 4 'a 1, 2, x a y a 4 a' parse <1><2><x><y> at <1><2><x><y>17 object <1><2><x><y>
+< text before and after, holding empty 4 'a 1, 2,  a 4 a' parse <1><2><><4> at <1><2><><4>16 object <1><2><><4>
+> text before and after, holding empty 4 'a 1, 2,  a 4 a' parse <1><2, ><4> at <1><2, ><4>16 object <1><2, ><4>
+< text before and after, holding holding 5 'a 1, 2, x a y, 4 a 5 a' parse ParseException at error 2 object ParseException
+> text before and after, holding holding 5 'a 1, 2, x a y, 4 a 5 a' parse <1><2><x><y, 4> at <1><2><x><y, 4>20 object <1><2><x><y, 4>
+< text '1s2m3mm4' parse ParseException at error 2 object ParseException
+> text '1s2m3mm4' parse <1><2><3mm4> at <1><2><3mm4>10 object <1><2><3mm4>
+< text '1s2mmm3' parse <1><2><><3> at <1><2><><3>9 object <1><2><><3>
+> text '1s2mmm3' parse <1><2><mm3> at <1><2><mm3>9 object <1><2><mm3>
+< text '1s2mm3' parse ParseException at error 2 object ParseException
+> text '1s2mm3' parse <1><2><m3> at <1><2><m3>8 object <1><2><m3>

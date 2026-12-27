@@ -132,7 +132,7 @@ import java.time.zone.ZoneRules;
  * This class is immutable and thread-safe.
  */
 public final class ZonedDateTime
-        implements ChronoZonedDateTime<LocalDate>, Temporal, Serializable {
+        implements Temporal, ChronoZonedDateTime<LocalDate>, Serializable {
 
     /**
      * The local date-time.

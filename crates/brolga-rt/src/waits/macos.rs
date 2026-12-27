@@ -19,6 +19,7 @@ use super::{
     Source,
     alarm::{Alarm, Bell},
 };
+use crate::gc;
 use crate::shutdown::{
     FILES, Hooks, JRT_PENDING_SIGNAL, Wait, Wrote, after, begin_if_signalled, begun, empty_set,
     errno, file_bit, ready_now, refuse_hooked_copy, returned, signals_are_deferred, wait,
@@ -212,7 +213,8 @@ pub(crate) unsafe fn write_nowait(fd: i32, part: &libc::iovec) -> isize {
 /// # Safety
 /// As for [`crate::shutdown::write`].
 pub(crate) unsafe fn write_hooked(fd: i32, data: *const u8, len: usize) -> isize {
-    if !signals_are_deferred() || FILES.load(Relaxed) & file_bit(fd) != 0 {
+    // In a callback from C a signal waits for C to return, so the write is a plain one.
+    if !signals_are_deferred() || gc::in_callback() || FILES.load(Relaxed) & file_bit(fd) != 0 {
         // SAFETY: The caller's range.
         return unsafe { libc::write(fd, data.cast(), len) };
     }

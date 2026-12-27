@@ -5,11 +5,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
+import brolga.internal.NameCacheSettings;
 import brolga.internal.NativeNames;
+import brolga.internal.SecuritySettings;
 
 /**
- * Lookups by the system's resolver, and what is kept of them: a name's addresses for 30 seconds,
- * its failure for 10, the machine's own address for 5 (probes `Cache`, `Shared`). A reverse
+ * Lookups by the system's resolver, and what is kept of them: a name's addresses for 30 seconds
+ * and its failure for 10, unless a security property says otherwise, and the machine's own address
+ * for 5 (probes `Cache`, `Shared`; fixture `SecurityNameCache`). A reverse
  * lookup is kept only by the address that asked. Lookups of one name take turns: a later one
  * waits for the earlier one's answer, however long, and no interrupt ends that.
  */
@@ -33,9 +36,14 @@ final class NameService {
         }
 
         void keep(InetAddress[] addresses) {
+            keep(addresses, chosen != null ? chosen.lifetime(addresses != null)
+                    : addresses == null ? FAILURE_KEPT : KEPT);
+        }
+
+        void keep(InetAddress[] addresses, long nanos) {
             found = addresses;
             answered = true;
-            expires = System.nanoTime() + (addresses == null ? FAILURE_KEPT : KEPT);
+            expires = System.nanoTime() + nanos;
         }
 
         InetAddress[] answer(String name) throws UnknownHostException {
@@ -68,7 +76,29 @@ final class NameService {
     private static InetAddress local;
     private static long localExpires;
 
+    /** Null unless the program had set a security property by the first lookup. */
+    private static NameCacheSettings chosen;
+    private static boolean settingsRead;
+
     private NameService() {}
+
+    /**
+     * Takes the program's times at the first lookup, and never again (fixture
+     * `SecurityNameCache`). Called under {@link #CACHE}, as every use of {@link #chosen} is.
+     */
+    private static void readSettings() {
+        if (!settingsRead) {
+            settingsRead = true;
+            SecuritySettings set = SecuritySettings.current;
+            if (set != null) {
+                chosen = set.nameCache();
+            }
+        }
+    }
+
+    private static InetAddress[] stale(String name) {
+        return chosen == null ? null : (InetAddress[]) chosen.stale(name);
+    }
 
     private static Entry entry(String name) {
         Entry entry = CACHE.get(name);
@@ -87,9 +117,16 @@ final class NameService {
     static InetAddress[] addresses(String name) throws UnknownHostException {
         Entry entry;
         synchronized (CACHE) {
+            readSettings();
             entry = entry(name);
             if (entry.fresh()) {
                 return entry.answer(name);
+            }
+            // While another lookup refreshes the name, this one takes what there is (fixture
+            // `SecurityNameCache`).
+            InetAddress[] old = entry.users > 0 ? stale(name) : null;
+            if (old != null) {
+                return old;
             }
             entry.users++;
         }
@@ -101,14 +138,30 @@ final class NameService {
                 }
             }
             InetAddress[] found = null;
+            boolean old = false;
             try {
                 found = ask(name);
-                return found;
+            } catch (UnknownHostException failed) {
+                synchronized (CACHE) {
+                    found = stale(name);
+                }
+                if (found == null) {
+                    throw failed;
+                }
+                old = true;
             } finally {
                 synchronized (CACHE) {
-                    entry.keep(found);
+                    if (old) {
+                        entry.keep(found, chosen.retryAfter(name));
+                    } else {
+                        entry.keep(found);
+                        if (chosen != null && found != null) {
+                            chosen.found(name, found);
+                        }
+                    }
                 }
             }
+            return found;
         } finally {
             entry.looking.unlock();
             synchronized (CACHE) {
@@ -123,6 +176,7 @@ final class NameService {
      */
     static InetAddress localHost() throws UnknownHostException {
         synchronized (CACHE) {
+            readSettings();
             if (local != null && System.nanoTime() - localExpires < 0) {
                 return local;
             }
@@ -139,6 +193,13 @@ final class NameService {
         } finally {
             synchronized (CACHE) {
                 entry(name).keep(found);
+                if (chosen != null) {
+                    if (found != null) {
+                        chosen.found(name, found);
+                    } else {
+                        chosen.forget(name);
+                    }
+                }
             }
         }
         synchronized (CACHE) {

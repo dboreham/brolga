@@ -10,6 +10,7 @@ use std::{
 use libc::c_int;
 
 use super::Source;
+use crate::gc;
 use crate::shutdown::{
     BEGUN, FILES, Hooks, JRT_PENDING_SIGNAL, Wait, Wrote, after, begin_if_signalled, errno,
     file_bit, for_signal, hook_awaits_turn, pending_signal, refuse_hooked_copy, returned,
@@ -94,12 +95,18 @@ static TIMERS: [Timer; 3] = [const {
 /// whose timer interrupts it.
 static WANT: AtomicI32 = AtomicI32::new(0);
 
+/// Whether a pending signal keeps a call from waiting in the system. In a callback from C it
+/// does not, since the signal waits for C to return.
+fn signal_ends_calls() -> bool {
+    JRT_PENDING_SIGNAL.load(Ordering::SeqCst) != 0 && !gc::in_callback()
+}
+
 /// Whether a tick of `signal` still has a call to interrupt: one that a signal came before, or a
 /// write that keeps a hook waiting.
 fn ticks_wanted(signal: c_int) -> bool {
     IN_CALL.load(Ordering::SeqCst)
         && (WANT.load(Ordering::SeqCst) == signal
-            || !BEGUN.load(Ordering::SeqCst) && JRT_PENDING_SIGNAL.load(Ordering::SeqCst) != 0)
+            || !BEGUN.load(Ordering::SeqCst) && signal_ends_calls())
 }
 
 /// Each stop signal's timer, in the order of `SIGNALS`.
@@ -307,7 +314,7 @@ fn attempt_write(fd: i32, bytes: &[u8]) -> Option<Wrote> {
     WANT.store(want, Ordering::SeqCst);
     IN_CALL.store(true, Ordering::SeqCst);
     fence(Ordering::SeqCst);
-    if JRT_PENDING_SIGNAL.load(Ordering::SeqCst) != 0 {
+    if signal_ends_calls() {
         leave();
         return None;
     }
@@ -372,7 +379,11 @@ fn write_now_hooked(fd: i32, bytes: &[u8]) -> Offer {
 /// # Safety
 /// As for [`crate::shutdown::write`].
 pub(crate) unsafe fn write_hooked(fd: i32, data: *const u8, len: usize) -> isize {
-    if !signals_are_deferred() || FILES.load(Ordering::Relaxed) & file_bit(fd) != 0 {
+    // In a callback from C a signal waits for C to return, so the write is a plain one.
+    if !signals_are_deferred()
+        || gc::in_callback()
+        || FILES.load(Ordering::Relaxed) & file_bit(fd) != 0
+    {
         // SAFETY: The caller's range.
         return unsafe { libc::write(fd, data.cast(), len) };
     }

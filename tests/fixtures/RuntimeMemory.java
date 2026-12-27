@@ -39,6 +39,8 @@ public class RuntimeMemory {
         long free = runtime.freeMemory();
         long total = runtime.totalMemory();
         long max = runtime.maxMemory();
+        long headroom = max - total + free;
+        System.out.println("headroom ordered " + (headroom >= 0 && headroom <= max));
         System.out.println(when + ": " + (free >= 0) + " " + (free <= total) + " "
                 + (total <= max) + " " + (total > 0));
     }

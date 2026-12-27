@@ -433,6 +433,15 @@ public abstract class ZoneId implements Serializable {
 
     //-----------------------------------------------------------------------
     /**
+     * The zone's short name in {@code TimeZone} at an instant; an offset prints its ID. It takes no
+     * {@code Instant}, so only a program with a region zone builds one for {@code %tZ}
+     * (constant_date_conversions_of_a_local_date_or_time_link_no_default_zone).
+     */
+    public String __jrtShortName(long second, long nano, java.util.Locale locale) {
+        return getId();
+    }
+
+    /**
      * Gets the unique time-zone ID.
      * <p>
      * This ID uniquely defines this object.

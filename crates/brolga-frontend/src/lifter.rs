@@ -26,29 +26,35 @@ use pliron::{
     value::{DefiningEntity, Value},
 };
 use ristretto_classfile::{
-    ClassFile, Constant, ConstantPool, Method, MethodAccessFlags,
+    ClassFile, Constant, ConstantPool, Method, MethodAccessFlags, ReferenceKind,
     attributes::{ArrayType, Attribute, Instruction},
 };
 
 use crate::{
-    FrontendError, bundles,
-    descriptor::{JvmType, MethodSignature, parse_field_descriptor, parse_method_descriptor},
+    FrontendError,
+    access::Access,
+    bundles,
+    descriptor::{
+        JvmType, MethodSignature, element_class, parse_field_descriptor, parse_method_descriptor,
+    },
     facts::{ClassFacts, StaticValue, is_package_info},
     finding::{
         BytecodeSite, CallKind, CheckedClassInfo, CheckedMethodInfo, CodeOffsets, ConstantKind,
         EnumLabelDefect, Finding, FindingKind, FindingLocation, MethodId, extract_line_table,
         lookup_source_line,
     },
+    format_calls,
     frames::{Frame, OpFrames},
     handles,
-    handles::var_handles,
-    hierarchy::{ClassOrigin, ProgramMetadata, build_program_metadata},
+    handles::{updaters, var_handles},
+    hierarchy::{ClassOrigin, ProgramMetadata, Visibility, build_metadata_without},
     index::{IndexedLibrary, LibraryClasses},
     indy::{
         ConcatConstArg, IndySite, LAMBDA_INSTANCE_FIELD, LambdaSiteMap, RECIPE_TAG_ARG,
         RECIPE_TAG_CONST, RecordField, RecordMethodKind, ResolvedIndy, SwitchKind, SwitchLabel,
         SynthesizedLambda, emit_lambda_clinit, emit_lambda_init, emit_lambda_sam, emit_unbox,
-        jvm_type_descriptor, name_lambdas, resolve_dynamic_bootstrap, resolve_indy,
+        handle_names_interface, jvm_type_descriptor, name_lambdas, resolve_dynamic_bootstrap,
+        resolve_indy,
     },
     is_jdk_class, is_library_class,
     java_dialect::{
@@ -68,12 +74,23 @@ use crate::{
     launch::Launch,
     linkage::{EmptySlot, Invoke, Mismatch, emit_empty_slot_stub},
     locking, logging_format, mangle_field_symbol, mangle_method_symbol,
-    message_format::{self, MESSAGE_FORMAT},
+    message_format::{self, MESSAGE_FORMAT, Needs},
     null_messages::{self, LocalName, LocalNames, NullAction, NullMessage, Sources},
+    regex_calls,
+    resolve::package_of,
     services, spliterator_streams,
 };
 
 mod method_handle;
+
+/// The library's classes whose `COMPOSED_NAME` works with file names in Normalization Form C and
+/// whose `STORED_NAME` does the same with the names as they are.
+const COMPOSES_NAMES: [&str; 2] = [
+    "brolga/internal/NativeFiles",
+    "java/nio/file/UnixPathMatcher",
+];
+const COMPOSED_NAME: &str = "composed";
+const STORED_NAME: &str = "asStored";
 
 const CLASS_CHANGE_ERROR: &str = "java/lang/IncompatibleClassChangeError";
 const ABSTRACT_METHOD_ERROR: &str = "java/lang/AbstractMethodError";
@@ -180,7 +197,9 @@ enum ClassSlot<'c> {
 /// The class files and synthesized lambda classes that method bodies are lifted from.
 struct MethodBodies<'c> {
     /// Library classes first, then program classes, in class path order.
-    class_files: Vec<ClassSlot<'c>>,
+    class_files: Option<Vec<ClassSlot<'c>>>,
+    /// The original method table length of each input class, excluding appended helpers.
+    input_method_counts: Vec<usize>,
     library: Option<&'c LibraryClasses>,
     lambdas: Vec<SynthesizedLambda>,
     lambda_sites: LambdaSiteMap,
@@ -200,7 +219,11 @@ impl<'c> MethodBodies<'c> {
     /// The class file of class `class`. A library class's file is read, checked against the
     /// index and parsed on first use.
     fn class_file(&self, class: usize) -> Result<&ClassFile<'c>, FrontendError> {
-        match &self.class_files[class] {
+        match &self
+            .class_files
+            .as_ref()
+            .expect("class files remain available while lifting")[class]
+        {
             ClassSlot::Parsed(cf) => Ok(cf),
             ClassSlot::Library { class, parsed } => {
                 if let Some(cf) = parsed.get() {
@@ -219,7 +242,11 @@ impl<'c> MethodBodies<'c> {
 
     /// The class file of class `class`, which a lifted body has already loaded.
     fn loaded_class_file(&self, class: usize) -> &ClassFile<'c> {
-        match &self.class_files[class] {
+        match &self
+            .class_files
+            .as_ref()
+            .expect("class files remain available while lifting")[class]
+        {
             ClassSlot::Parsed(cf) => cf,
             ClassSlot::Library { parsed, .. } => parsed
                 .get()
@@ -229,6 +256,17 @@ impl<'c> MethodBodies<'c> {
 }
 
 impl<'c> LiftedProgram<'c> {
+    /// Releases parsed input and generated class files after lifting and bytecode inspection are
+    /// complete. Metadata, cataloguing, concrete method membership and lifted IR stay available.
+    pub fn release_class_files(&mut self) {
+        drop(
+            self.bodies
+                .class_files
+                .take()
+                .expect("class files are released once"),
+        );
+    }
+
     /// The classes synthesized for lambda and method reference sites.
     pub fn lambdas(&self) -> &[SynthesizedLambda] {
         &self.bodies.lambdas
@@ -343,31 +381,44 @@ impl<'c> LiftedProgram<'c> {
             .iter()
             .map(|f| f.symbol.as_str())
             .collect();
-        let classes = input_methods(&self.bodies)?;
-        Ok(classes
-            .into_iter()
-            .map(|(name, methods)| CheckedClassInfo {
-                name,
-                methods: methods
-                    .into_iter()
-                    .filter(|m| keep(&m.symbol))
-                    .map(|m| {
-                        let lifted = self.func_methods.contains_key(&m.symbol);
-                        assert!(
-                            lifted || failed.contains(m.symbol.as_str()),
-                            "`{}` is catalogued but was never lifted",
-                            m.symbol
-                        );
-                        CheckedMethodInfo {
-                            name: m.name,
-                            descriptor: m.descriptor,
-                            symbol: m.symbol,
-                            partially_analyzed: !lifted,
-                        }
-                    })
-                    .collect(),
-            })
-            .collect())
+        let mut classes = Vec::with_capacity(self.class_names.len());
+        for (class_idx, name) in self.class_names.iter().enumerate() {
+            if is_package_info(name) {
+                continue;
+            }
+            let info = self
+                .metadata
+                .get(name)
+                .expect("an input class has metadata");
+            let mut methods = Vec::new();
+            for method in &info.methods[..self.bodies.input_method_counts[class_idx]] {
+                if method.is_native || method.is_abstract {
+                    continue;
+                }
+                // Runtime binding may rename the metadata symbol; the input declaration keeps
+                // its Java symbol.
+                let symbol = mangle_method_symbol(name, &method.name, &method.descriptor);
+                if !keep(&symbol) {
+                    continue;
+                }
+                let lifted = self.func_methods.contains_key(&symbol);
+                assert!(
+                    lifted || failed.contains(symbol.as_str()),
+                    "`{symbol}` is catalogued but was never lifted"
+                );
+                methods.push(CheckedMethodInfo {
+                    name: method.name.clone(),
+                    descriptor: method.descriptor.clone(),
+                    symbol,
+                    partially_analyzed: !lifted,
+                });
+            }
+            classes.push(CheckedClassInfo {
+                name: name.clone(),
+                methods,
+            });
+        }
+        Ok(classes)
     }
 
     /// Typed `catch` handlers declared in `symbol`'s JVM `Code` exception table, including
@@ -684,7 +735,13 @@ pub fn lift_program<'c>(
     class_files: Vec<ClassFile<'c>>,
     entry_class: &str,
 ) -> Result<LiftedProgram<'c>, FrontendError> {
-    let mut program = load_program(ctx, None, class_files, Some(entry_class))?;
+    let mut program = load_program(
+        ctx,
+        None,
+        class_files,
+        KnownFacts::default(),
+        Some(entry_class),
+    )?;
     lift_every_body(ctx, &mut program)?;
     program.finish_lifting(ctx)?;
     Ok(program)
@@ -694,8 +751,9 @@ pub fn lift_program<'c>(
 pub fn lift_program_for_check<'c>(
     ctx: &mut Context,
     class_files: Vec<ClassFile<'c>>,
+    known: KnownFacts,
 ) -> Result<LiftedProgram<'c>, FrontendError> {
-    let mut program = load_program(ctx, None, class_files, None)?;
+    let mut program = load_program(ctx, None, class_files, known, None)?;
     lift_every_body(ctx, &mut program)?;
     program.finish_lifting(ctx)?;
     Ok(program)
@@ -708,9 +766,10 @@ pub fn lift_program_lazily<'c>(
     ctx: &mut Context,
     library: Option<IndexedLibrary<'c>>,
     class_files: Vec<ClassFile<'c>>,
+    known: KnownFacts,
     entry_class: &str,
 ) -> Result<LiftedProgram<'c>, FrontendError> {
-    load_program(ctx, library, class_files, Some(entry_class))
+    load_program(ctx, library, class_files, known, Some(entry_class))
 }
 
 /// Refuses the first class file compiled with `--enable-preview`, before anything reads its
@@ -740,6 +799,68 @@ fn refuse_preview_classes(class_files: &[ClassFile]) -> Result<(), FrontendError
 /// The library classes that a generated class of the same name replaces.
 pub(crate) const REPLACEABLE: [&str; 2] = [services::CLASS_PATH_PROVIDERS, bundles::BUNDLE_FACTORY];
 
+/// Facts already extracted from a run of the class files a lift is given, so that a class
+/// looked at before the lift is not worked through again.
+#[derive(Default)]
+pub struct KnownFacts {
+    first: usize,
+    facts: Vec<ClassFacts>,
+    set_aside: FxHashSet<String>,
+}
+
+/// A class file with its facts, when they are known.
+type ProgramClass<'c> = (ClassFile<'c>, Option<ClassFacts>);
+
+impl KnownFacts {
+    /// `facts` are those of the class files from index `first` on, in their order.
+    pub fn new(first: usize, facts: Vec<ClassFacts>) -> Self {
+        Self {
+            first,
+            facts,
+            set_aside: FxHashSet::default(),
+        }
+    }
+
+    /// With the names of the classes whose files were left out of the program.
+    pub fn without(mut self, set_aside: impl IntoIterator<Item = String>) -> Self {
+        self.set_aside = set_aside.into_iter().collect();
+        self
+    }
+
+    /// The same facts for a list that has `count` more class files ahead.
+    pub(crate) fn after(mut self, count: usize) -> Self {
+        self.first += count;
+        self
+    }
+
+    fn pair_with<'c>(
+        self,
+        class_files: Vec<ClassFile<'c>>,
+    ) -> Result<Vec<ProgramClass<'c>>, FrontendError> {
+        let mut facts = self.facts.into_iter();
+        let mut out = Vec::with_capacity(class_files.len());
+        for (index, cf) in class_files.into_iter().enumerate() {
+            let known = (index >= self.first).then(|| facts.next()).flatten();
+            if let Some(known) = &known {
+                debug_assert_eq!(known.info.name, cf.class_name()?.to_rust_string());
+            }
+            out.push((cf, known));
+        }
+        assert!(
+            facts.next().is_none(),
+            "facts for a class file that is not there"
+        );
+        Ok(out)
+    }
+}
+
+fn facts_of(cf: &ClassFile, known: Option<ClassFacts>) -> Result<ClassFacts, FrontendError> {
+    match known {
+        Some(facts) => Ok(facts),
+        None => ClassFacts::from_class_file(cf),
+    }
+}
+
 /// Splits the generated classes that replace an indexed library class from `class_files`: each
 /// such class with the library slot it takes. Only the [`REPLACEABLE`] classes are replaced.
 #[allow(
@@ -748,31 +869,31 @@ pub(crate) const REPLACEABLE: [&str; 2] = [services::CLASS_PATH_PROVIDERS, bundl
 )]
 fn take_library_replacements<'c>(
     library: &[ClassFacts],
-    class_files: Vec<ClassFile<'c>>,
-) -> Result<(Vec<(usize, ClassFile<'c>)>, Vec<ClassFile<'c>>), FrontendError> {
+    class_files: Vec<ProgramClass<'c>>,
+) -> Result<(Vec<(usize, ProgramClass<'c>)>, Vec<ProgramClass<'c>>), FrontendError> {
     let mut replacements = Vec::new();
-    let mut rest: Vec<ClassFile<'c>> = Vec::with_capacity(class_files.len());
-    for cf in class_files {
-        let name = cf.class_name()?.to_rust_string();
+    let mut rest: Vec<ProgramClass<'c>> = Vec::with_capacity(class_files.len());
+    for class in class_files {
+        let name = class.0.class_name()?.to_rust_string();
         let slot = if REPLACEABLE.contains(&name.as_str()) {
             library.iter().position(|class| class.info.name == name)
         } else {
             None
         };
         match slot {
-            Some(slot) => replacements.push((slot, cf)),
+            Some(slot) => replacements.push((slot, class)),
             // With the library among the input class files, the later, generated class wins.
             None => {
                 if REPLACEABLE.contains(&name.as_str()) {
                     let mut kept = Vec::with_capacity(rest.len() + 1);
                     for earlier in rest {
-                        if earlier.class_name()?.to_rust_string() != name {
+                        if earlier.0.class_name()?.to_rust_string() != name {
                             kept.push(earlier);
                         }
                     }
                     rest = kept;
                 }
-                rest.push(cf);
+                rest.push(class);
             }
         }
     }
@@ -807,15 +928,17 @@ fn lift_every_body(ctx: &mut Context, program: &mut LiftedProgram) -> Result<(),
 
 /// A method of an input class file, as check mode lists it.
 struct InputMethod {
-    name: String,
-    descriptor: String,
     symbol: String,
 }
 
 /// Each input class but `package-info`, with its concrete methods, in class file order.
 fn input_methods(bodies: &MethodBodies) -> Result<Vec<(String, Vec<InputMethod>)>, FrontendError> {
-    let mut classes = Vec::with_capacity(bodies.class_files.len());
-    for class in 0..bodies.class_files.len() {
+    let files = bodies
+        .class_files
+        .as_ref()
+        .expect("class files remain available while cataloguing");
+    let mut classes = Vec::with_capacity(files.len());
+    for class in 0..files.len() {
         let cf = bodies.class_file(class)?;
         let cp = &cf.constant_pool;
         let class_name = cf.class_name()?.to_rust_string();
@@ -832,11 +955,7 @@ fn input_methods(bodies: &MethodBodies) -> Result<Vec<(String, Vec<InputMethod>)
             let name = cp.try_get_utf8(method.name_index)?.to_rust_string();
             let descriptor = cp.try_get_utf8(method.descriptor_index)?.to_rust_string();
             let symbol = mangle_method_symbol(&class_name, &name, &descriptor);
-            methods.push(InputMethod {
-                name,
-                descriptor,
-                symbol,
-            });
+            methods.push(InputMethod { symbol });
         }
         classes.push((class_name, methods));
     }
@@ -846,11 +965,13 @@ fn input_methods(bodies: &MethodBodies) -> Result<Vec<(String, Vec<InputMethod>)
 /// Builds the class-level parts of a program from `library`'s classes followed by
 /// `class_files`: the metadata, a class declaration per user class, every static field, and
 /// where each concrete method's body comes from. Everything but the bodies comes from each
-/// class's [`ClassFacts`]: the index's for a library class, extracted here for the others.
+/// class's [`ClassFacts`]: the index's for a library class, the `known` ones, and extracted here
+/// for the others.
 fn load_program<'c>(
     ctx: &mut Context,
     library: Option<IndexedLibrary<'c>>,
     class_files: Vec<ClassFile<'c>>,
+    known: KnownFacts,
     entry_class: Option<&str>,
 ) -> Result<LiftedProgram<'c>, FrontendError> {
     refuse_preview_classes(&class_files)?;
@@ -866,33 +987,74 @@ fn load_program<'c>(
         None => (None, Vec::new()),
     };
     let library_len = facts.len();
+    let mut known = known;
+    let set_aside = std::mem::take(&mut known.set_aside);
+    let class_files = known.pair_with(class_files)?;
     let (replacements, class_files) = take_library_replacements(&facts, class_files)?;
-    for (slot, cf) in &replacements {
-        facts[*slot] = ClassFacts::from_class_file(cf)?;
+    let mut replaced = Vec::with_capacity(replacements.len());
+    for (slot, (cf, known)) in replacements {
+        facts[slot] = facts_of(&cf, known)?;
+        replaced.push((slot, cf));
     }
+    let replacements = replaced;
     facts.reserve(class_files.len());
-    for cf in &class_files {
-        facts.push(ClassFacts::from_class_file(cf)?);
+    let mut program = Vec::with_capacity(class_files.len());
+    for (cf, known) in class_files {
+        facts.push(facts_of(&cf, known)?);
+        program.push(cf);
     }
+    let class_files = program;
     // The classes of the program's method handles follow every class of its own.
     let handles = handles::plan(&class_files, &facts)?;
     let vars = var_handles::plan(&class_files, &facts, &handles.classes)?;
+    let updaters = updaters::plan(&class_files, &facts)?;
     let mut class_files = class_files;
-    for cf in handles.classes.into_iter().chain(vars.classes) {
+    for cf in handles
+        .classes
+        .into_iter()
+        .chain(vars.classes)
+        .chain(updaters.classes)
+    {
         facts.push(ClassFacts::from_class_file(&cf)?);
         class_files.push(cf);
     }
     let class_names: Vec<String> = facts.iter().map(|class| class.info.name.clone()).collect();
+    let input_method_counts = facts.iter().map(|class| class.info.methods.len()).collect();
     let (lambdas, lambda_sites) = name_lambdas(&mut facts);
     let mut static_values = Vec::with_capacity(facts.len());
     let mut source_files = FxHashMap::default();
+    let mut signatures = FxHashMap::default();
+    let mut declaring_classes = FxHashMap::default();
+    let mut enclosing_classes = FxHashMap::default();
+    let mut generic_methods = FxHashMap::default();
+    // `Class` is built in, so it has no class file to say this.
+    signatures.insert(
+        "java/lang/Class".to_owned(),
+        crate::hierarchy::CLASS_SIGNATURE.to_owned(),
+    );
     for class in &mut facts {
+        if let Some(signature) = class.signature.take() {
+            signatures.insert(class.info.name.clone(), signature);
+        }
+        if let Some(outer) = class.declaring_class.take() {
+            declaring_classes.insert(class.info.name.clone(), outer);
+        }
+        if let Some(enclosing) = class.enclosing.take() {
+            enclosing_classes.insert(class.info.name.clone(), enclosing);
+        }
+        for (method, signature) in class.generic_methods.drain(..) {
+            generic_methods.insert((class.info.name.clone(), method), signature);
+        }
         static_values.push(std::mem::take(&mut class.static_values));
         if let Some(file) = class.source_file.take() {
             source_files.insert(class.info.name.clone(), file);
         }
     }
-    let mut metadata = build_program_metadata(facts, &lambdas, entry_class)?;
+    let mut metadata = build_metadata_without(facts, &lambdas, entry_class, &set_aside)?;
+    metadata.signatures = signatures;
+    metadata.declaring_classes = declaring_classes;
+    metadata.enclosing_classes = enclosing_classes;
+    metadata.generic_methods = generic_methods;
     let module = ModuleOp::new(ctx, make_ident(entry_class.unwrap_or("check")));
 
     let mut sources: FxHashMap<String, BodySource> = FxHashMap::default();
@@ -1031,7 +1193,7 @@ fn load_program<'c>(
         lambda_captures,
         empty_slot_stubs: BTreeSet::new(),
         bodies: MethodBodies {
-            class_files: {
+            class_files: Some({
                 let mut replacements: FxHashMap<usize, ClassFile<'c>> =
                     replacements.into_iter().collect();
                 (0..library_len)
@@ -1044,7 +1206,8 @@ fn load_program<'c>(
                     })
                     .chain(class_files.into_iter().map(ClassSlot::Parsed))
                     .collect()
-            },
+            }),
+            input_method_counts,
             library,
             lambdas,
             lambda_sites,
@@ -1052,7 +1215,10 @@ fn load_program<'c>(
                 lookups: handles.sites,
                 var_finds: vars.finds,
                 var_accesses: vars.accesses,
+                updater_finds: updaters.finds,
                 view_factory: vars.view_factory,
+                array_factory: vars.array_factory,
+                buffer_factory: vars.buffer_factory,
             },
             upcalls: handles.upcalls,
             launch,
@@ -1072,32 +1238,56 @@ struct ResolvedHandler {
     catch_class: Option<String>,
 }
 
-/// Whether any instruction stores to local 0.
-fn stores_local_zero(instructions: &[Instruction]) -> bool {
-    instructions.iter().any(|instruction| {
-        matches!(
-            instruction,
-            Instruction::Istore_0
-                | Instruction::Lstore_0
-                | Instruction::Fstore_0
-                | Instruction::Dstore_0
-                | Instruction::Astore_0
-                | Instruction::Istore(0)
-                | Instruction::Lstore(0)
-                | Instruction::Fstore(0)
-                | Instruction::Dstore(0)
-                | Instruction::Astore(0)
-                | Instruction::Istore_w(0)
-                | Instruction::Lstore_w(0)
-                | Instruction::Fstore_w(0)
-                | Instruction::Dstore_w(0)
-                | Instruction::Astore_w(0)
-        )
+/// Whether any instruction stores to local `slot`.
+fn stores_local(instructions: &[Instruction], slot: u16) -> bool {
+    use Instruction as I;
+    let byte = u8::try_from(slot).ok();
+    instructions.iter().any(|instruction| match instruction {
+        I::Istore_0 | I::Lstore_0 | I::Fstore_0 | I::Dstore_0 | I::Astore_0 => slot == 0,
+        I::Istore_1 | I::Lstore_1 | I::Fstore_1 | I::Dstore_1 | I::Astore_1 => slot == 1,
+        I::Istore_2 | I::Lstore_2 | I::Fstore_2 | I::Dstore_2 | I::Astore_2 => slot == 2,
+        I::Istore_3 | I::Lstore_3 | I::Fstore_3 | I::Dstore_3 | I::Astore_3 => slot == 3,
+        I::Istore(s) | I::Lstore(s) | I::Fstore(s) | I::Dstore(s) | I::Astore(s) => {
+            Some(*s) == byte
+        }
+        I::Istore_w(s) | I::Lstore_w(s) | I::Fstore_w(s) | I::Dstore_w(s) | I::Astore_w(s) => {
+            *s == slot
+        }
+        _ => false,
     })
 }
 
+/// The static arguments of the call site that constant `index` names, as constant pool indices.
+fn bootstrap_arguments<'c>(cf: &'c ClassFile<'_>, index: u16) -> &'c [u16] {
+    let Some(Constant::InvokeDynamic {
+        bootstrap_method_attr_index,
+        ..
+    }) = cf.constant_pool.get(index)
+    else {
+        return &[];
+    };
+    cf.attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            Attribute::BootstrapMethods { methods, .. } => {
+                methods.get(usize::from(*bootstrap_method_attr_index))
+            }
+            _ => None,
+        })
+        .map_or(&[], |method| method.arguments.as_slice())
+}
+
+/// The member that an instruction uses on an object of this class only, and how many operands
+/// lie above that object.
+struct ReceiverNeed {
+    above: usize,
+    owner: String,
+    name: String,
+    descriptor: String,
+}
+
 /// The annotation by which a library method asks its callers to take it in.
-const INLINE_ANNOTATION: &str = "Lbrolga/internal/Inline;";
+pub(crate) const INLINE_ANNOTATION: &str = "Lbrolga/internal/Inline;";
 
 fn asks_to_be_inlined(cp: &ConstantPool, method: &Method) -> Result<bool, FrontendError> {
     for attribute in &method.attributes {
@@ -1110,6 +1300,48 @@ fn asks_to_be_inlined(cp: &ConstantPool, method: &Method) -> Result<bool, Fronte
         }
     }
     Ok(false)
+}
+
+/// Moves the lines of a regex variant to those of the method it stands in for, so a trace
+/// reads the same through either. A variant that keeps a pattern is written line for line like
+/// its method. One that searches for text is not, so all of it takes the method's first line.
+fn take_written_lines(
+    lines: &mut [(usize, u32)],
+    cf: &ClassFile<'_>,
+    variant: &MethodId,
+) -> Result<(), FrontendError> {
+    let written = regex_calls::written_name(&variant.class, &variant.name);
+    if written == variant.name || regex_calls::is_helper(&variant.class, &variant.name) {
+        return Ok(());
+    }
+    let cp = &cf.constant_pool;
+    let mut found = None;
+    for method in &cf.methods {
+        if cp.try_get_utf8(method.name_index)?.to_rust_string() != written
+            || cp.try_get_utf8(method.descriptor_index)?.to_rust_string() != variant.descriptor
+        {
+            continue;
+        }
+        found = method.attributes.iter().find_map(|a| match a {
+            Attribute::Code {
+                code, attributes, ..
+            } => Some((code, attributes, &method.attributes)),
+            _ => None,
+        });
+    }
+    let (code, code_attrs, method_attrs) = found.expect("a regex variant has its written method");
+    let written_lines = extract_line_table(code_attrs, method_attrs, &CodeOffsets::new(code))?;
+    let first = |table: &[(usize, u32)]| table.iter().map(|&(_, line)| line).min();
+    if let (Some(from), Some(to)) = (first(lines), first(&written_lines)) {
+        for (_, line) in lines {
+            *line = if regex_calls::is_plain(&variant.name) {
+                to
+            } else {
+                *line - from + to
+            };
+        }
+    }
+    Ok(())
 }
 
 #[allow(
@@ -1156,7 +1388,8 @@ fn lift_method(
         .ok_or_else(|| FrontendError::MissingCode(format!("{class_name}.{method_name}")))?;
 
     let offsets = CodeOffsets::new(instructions);
-    let line_table = extract_line_table(code_attrs, &method.attributes, &offsets)?;
+    let mut line_table = extract_line_table(code_attrs, &method.attributes, &offsets)?;
+    take_written_lines(&mut line_table, cf, method_id)?;
 
     let mut handlers = Vec::with_capacity(raw_handlers.len());
     for entry in raw_handlers {
@@ -1255,8 +1488,10 @@ fn lift_method(
         sig: &sig,
         uninit_strings: FxHashMap::default(),
         merge_incoming: FxHashMap::default(),
+        receiver_needs: FxHashMap::default(),
+        receivers: Vec::new(),
         uninit_objects: FxHashMap::default(),
-        this_is_local_zero: !is_static && !stores_local_zero(instructions),
+        this_is_local_zero: !is_static && !stores_local(instructions, 0),
         entry_origins: FxHashMap::default(),
         pending_init: None,
         describes: !is_library_class(class_name),
@@ -1273,9 +1508,13 @@ fn lift_method(
         if !metadata.unloadable.is_empty() {
             lifter.check_loadable()?;
         }
+        if !is_library_class(lifter.class_name) {
+            lifter.check_access()?;
+        }
         while let Some(block_pc) = lifter.worklist.pop_front() {
             lifter.lift_block(block_pc)?;
         }
+        lifter.check_receivers(&full_jvm_params)?;
         lifter.report_absent_catch_types();
         lifter.describe_dereferences(code_attrs, is_static, next_slot, &full_jvm_params)?;
         Ok(())
@@ -1411,6 +1650,11 @@ struct MethodLifter<'a> {
     /// For each block argument, the values the edges lifted so far pass to it, in lifting order.
     /// A later edge can still add one, so only an answer that is safe on part of them may use it.
     merge_incoming: FxHashMap<Value, Vec<Value>>,
+    /// The instructions that may use their member only on an object of this class, by
+    /// instruction index (`Access::OwnReceiver`).
+    receiver_needs: FxHashMap<usize, ReceiverNeed>,
+    /// The receiver each of those instructions was lifted with.
+    receivers: Vec<(usize, Value)>,
     /// Objects a `new` created whose constructor has not run yet, each with the pc of its `new`
     /// and its class. As for strings, copies that cross an edge become block arguments with the
     /// same origin. JVMS 4.10.1.9 lets such a value reach only its constructor call, the
@@ -1443,6 +1687,10 @@ enum StepOutcome {
 }
 
 pub const STRING_CLASS: &str = "java/lang/String";
+
+/// The most pieces of a concatenation that go to the runtime in one call. More go through a
+/// builder.
+pub const MAX_CONCAT_PIECES: usize = 32;
 
 /// The operands of a branch that only forward values to its successors' arguments.
 /// Where an uninitialized value came from: the pc of its `new`, as an object and as a string.
@@ -1661,6 +1909,12 @@ impl<'a> MethodLifter<'a> {
                 && let Some(&reference) = stack.iter().rev().nth(below)
             {
                 self.dereferences.push((pc, action, reference));
+            }
+            if !self.receiver_needs.is_empty()
+                && let Some(need) = self.receiver_needs.get(&pc)
+                && let Some(&receiver) = stack.iter().rev().nth(need.above)
+            {
+                self.receivers.push((pc, receiver));
             }
             let outcome = self.lift_instruction(&mut bb, &mut stack, pc, instr)?;
             if self.describes
@@ -2494,11 +2748,71 @@ impl<'a> MethodLifter<'a> {
         })
     }
 
-    /// Whether `pattern` is a constant `MessageFormat` pattern that builds no date or time
-    /// subformat (`message_format::may_need_dates`).
-    fn is_date_free_pattern(&self, pattern: Value) -> bool {
+    /// What `pattern` may build when it is a constant `MessageFormat` pattern
+    /// (`message_format::needs`), or None for any other value.
+    fn pattern_needs(&self, pattern: Value) -> Option<message_format::Needs> {
         self.constant_text(pattern)
-            .is_some_and(|text| !message_format::may_need_dates(&text))
+            .map(|text| message_format::needs(&text))
+    }
+
+    /// Renames a format call whose constant format has no date conversion to its twin
+    /// (`format_calls`), unless a class overrides a method the twin would go past.
+    fn keep_dates_out(&self, site: &mut ResolvedCallSite<'_>, receiver: bool) {
+        if let Some(twin) = format_calls::twin(&site.owner, &site.name, &site.descriptor, receiver)
+            && self
+                .constant_text(site.args[twin.format])
+                .is_some_and(|format| !format_calls::may_format_dates(&format))
+            && self.metadata.get(&site.owner).is_some_and(|class| {
+                class
+                    .methods
+                    .iter()
+                    .any(|m| m.name == twin.name && m.descriptor == site.descriptor)
+            })
+            && !twin.skips.iter().any(|&(name, parameters)| {
+                let returns = &site.descriptor[site.descriptor.find(')').map_or(0, |at| at + 1)..];
+                self.overridden_below(&site.owner, name, &format!("{parameters}{returns}"))
+            })
+        {
+            site.name = Cow::Borrowed(twin.name);
+        }
+    }
+
+    /// Renames a call that compiles a constant regular expression to the variant that searches
+    /// for its text, or else to the one that keeps the compiled pattern. What the call does stays
+    /// the same. A search takes the text in place of the expression.
+    fn choose_regex_variant(&mut self, bb: Ptr<BasicBlock>, site: &mut ResolvedCallSite<'_>) {
+        let Some(call) = regex_calls::regex_call(&site.owner, &site.name, &site.descriptor) else {
+            return;
+        };
+        let Some(expression) = self.constant_text(site.args[call.expression]) else {
+            return;
+        };
+        let text = regex_calls::literal_text(&expression).filter(|_| {
+            call.replacement.is_none_or(|operand| {
+                self.constant_text(site.args[operand])
+                    .is_some_and(|with| regex_calls::is_literal_replacement(&with))
+            })
+        });
+        let variant = if text.is_some() {
+            call.plain
+        } else {
+            call.kept
+        };
+        let declared = self.metadata.get(&site.owner).is_some_and(|class| {
+            class
+                .methods
+                .iter()
+                .any(|m| m.name == variant && m.descriptor == site.descriptor)
+        });
+        if !declared {
+            return;
+        }
+        site.name = Cow::Borrowed(variant);
+        if let Some(text) = text.filter(|text| *text != expression) {
+            let constant = JavaConstStringOp::new(self.ctx, text);
+            constant.get_operation().insert_at_back(bb, self.ctx);
+            site.args[call.expression] = constant.get_result(self.ctx);
+        }
     }
 
     /// The text of `value` when a `java.const_string` op defines it.
@@ -2633,6 +2947,17 @@ impl<'a> MethodLifter<'a> {
                 {
                     return Ok(thrown);
                 }
+                if site.name == updaters::NEW_UPDATER
+                    && let Some(factory) =
+                        self.metadata
+                            .static_call_target(&site.owner, &site.name, &site.descriptor)
+                    && matches!(
+                        factory.declarer.name.as_str(),
+                        updaters::INTEGER | updaters::LONG | updaters::REFERENCE
+                    )
+                {
+                    return self.lift_new_updater(bb, stack, pc, site);
+                }
                 if let Some(access) =
                     NativeAccess::for_call(&site.owner, &site.name, &site.descriptor)
                 {
@@ -2687,18 +3012,25 @@ impl<'a> MethodLifter<'a> {
                     stack.push(op.get_result(self.ctx));
                     return Ok(StepOutcome::Continue);
                 }
-                if site.owner == var_handles::BYTE_VIEWS {
-                    if self.class_name == var_handles::BYTE_VIEWS
-                        && let Some(access) = var_handles::placeholder(&site.name)
-                    {
-                        self.lift_view_access(*bb, stack, access, &site);
-                        return Ok(StepOutcome::Continue);
+                if self.class_name == site.owner
+                    && let Some(access) = var_handles::placeholder(&site.owner, &site.name)
+                {
+                    self.lift_view_access(*bb, stack, access, &site);
+                    return Ok(StepOutcome::Continue);
+                }
+                let factory = match (&*site.owner, &*site.name) {
+                    (var_handles::BYTE_VIEWS, var_handles::MAKE) => &self.handle_sites.view_factory,
+                    (var_handles::BYTE_VIEWS, var_handles::MAKE_OVER_BUFFER) => {
+                        &self.handle_sites.buffer_factory
                     }
-                    if site.name == var_handles::MAKE
-                        && let Some(factory) = &self.handle_sites.view_factory
-                    {
-                        site.owner = Cow::Owned(factory.clone());
+                    (var_handles::ARRAY_HANDLES, var_handles::MAKE) => {
+                        &self.handle_sites.array_factory
                     }
+                    _ => &None,
+                };
+                if let Some(factory) = factory {
+                    site.owner = Cow::Owned(factory.clone());
+                    site.name = Cow::Borrowed(var_handles::MAKE);
                 }
                 if site.owner == handles::METHOD_HANDLES && site.name == "lookup" {
                     return self.lift_lookup(bb, stack, pc);
@@ -2742,12 +3074,22 @@ impl<'a> MethodLifter<'a> {
                         site.name = Cow::Owned(method);
                     }
                 }
+                if !self.metadata.composes_file_names
+                    && COMPOSES_NAMES.contains(&site.owner.as_ref())
+                    && site.name == COMPOSED_NAME
+                {
+                    site.name = Cow::Borrowed(STORED_NAME);
+                }
                 if site.owner == MESSAGE_FORMAT
                     && site.name == message_format::FORMAT
                     && site.descriptor == message_format::FORMAT_DESCRIPTOR
-                    && self.is_date_free_pattern(site.args[0])
+                    && let Some(needs) = self.pattern_needs(site.args[0])
                 {
-                    site.name = Cow::Borrowed(message_format::DATE_FREE_FORMAT);
+                    site.name = match needs {
+                        Needs::Nothing => Cow::Borrowed(message_format::DATE_FREE_FORMAT),
+                        Needs::Dates => Cow::Borrowed(message_format::DATES_FORMAT),
+                        Needs::Newer => site.name,
+                    };
                 }
                 if site.owner == logging_format::SYSTEM
                     && self.class_name != logging_format::LOG_ZONE
@@ -2757,6 +3099,8 @@ impl<'a> MethodLifter<'a> {
                 {
                     site.owner = Cow::Borrowed(logging_format::LOG_ZONE);
                 }
+                self.choose_regex_variant(*bb, &mut site);
+                self.keep_dates_out(&mut site, false);
                 if services::needs_logger_finder(self.metadata, &site.owner, &site.name) {
                     return Err(FrontendError::Unsupported(Box::new(Finding::unsupported(
                         FindingKind::ListedLoggerFinder,
@@ -2792,16 +3136,20 @@ impl<'a> MethodLifter<'a> {
                 }
                 if site.owner == MESSAGE_FORMAT
                     && site.name == "<init>"
-                    && let Some(&(_, date_free)) = message_format::CONSTRUCTORS
+                    && let Some(&(_, date_free, dates)) = message_format::CONSTRUCTORS
                         .iter()
-                        .find(|(descriptor, _)| site.descriptor == *descriptor)
-                    && self.is_date_free_pattern(site.args[1])
+                        .find(|(descriptor, ..)| site.descriptor == *descriptor)
+                    && let Some(needs @ (Needs::Nothing | Needs::Dates)) =
+                        self.pattern_needs(site.args[1])
                 {
                     let null = JavaConstNullOp::new(self.ctx);
                     null.get_operation().insert_at_back(*bb, self.ctx);
                     site.args
                         .push(null.get_operation().deref(self.ctx).get_result(0));
-                    site.descriptor = Cow::Borrowed(date_free);
+                    site.descriptor = Cow::Borrowed(match needs {
+                        Needs::Nothing => date_free,
+                        _ => dates,
+                    });
                 }
                 if site.name == "<init>"
                     && let Some(&(origin, _)) =
@@ -2927,14 +3275,18 @@ impl<'a> MethodLifter<'a> {
                 if site.owner == MESSAGE_FORMAT
                     && site.name == message_format::APPLY_PATTERN
                     && site.descriptor == message_format::APPLY_PATTERN_DESCRIPTOR
-                    && self.is_date_free_pattern(site.args[1])
+                    && let Some(needs @ (Needs::Nothing | Needs::Dates)) =
+                        self.pattern_needs(site.args[1])
                     && !self.overridden_below(
                         MESSAGE_FORMAT,
                         message_format::APPLY_PATTERN,
                         message_format::APPLY_PATTERN_DESCRIPTOR,
                     )
                 {
-                    site.name = Cow::Borrowed(message_format::DATE_FREE_APPLY_PATTERN);
+                    site.name = Cow::Borrowed(match needs {
+                        Needs::Nothing => message_format::DATE_FREE_APPLY_PATTERN,
+                        _ => message_format::DATES_APPLY_PATTERN,
+                    });
                 }
                 if site.owner == logging_format::LOG_RECORD
                     && let Some(&(_, through_instant)) = logging_format::RECORD_TIME
@@ -2948,6 +3300,8 @@ impl<'a> MethodLifter<'a> {
                 {
                     site.name = Cow::Borrowed(through_instant);
                 }
+                self.choose_regex_variant(*bb, &mut site);
+                self.keep_dates_out(&mut site, true);
                 let call = JavaInvokeVirtualOp::new(
                     self.ctx,
                     site.owner,
@@ -3279,7 +3633,6 @@ impl<'a> MethodLifter<'a> {
         pc: usize,
     ) -> Result<Option<StepOutcome>, FrontendError> {
         let mismatch = self.metadata.method_mismatch(
-            self.class_name,
             invoke,
             interface_ref,
             &site.owner,
@@ -3291,9 +3644,6 @@ impl<'a> MethodLifter<'a> {
             Some(Mismatch::Throws(message)) => self
                 .lift_new_error(bb, CLASS_CHANGE_ERROR, &message, pc)
                 .map(Some),
-            Some(Mismatch::UnprovenAccess) => {
-                Err(self.unproven_access(&site.owner, &site.name, &site.descriptor, pc))
-            }
             Some(Mismatch::Refused) => {
                 Err(FrontendError::Unsupported(Box::new(Finding::unsupported(
                     FindingKind::UnresolvedMethod {
@@ -3324,17 +3674,14 @@ impl<'a> MethodLifter<'a> {
         descriptor: &str,
         pc: usize,
     ) -> Result<Option<StepOutcome>, FrontendError> {
-        let mismatch =
-            self.metadata
-                .field_mismatch(self.class_name, needs_static, owner, name, descriptor);
+        let mismatch = self
+            .metadata
+            .field_mismatch(needs_static, owner, name, descriptor);
         match mismatch {
             None => Ok(None),
             Some(Mismatch::Throws(message)) => self
                 .lift_new_error(bb, CLASS_CHANGE_ERROR, &message, pc)
                 .map(Some),
-            Some(Mismatch::UnprovenAccess) => {
-                Err(self.unproven_access(owner, name, descriptor, pc))
-            }
             Some(Mismatch::Refused) => unreachable!("no field mismatch is refused"),
         }
     }
@@ -3342,15 +3689,15 @@ impl<'a> MethodLifter<'a> {
     fn unproven_access(
         &self,
         owner: &str,
-        name: &str,
-        descriptor: &str,
+        member: Option<(&str, &str)>,
         pc: usize,
     ) -> FrontendError {
         FrontendError::Unsupported(Box::new(Finding::unsupported(
             FindingKind::UnprovenAccess {
                 owner: owner.to_owned(),
-                name: name.to_owned(),
-                descriptor: descriptor.to_owned(),
+                name: member.map(|(name, _)| name.to_owned()),
+                descriptor: member.map(|(_, descriptor)| descriptor.to_owned()),
+                subtype: None,
             },
             self.location_for_pc(pc),
         )))
@@ -3376,6 +3723,345 @@ impl<'a> MethodLifter<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Refuses the method if an instruction or a handler uses a class or member that this class
+    /// may not access (JVMS §5.4.4), and notes the instructions whose receiver decides it. The
+    /// class library is compiled together, and what `javac` lets a program use of the JDK is
+    /// public or protected, so neither is checked.
+    fn check_access(&mut self) -> Result<(), FrontendError> {
+        for (pc, instruction) in self.instructions.iter().enumerate() {
+            if let Instruction::Invokedynamic(index) = instruction {
+                self.check_call_site_access(*index, pc)?;
+                continue;
+            }
+            for class in self.classes_named(pc, instruction)? {
+                self.check_class_access(&class, pc)?;
+            }
+            match instruction {
+                Instruction::Getfield(index)
+                | Instruction::Putfield(index)
+                | Instruction::Getstatic(index)
+                | Instruction::Putstatic(index) => {
+                    let (class, name_and_type) = self.cp.try_get_field_ref(*index)?;
+                    let owner = self.cp.try_get_class(*class)?.to_str_lossy();
+                    if is_library_class(&owner) {
+                        continue;
+                    }
+                    let (name, descriptor) = self.member_name(*name_and_type)?;
+                    let Some(found) = self.metadata.resolve_field(&owner, &name, &descriptor)
+                    else {
+                        continue;
+                    };
+                    let access = self.member_access(
+                        &owner,
+                        &found.declarer.name,
+                        found.field.visibility,
+                        found.is_static,
+                    );
+                    // A `putfield` has the value above the object.
+                    let above = match instruction {
+                        Instruction::Getfield(_) => Some(0),
+                        Instruction::Putfield(_) => Some(1),
+                        _ => None,
+                    };
+                    let member = (owner.as_ref(), name.as_ref(), descriptor.as_ref());
+                    let private = found.field.visibility == Visibility::Private;
+                    let declarer = &found.declarer.name;
+                    self.apply_access(access, declarer, member, private, above, pc)?;
+                }
+                Instruction::Invokevirtual(index)
+                | Instruction::Invokespecial(index)
+                | Instruction::Invokestatic(index)
+                | Instruction::Invokeinterface(index, _) => {
+                    let (class, name_and_type, interface_ref) = self.either_method_ref(*index)?;
+                    let owner = self.cp.try_get_class(class)?.to_str_lossy();
+                    if self.metadata.wrong_kind(&owner, interface_ref) {
+                        continue;
+                    }
+                    let (name, descriptor) = self.member_name(name_and_type)?;
+                    let found = self.metadata.resolve_method(&owner, &name, &descriptor);
+                    // The JVM resolves the classes of a signature polymorphic call's type.
+                    if found.is_none()
+                        && matches!(
+                            owner.as_ref(),
+                            "java/lang/invoke/MethodHandle" | "java/lang/invoke/VarHandle"
+                        )
+                    {
+                        self.check_method_type_access(&descriptor, pc)?;
+                    }
+                    let Some(found) = found.filter(|_| !is_library_class(&owner)) else {
+                        continue;
+                    };
+                    let access = self.member_access(
+                        &owner,
+                        &found.declarer.name,
+                        found.method.visibility,
+                        found.method.is_static,
+                    );
+                    let above = match instruction {
+                        Instruction::Invokestatic(_) => None,
+                        _ => Some(parse_method_descriptor(&descriptor)?.params.len()),
+                    };
+                    let member = (owner.as_ref(), name.as_ref(), descriptor.as_ref());
+                    let private = found.method.visibility == Visibility::Private;
+                    let declarer = &found.declarer.name;
+                    self.apply_access(access, declarer, member, private, above, pc)?;
+                }
+                _ => {}
+            }
+        }
+        let catches: Vec<(String, usize)> = self
+            .handlers
+            .iter()
+            .filter_map(|h| Some((h.catch_class.clone()?, h.handler_pc)))
+            .collect();
+        for (class, handler_pc) in catches {
+            self.check_class_access(&class, handler_pc)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_access`] for what linking a call site resolves. The JVM resolves the
+    /// classes of a `Class` or `MethodType` argument, and a lambda class names the interfaces
+    /// and types of its site. It does not check the classes of the site's own descriptor.
+    fn check_call_site_access(&self, index: u16, pc: usize) -> Result<(), FrontendError> {
+        let site = IndySite {
+            method: self.method_id.clone(),
+            bytecode_offset: self.offsets.byte_offset(pc),
+        };
+        let Some(lambda) = self.lambda_sites.get(&site) else {
+            for &argument in bootstrap_arguments(self.cf, index) {
+                match self.cp.try_get(argument)? {
+                    Constant::Class(_) => {
+                        let class = self.cp.try_get_class(argument)?.to_str_lossy();
+                        self.check_class_access(&class, pc)?;
+                    }
+                    Constant::MethodType(descriptor) => {
+                        let descriptor = self.cp.try_get_utf8(*descriptor)?.to_str_lossy();
+                        self.check_method_type_access(&descriptor, pc)?;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(());
+        };
+        let interfaces = [&lambda.functional_interface]
+            .into_iter()
+            .chain(&lambda.marker_interfaces)
+            .map(String::as_str);
+        for class in interfaces.chain(lambda.classes_named()) {
+            self.check_class_access(class, pc)?;
+        }
+        let (owner, name, descriptor) = (
+            lambda.impl_owner.as_str(),
+            lambda.impl_name.as_str(),
+            lambda.impl_descriptor.as_str(),
+        );
+        if is_library_class(owner)
+            || self
+                .metadata
+                .wrong_kind(owner, handle_names_interface(self.cf, index)?)
+        {
+            return Ok(());
+        }
+        let Some(found) = self.metadata.resolve_method(owner, name, descriptor) else {
+            return Ok(());
+        };
+        let mut access = self.member_access(
+            owner,
+            &found.declarer.name,
+            found.method.visibility,
+            found.method.is_static,
+        );
+        // A `protected` instance member of another package is used on objects of this class
+        // only, which a method handle shows in the type of its receiver: the captured one, or
+        // the first parameter of the lambda. A handle's class is often the declaring one.
+        let restricted = found.method.visibility == Visibility::Protected
+            && !found.method.is_static
+            && package_of(&found.declarer.name) != package_of(self.class_name);
+        if restricted && access != Access::Denied {
+            let receiver = lambda
+                .captured_types
+                .first()
+                .map(|(_, ty)| ty)
+                .or_else(|| lambda.instantiated_sig.params.first());
+            access = match lambda.impl_kind {
+                ReferenceKind::InvokeSpecial => Access::Granted,
+                ReferenceKind::NewInvokeSpecial => Access::Denied,
+                _ if matches!(receiver, Some(JvmType::Reference(class))
+                    if self.metadata.is_subtype(class, self.class_name)) =>
+                {
+                    Access::Granted
+                }
+                _ => Access::Denied,
+            };
+        }
+        match access {
+            Access::Denied => {
+                let private = found.method.visibility == Visibility::Private;
+                let member = (owner, name, descriptor);
+                self.refuse_access(&found.declarer.name, member, private, pc)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_method_type_access(&self, descriptor: &str, pc: usize) -> Result<(), FrontendError> {
+        let signature = parse_method_descriptor(descriptor)?;
+        for ty in signature.params.iter().chain(&signature.return_type) {
+            if let JvmType::Reference(class) = ty {
+                self.check_class_access(class, pc)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a use at `pc` of the class that `name` names, a class's internal name or an
+    /// array descriptor, if this class may not access it.
+    fn check_class_access(&self, name: &str, pc: usize) -> Result<(), FrontendError> {
+        if let Some(class) = element_class(name)
+            && !is_library_class(class)
+            && let Some(info) = self.metadata.get(class)
+            && !self.metadata.class_accessible(self.class_name, info)
+        {
+            return Err(self.unproven_access(class, None, pc));
+        }
+        Ok(())
+    }
+
+    fn member_access(
+        &self,
+        named: &str,
+        declarer: &str,
+        visibility: Visibility,
+        is_static: bool,
+    ) -> Access {
+        if is_library_class(declarer) {
+            return Access::Granted;
+        }
+        self.metadata
+            .member_access(self.class_name, named, declarer, visibility, is_static)
+    }
+
+    /// Acts on the `access` of the instruction at `pc` to `member`, whose receiver has `above`
+    /// operands over it.
+    fn apply_access(
+        &mut self,
+        access: Access,
+        declarer: &str,
+        member: (&str, &str, &str),
+        private: bool,
+        above: Option<usize>,
+        pc: usize,
+    ) -> Result<(), FrontendError> {
+        match (access, above) {
+            (Access::Granted, _) | (Access::OwnReceiver, None) => Ok(()),
+            (Access::OwnReceiver, Some(above)) => {
+                let (owner, name, descriptor) = member;
+                let need = ReceiverNeed {
+                    above,
+                    owner: owner.to_owned(),
+                    name: name.to_owned(),
+                    descriptor: descriptor.to_owned(),
+                };
+                self.receiver_needs.insert(pc, need);
+                Ok(())
+            }
+            (Access::Denied, _) => self.refuse_access(declarer, member, private, pc),
+        }
+    }
+
+    fn member_name(
+        &self,
+        name_and_type: u16,
+    ) -> Result<(Cow<'a, str>, Cow<'a, str>), FrontendError> {
+        let (name, descriptor) = self.cp.try_get_name_and_type(name_and_type)?;
+        Ok((
+            self.cp.try_get_utf8(*name)?.to_str_lossy(),
+            self.cp.try_get_utf8(*descriptor)?.to_str_lossy(),
+        ))
+    }
+
+    /// Refuses a use at `pc` of `member`, which `declarer` declares.
+    fn refuse_access(
+        &self,
+        declarer: &str,
+        member: (&str, &str, &str),
+        private: bool,
+        pc: usize,
+    ) -> Result<(), FrontendError> {
+        // A nest host that cannot be loaded is what the user has to repair.
+        for class in [self.class_name, declarer].into_iter().filter(|_| private) {
+            if let Some(host) = self.metadata.named_nest_host(class) {
+                self.refuse_unloadable(host, self.location_for_pc(pc))?;
+                if self.metadata.get(host).is_none() {
+                    let kind = FindingKind::UnresolvedClass {
+                        class: host.to_owned(),
+                    };
+                    let finding = Finding::unsupported(kind, self.location_for_pc(pc));
+                    return Err(FrontendError::Unsupported(Box::new(finding)));
+                }
+            }
+        }
+        let (owner, name, descriptor) = member;
+        Err(self.unproven_access(owner, Some((name, descriptor)), pc))
+    }
+
+    /// Refuses the method if an instruction that needs an object of this class as its receiver
+    /// was lifted with a value that is not shown to be one.
+    fn check_receivers(&self, params: &[JvmType]) -> Result<(), FrontendError> {
+        if self.receivers.is_empty() {
+            return Ok(());
+        }
+        // The local slots that hold an object of this class wherever they are read.
+        let mut slot = 0_u16;
+        let mut own_slots = FxHashSet::default();
+        for (position, ty) in params.iter().enumerate() {
+            let is_this = position == 0 && self.this_is_local_zero;
+            if let JvmType::Reference(class) = ty
+                && (is_this
+                    || (self.metadata.is_subtype(class, self.class_name)
+                        && !stores_local(self.instructions, slot)))
+            {
+                own_slots.insert(slot);
+            }
+            slot += if matches!(ty, JvmType::Long | JvmType::Double) {
+                2
+            } else {
+                1
+            };
+        }
+        for &(pc, receiver) in &self.receivers {
+            let mut pending = vec![receiver];
+            let mut seen = FxHashSet::default();
+            while let Some(value) = pending.pop() {
+                if !seen.insert(value) {
+                    continue;
+                }
+                if let Some(incoming) = self.merge_incoming.get(&value) {
+                    pending.extend(incoming);
+                    continue;
+                }
+                let Some(def) = value.defining_op() else {
+                    return Err(self.receiver_refused(pc));
+                };
+                if Operation::get_op::<JavaUpcastOp>(def, self.ctx).is_some() {
+                    pending.push(def.deref(self.ctx).get_operand(0));
+                } else if !Operation::get_op::<JavaLocalLoadOp>(def, self.ctx)
+                    .is_some_and(|load| own_slots.contains(&load.slot(self.ctx)))
+                {
+                    return Err(self.receiver_refused(pc));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn receiver_refused(&self, pc: usize) -> FrontendError {
+        let need = &self.receiver_needs[&pc];
+        let member = (need.name.as_str(), need.descriptor.as_str());
+        self.unproven_access(&need.owner, Some(member), pc)
     }
 
     fn refuse_unloadable(
@@ -3632,7 +4318,15 @@ impl<'a> MethodLifter<'a> {
             bytecode_offset: self.offsets.byte_offset(pc),
         };
         if let Some(lambda) = self.lambda_sites.get(&site)
-            && let Some(method) = handles::answered_at_call(&lambda.impl_owner, &lambda.impl_name)
+            && let declarer = self
+                .metadata
+                .static_call_target(
+                    &lambda.impl_owner,
+                    &lambda.impl_name,
+                    &lambda.impl_descriptor,
+                )
+                .map_or(&lambda.impl_owner, |target| &target.declarer.name)
+            && let Some(method) = handles::answered_at_call(declarer, &lambda.impl_name)
         {
             return Err(FrontendError::Unsupported(Box::new(Finding::unsupported(
                 FindingKind::MethodLookupReference {
@@ -3703,10 +4397,7 @@ impl<'a> MethodLifter<'a> {
                 recipe,
                 static_args,
                 dyn_params,
-            } => {
-                self.lift_string_concat(bb, stack, pc, &recipe, &static_args, &dyn_params)?;
-                Ok(StepOutcome::MayThrow)
-            }
+            } => self.lift_string_concat(bb, stack, pc, &recipe, &static_args, &dyn_params),
             ResolvedIndy::RecordMethod {
                 method,
                 record_class,
@@ -3734,7 +4425,7 @@ impl<'a> MethodLifter<'a> {
         recipe: &[u16],
         static_args: &[ConcatConstArg],
         dyn_params: &[JvmType],
-    ) -> Result<(), FrontendError> {
+    ) -> Result<StepOutcome, FrontendError> {
         let dyn_count = dyn_params.len();
         if stack.len() < dyn_count {
             return Err(FrontendError::StackUnderflow(
@@ -3746,6 +4437,66 @@ impl<'a> MethodLifter<'a> {
         let mut operands = Vec::with_capacity(dyn_count);
         for (&val, ty) in dyn_vals.iter().zip(dyn_params) {
             operands.push(self.prepare_sb_operand(bb, pc, val, ty)?);
+        }
+
+        // Bound the temporary stack array; larger recipes keep the streaming builder.
+        if static_args.is_empty()
+            && dyn_count
+                + recipe
+                    .split(|&c| c == RECIPE_TAG_ARG)
+                    .filter(|part| !part.is_empty())
+                    .count()
+                <= MAX_CONCAT_PIECES
+        {
+            let mut args = Vec::new();
+            let mut descriptor = String::from("(");
+            let mut literal = Vec::new();
+            let mut dynamic = 0;
+            for &unit in recipe.iter().chain(std::iter::once(&RECIPE_TAG_ARG)) {
+                if unit != RECIPE_TAG_ARG {
+                    literal.push(unit);
+                    continue;
+                }
+                if !literal.is_empty() {
+                    let op = JavaConstStringOp::new(self.ctx, std::mem::take(&mut literal));
+                    op.get_operation().insert_at_back(*bb, self.ctx);
+                    args.push(op.get_result(self.ctx));
+                    descriptor.push_str("Ljava/lang/String;");
+                }
+                if dynamic < operands.len() {
+                    let (value, ty) = &operands[dynamic];
+                    args.push(*value);
+                    descriptor.push_str(match ty {
+                        JvmType::Boolean => "Z",
+                        JvmType::Char => "C",
+                        JvmType::Byte | JvmType::Short | JvmType::Int => "I",
+                        JvmType::Long => "J",
+                        JvmType::Float => "F",
+                        JvmType::Double => "D",
+                        JvmType::Reference(_) => "Ljava/lang/String;",
+                    });
+                    dynamic += 1;
+                }
+            }
+            if args.is_empty() {
+                let op = JavaConstStringOp::new(self.ctx, vec![]);
+                op.get_operation().insert_at_back(*bb, self.ctx);
+                stack.push(op.get_result(self.ctx));
+                return Ok(StepOutcome::Continue);
+            }
+            descriptor.push_str(")Ljava/lang/String;");
+            let ty = self.string_ref_ty();
+            let op = JavaInvokeStaticOp::new(
+                self.ctx,
+                "__jrt/StringBuilder",
+                "concat",
+                &descriptor,
+                args,
+                Some(ty),
+            );
+            op.get_operation().insert_at_back(*bb, self.ctx);
+            stack.push(op.get_operation().deref(self.ctx).get_result(0));
+            return Ok(StepOutcome::MayThrow);
         }
 
         // A leading float or double goes to the call that creates the builder. A value that
@@ -3803,7 +4554,7 @@ impl<'a> MethodLifter<'a> {
 
         let finished = self.emit_sb_finish(*bb, sb);
         stack.push(finished);
-        Ok(())
+        Ok(StepOutcome::MayThrow)
     }
 
     fn emit_sb_new(&mut self, bb: Ptr<BasicBlock>, desc: &str, args: Vec<Value>) -> Value {
@@ -5693,6 +6444,124 @@ mod tests {
             .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
             .find(|f| f.get_symbol_name(ctx).to_string() == target)
             .unwrap_or_else(|| panic!("missing lifted function {target}"))
+    }
+
+    #[test]
+    fn releasing_class_files_keeps_lifted_ir_and_concrete_method_membership() {
+        let mut builder = TestClassBuilder::new("Released");
+        builder.add_empty_main();
+        let ctx = &mut Context::new();
+        let mut program =
+            lift_program_for_check(ctx, vec![builder.build()], KnownFacts::default()).unwrap();
+        let before = program.catalog(|_| true).unwrap();
+        assert_eq!(before.len(), 1);
+        program.release_class_files();
+        assert_eq!(program.catalog(|_| true).unwrap(), before);
+        assert!(program.bodies.class_files.is_none());
+        assert!(program.concrete_methods().contains(&mangle_method_symbol(
+            "Released",
+            "main",
+            "([Ljava/lang/String;)V"
+        )));
+        verify_op(&program.module, ctx).unwrap();
+    }
+
+    #[test]
+    fn catalog_keeps_input_symbols_and_omits_metadata_helpers() {
+        let mut builder = TestClassBuilder::new("Catalog");
+        builder.add_empty_main();
+        let ctx = &mut Context::new();
+        let mut program =
+            lift_program_for_check(ctx, vec![builder.build()], KnownFacts::default()).unwrap();
+        let declared: Vec<_> = input_methods(&program.bodies)
+            .unwrap()
+            .into_iter()
+            .map(|(name, methods)| {
+                (
+                    name,
+                    methods.into_iter().map(|m| m.symbol).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let index = program.metadata.class_index["Catalog"];
+        let methods = &mut program.metadata.classes[index].methods;
+        methods[0].symbol = "runtime_main".to_owned();
+        let mut helper = methods[0].clone();
+        helper.name = "helper".to_owned();
+        helper.symbol = "generated_helper".to_owned();
+        methods.push(helper);
+        program.release_class_files();
+        let catalog: Vec<_> = program
+            .catalog(|_| true)
+            .unwrap()
+            .into_iter()
+            .map(|class| {
+                (
+                    class.name,
+                    class
+                        .methods
+                        .into_iter()
+                        .map(|m| m.symbol)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(catalog, declared);
+    }
+
+    #[test]
+    fn catalog_matches_the_input_table_with_duplicate_and_native_declarations() {
+        let mut builder = TestClassBuilder::new("CatalogDuplicates");
+        builder.add_empty_main();
+        builder.methods.push(builder.methods[0].clone());
+        let mut native = builder.methods[0].clone();
+        native.access_flags |= MethodAccessFlags::NATIVE;
+        native.attributes.clear();
+        builder.methods.push(native);
+        let ctx = &mut Context::new();
+        let mut program = load_program(
+            ctx,
+            None,
+            vec![builder.build()],
+            KnownFacts::default(),
+            None,
+        )
+        .unwrap();
+        let symbol = mangle_method_symbol("CatalogDuplicates", "main", "([Ljava/lang/String;)V");
+        {
+            let (_, mut lifter) = program.body_lifter();
+            lifter.lift(ctx, &symbol).unwrap();
+        }
+        program.finish_lifting(ctx).unwrap();
+        let declared: Vec<_> = input_methods(&program.bodies)
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, methods)| methods.into_iter().map(|m| m.symbol))
+            .collect();
+        program.release_class_files();
+        let catalog: Vec<_> = program
+            .catalog(|_| true)
+            .unwrap()
+            .into_iter()
+            .flat_map(|class| class.methods.into_iter().map(|m| m.symbol))
+            .collect();
+        assert_eq!(catalog, declared);
+    }
+
+    #[test]
+    #[should_panic(expected = "class files remain available while lifting")]
+    fn inspecting_bytecode_after_class_files_are_released_panics() {
+        let mut builder = TestClassBuilder::new("Released");
+        builder.add_empty_main();
+        let ctx = &mut Context::new();
+        let mut program =
+            lift_program_for_check(ctx, vec![builder.build()], KnownFacts::default()).unwrap();
+        program.release_class_files();
+        let _ = program.declared_catch_handlers(&mangle_method_symbol(
+            "Released",
+            "main",
+            "([Ljava/lang/String;)V",
+        ));
     }
 
     #[test]

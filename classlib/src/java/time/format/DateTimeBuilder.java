@@ -490,6 +490,7 @@ class DateTimeBuilder
      */
     private void checkUnusedTimeFields() {
         boolean noHour = !fieldValues.containsKey(HOUR_OF_DAY);
+        // With no hour and both of these out of range, a JVM names either one from run to run.
         if (noHour) {
             checkField(SECOND_OF_MINUTE);
             checkField(MINUTE_OF_HOUR);
@@ -539,6 +540,13 @@ class DateTimeBuilder
         }
         if (resolverStyle != ResolverStyle.LENIENT) {
             if (hod != null) {
+                if (nos == null) {
+                    checkDayPeriod(hod, moh == null ? 0 : moh);
+                }
+                // With several fields out of range the minute is reported first (TimeParseFaults).
+                if (moh != null) {
+                    MINUTE_OF_HOUR.checkValidValue(moh);
+                }
                 if (resolverStyle == ResolverStyle.SMART
                         && hod == 24
                         && (moh == null || moh == 0)
@@ -593,6 +601,23 @@ class DateTimeBuilder
         fieldValues.remove(MINUTE_OF_HOUR);
         fieldValues.remove(SECOND_OF_MINUTE);
         fieldValues.remove(NANO_OF_SECOND);
+    }
+
+    /**
+     * A day period refuses the parsed hour and minute before either is range checked, and the message
+     * gives them as parsed (TimeParseFaults). With a nanosecond the resolved time is checked instead.
+     */
+    private void checkDayPeriod(long hour, long minute) {
+        // The minute of the day wraps on overflow, as the JVM's does (TimeParseFaults).
+        if (dayPeriod == null || dayPeriodCombined || dayPeriod.includes(hour * 60 + minute)) {
+            return;
+        }
+        throw new DateTimeException("Conflict found: Resolved time " + twoDigits(hour) + ":" + twoDigits(minute)
+                + " conflicts with " + dayPeriod);
+    }
+
+    private static String twoDigits(long value) {
+        return value >= 0 && value < 10 ? "0" + value : Long.toString(value);
     }
 
     //-----------------------------------------------------------------------
@@ -748,6 +773,10 @@ class DateTimeBuilder
             return date != null ? (R) LocalDate.from(date) : null;
         } else if (query == TemporalQueries.localTime()) {
             return (R) time;
+        } else if (query == TemporalQueries.offset() && zone instanceof ZoneOffset
+                && !isSupported(OFFSET_SECONDS)) {
+            // brolgac: an offset that is the zone answers too (fixture OffsetZoneParsing).
+            return (R) zone;
         } else if (query == TemporalQueries.zone() || query == TemporalQueries.offset()) {
             return query.queryFrom(this);
         } else if (query == TemporalQueries.precision()) {

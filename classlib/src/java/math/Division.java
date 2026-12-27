@@ -587,18 +587,6 @@ class Division {
         return (int) (n2 & 0xFFFFFFFFL);
     }
 
-    static BigInteger squareAndMultiply(BigInteger x2, BigInteger a2, BigInteger exponent, BigInteger modulus,
-            int n2) {
-        BigInteger res = x2;
-        for (int i = exponent.bitLength() - 1; i >= 0; i--) {
-            res = monPro(res, res, modulus, n2);
-            if (BitLevel.testBit(exponent, i)) {
-                res = monPro(res, a2, modulus, n2);
-            }
-        }
-        return res;
-    }
-
     /**
      * Implements the "Shifting Euclidean modular inverse algorithm". "Laszlo
      * Hars - Modular Inverse Algorithms Without Multiplications for
@@ -673,88 +661,204 @@ class Division {
         return s; // a^(-1) mod m
     }
 
-    /*
-     * Implements the Montgomery modular exponentiation based in <i>The sliding
-     * windows algorithm and the MongomeryReduction</i>.
-     *
-     * @ar.org.fitc.ref
-     * "A. Menezes,P. van Oorschot, S. Vanstone - Handbook of Applied Cryptography"
-     * ;
-     *
-     * @see #oddModPow(BigInteger, BigInteger, BigInteger)
+    /**
+     * {@code base^exponent mod modulus} for a positive base and exponent and an odd modulus:
+     * Montgomery exponentiation (Handbook of Applied Cryptography, algorithm 14.94) over 64-bit limbs.
      */
-    static BigInteger slidingWindow(BigInteger x2, BigInteger a2, BigInteger exponent,
-            BigInteger modulus, int n2) {
-        // fill odd low pows of a2
-        BigInteger[] pows = new BigInteger[8];
-        BigInteger res = x2;
-        int lowexp;
-        BigInteger x3;
-        int acc3;
-        pows[0] = a2;
-
-        x3 = monPro(a2, a2, modulus, n2);
-        for (int i = 1; i <= 7; i++) {
-            pows[i] = monPro(pows[i - 1], x3, modulus, n2);
+    static BigInteger oddModPow(BigInteger base, BigInteger exponent, BigInteger modulus) {
+        int n = (modulus.numberLength + 1) >> 1;
+        long[] m = Multiplication.toLimbs(modulus.digits, modulus.numberLength, n);
+        // x * m[0] = 1 (mod 2^3) for x = m[0], and each step doubles the number of correct bits.
+        long inverse = m[0];
+        for (int i = 0; i < 5; i++) {
+            inverse *= 2 - m[0] * inverse;
         }
-
-        for (int i = exponent.bitLength() - 1; i >= 0; i--) {
-            if (BitLevel.testBit(exponent, i)) {
-                lowexp = 1;
-                acc3 = i;
-
-                for (int j = Math.max(i - 3, 0); j <= i - 1; j++) {
-                    if (BitLevel.testBit(exponent, j)) {
-                        if (j < acc3) {
-                            acc3 = j;
-                            lowexp = (lowexp << (i - j)) ^ 1;
-                        } else {
-                            lowexp = lowexp ^ (1 << (j - acc3));
-                        }
-                    }
-                }
-
-                for (int j = acc3; j <= i; j++) {
-                    res = monPro(res, res, modulus, n2);
-                }
-                res = monPro(pows[(lowexp - 1) >> 1], res, modulus, n2);
-                i = acc3;
-            } else {
-                res = monPro(res, res, modulus, n2);
-            }
+        long mInverse = -inverse;
+        // R = 2^(64n): the residues of 1 and of the base are R mod m and base * R mod m.
+        long[] a = residue(BigInteger.getPowerOfTwo(n << 6), modulus, n);
+        long[] g = residue(base.shiftLeft(n << 6), modulus, n);
+        slidingWindow(a, g, exponent, m, mInverse);
+        long[] unit = new long[n];
+        unit[0] = 1;
+        montgomeryProduct(a, a, unit, m, mInverse);
+        int[] digits = new int[n << 1];
+        for (int i = 0; i < digits.length; i++) {
+            digits[i] = (int) (a[i >> 1] >>> (i << 5));
         }
-        return res;
+        BigInteger result = new BigInteger(1, digits.length, digits);
+        result.cutOffLeadingZeroes();
+        return result;
+    }
+
+    /** {@code x mod modulus} as {@code n} 64-bit limbs. */
+    private static long[] residue(BigInteger x, BigInteger modulus, int n) {
+        BigInteger r = x.mod(modulus);
+        return Multiplication.toLimbs(r.digits, r.numberLength, n);
     }
 
     /**
-     * Performs modular exponentiation using the Montgomery Reduction. It
-     * requires that all parameters be positive and the modulus be odd. >
-     *
-     * @see TBigInteger#modPow(TBigInteger, TBigInteger)
-     * @see #monPro(TBigInteger, TBigInteger, TBigInteger, int)
-     * @see #slidingWindow(TBigInteger, TBigInteger, TBigInteger, TBigInteger,
-     *      int)
-     * @see #squareAndMultiply(TBigInteger, TBigInteger, TBigInteger,
-     *      TBigInteger, int)
+     * Sliding-window exponentiation (Handbook of Applied Cryptography, algorithm 14.85) on Montgomery
+     * residues: replaces {@code a}, the residue of 1, with the residue of {@code g^exponent}.
      */
-    static BigInteger oddModPow(BigInteger base, BigInteger exponent, BigInteger modulus) {
-        // PRE: (base > 0), (exponent > 0), (modulus > 0) and (odd modulus)
-        int k = modulus.numberLength << 5; // r = 2^k
-        // n-residue of base [base * r (mod modulus)]
-        BigInteger a2 = base.shiftLeft(k).mod(modulus);
-        // n-residue of base [1 * r (mod modulus)]
-        BigInteger x2 = BigInteger.getPowerOfTwo(k).mod(modulus);
-        BigInteger res;
-        // Compute (modulus[0]^(-1)) (mod 2^32) for odd modulus
-
-        int n2 = calcN(modulus);
-        if (modulus.numberLength == 1) {
-            res = squareAndMultiply(x2, a2, exponent, modulus, n2);
-        } else {
-            res = slidingWindow(x2, a2, exponent, modulus, n2);
+    private static void slidingWindow(long[] a, long[] g, BigInteger exponent, long[] m, long mInverse) {
+        int bits = exponent.bitLength();
+        // A window of k bits costs about 2^(k-1) + bits/(k+1) products; this takes the cheapest k.
+        int k = 1;
+        while (k < 7 && bits > (k + 1) * (k + 2) << (k - 1)) {
+            k++;
         }
+        // odd[j] is g^(2j+1).
+        long[][] odd = new long[1 << (k - 1)][];
+        odd[0] = g;
+        if (k > 1) {
+            long[] square = new long[m.length];
+            montgomeryProduct(square, g, g, m, mInverse);
+            for (int j = 1; j < odd.length; j++) {
+                odd[j] = new long[m.length];
+                montgomeryProduct(odd[j], odd[j - 1], square, m, mInverse);
+            }
+        }
+        int i = bits - 1;
+        while (i >= 0) {
+            if (!BitLevel.testBit(exponent, i)) {
+                montgomeryProduct(a, a, a, m, mInverse);
+                i--;
+                continue;
+            }
+            // The longest window of at most k bits from bit i down that ends in a one.
+            int low = Math.max(i - k + 1, 0);
+            while (!BitLevel.testBit(exponent, low)) {
+                low++;
+            }
+            int value = 0;
+            for (; i >= low; i--) {
+                value = value << 1 | (BitLevel.testBit(exponent, i) ? 1 : 0);
+                montgomeryProduct(a, a, a, m, mInverse);
+            }
+            montgomeryProduct(a, a, odd[value >> 1], m, mInverse);
+        }
+    }
 
-        return monPro(res, BigInteger.ONE, modulus, n2);
+    /**
+     * {@code out = x * y / R mod m} for {@code x, y < m}: the product (Handbook of Applied
+     * Cryptography, algorithm 14.12, or 14.16 when {@code x == y}) and its Montgomery reduction
+     * (algorithm 14.32), summed together one column at a time. {@code out} may be {@code x} or
+     * {@code y}.
+     */
+    private static void montgomeryProduct(long[] out, long[] x, long[] y, long[] m, long mInverse) {
+        int n = m.length;
+        // The multipliers of the reduction, then the result.
+        long[] u = new long[n];
+        // What the columns below carry into this one: c0 + c1 * 2^64.
+        long c0 = 0;
+        long c1 = 0;
+        for (int k = 0; k < 2 * n - 1; k++) {
+            int from = Math.max(k - n + 1, 0);
+            // The low and high words of the column's products are summed apart: s0 and s1 wrap,
+            // h0 and h1 add up the top halves of the same words, which tells how often they wrapped.
+            long s0 = 0;
+            long h0 = 0;
+            long s1 = 0;
+            long h1 = 0;
+            if (x == y) {
+                // x[i] * x[k-i] appears twice for i != k-i: sum one of each pair and double it.
+                for (int i = from, end = (k + 1) >> 1; i < end; i++) {
+                    long p = x[i];
+                    long q = x[k - i];
+                    long low = p * q;
+                    long high = Math.unsignedMultiplyHigh(p, q);
+                    s0 += low;
+                    h0 += low >>> 32;
+                    s1 += high;
+                    h1 += high >>> 32;
+                }
+                s0 <<= 1;
+                h0 <<= 1;
+                s1 <<= 1;
+                h1 <<= 1;
+                if ((k & 1) == 0) {
+                    long p = x[k >> 1];
+                    long low = p * p;
+                    long high = Math.unsignedMultiplyHigh(p, p);
+                    s0 += low;
+                    h0 += low >>> 32;
+                    s1 += high;
+                    h1 += high >>> 32;
+                }
+            } else {
+                for (int i = from, end = Math.min(k + 1, n); i < end; i++) {
+                    long p = x[i];
+                    long q = y[k - i];
+                    long low = p * q;
+                    long high = Math.unsignedMultiplyHigh(p, q);
+                    s0 += low;
+                    h0 += low >>> 32;
+                    s1 += high;
+                    h1 += high >>> 32;
+                }
+            }
+            for (int i = from, end = Math.min(k, n); i < end; i++) {
+                long p = u[i];
+                long q = m[k - i];
+                long low = p * q;
+                long high = Math.unsignedMultiplyHigh(p, q);
+                s0 += low;
+                h0 += low >>> 32;
+                s1 += high;
+                h1 += high >>> 32;
+            }
+            // The column is w0 + w1 * 2^64 + w2 * 2^128, the carry from below included.
+            long w0 = s0 + c0;
+            long low = s1 + wraps(s0, h0);
+            long middle = low + c1;
+            long w1 = middle + carry(s0, c0, w0);
+            long w2 = wraps(s1, h1) + carry(s1, low - s1, low) + carry(low, c1, middle)
+                    + carry(middle, w1 - middle, w1);
+            if (k < n) {
+                // u[k] makes the column's low word zero: w0 + the low word of u[k] * m[0] = 0 (mod 2^64).
+                long digit = w0 * mInverse;
+                u[k] = digit;
+                long high = Math.unsignedMultiplyHigh(digit, m[0]) + ((w0 | -w0) >>> 63);
+                c0 = w1 + high;
+                c1 = w2 + carry(w1, high, c0);
+            } else {
+                // The multipliers up to u[k - n] are used up, so the result takes their place.
+                u[k - n] = w0;
+                c0 = w1;
+                c1 = w2;
+            }
+        }
+        u[n - 1] = c0;
+        System.arraycopy(u, 0, out, 0, n);
+        // The value c1 * R + out is below 2m.
+        if (c1 != 0 || !below(out, m)) {
+            long borrow = 0;
+            for (int i = 0; i < n; i++) {
+                long p = out[i];
+                long q = m[i];
+                long difference = p - q - borrow;
+                out[i] = difference;
+                borrow = ((~p & q) | (~(p ^ q) & difference)) >>> 63;
+            }
+        }
+    }
+
+    private static long carry(long a, long b, long sum) {
+        return ((a & b) | ((a | b) & ~sum)) >>> 63;
+    }
+
+    private static long wraps(long sum, long tops) {
+        long shifted = tops << 32;
+        return (tops >>> 32) + carry(shifted, sum - shifted, sum);
+    }
+
+    private static boolean below(long[] x, long[] y) {
+        for (int i = x.length - 1; i >= 0; i--) {
+            if (x[i] != y[i]) {
+                return x[i] + Long.MIN_VALUE < y[i] + Long.MIN_VALUE;
+            }
+        }
+        return false;
     }
 
     /**

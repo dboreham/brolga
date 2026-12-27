@@ -1,0 +1,394 @@
+<  STANDARD FULL ', , ' <><><> at [, , ] 5
+>  STANDARD FULL ', , ' <><, > at [, , ] 5
+<  STANDARD FULL ', a1, ' <><a1><> at [, a1, ] 7
+>  STANDARD FULL ', a1, ' <><a1, > at [, a1, ] 7
+<  STANDARD FULL ', a1, a2' <><a1><a2> at [, a1, a2] 9
+>  STANDARD FULL ', a1, a2' <><a1, a2> at [, a1, a2] 9
+<  STANDARD FULL 'a1, a2, ' <a1><a2><> at [a1, a2, ] 9
+>  STANDARD FULL 'a1, a2, ' <a1><a2, > at [a1, a2, ] 9
+<  STANDARD FULL ', a1, a2, ' <><a1><a2><> at [, a1, a2, ] 11
+>  STANDARD FULL ', a1, a2, ' <><a1, a2, > at [, a1, a2, ] 11
+<  STANDARD FULL 'a1, , a2' <a1><><a2> at [a1, , a2] 9
+>  STANDARD FULL 'a1, , a2' <a1><, a2> at [a1, , a2] 9
+<  STANDARD FULL ', a1, a2, a3' <><a1><a2><a3> at [, a1, a2, a3] 13
+>  STANDARD FULL ', a1, a2, a3' <><a1><a2, a3> at [, a1, a2, a3] 13
+<  STANDARD FULL 'a1, a2, a3, ' <a1><a2><a3><> at [a1, a2, a3, ] 13
+>  STANDARD FULL 'a1, a2, a3, ' <a1><a2><a3, > at [a1, a2, a3, ] 13
+<  STANDARD FULL ', a1, a2, a3, ' <><a1><a2><a3><> at [, a1, a2, a3, ] 15
+>  STANDARD FULL ', a1, a2, a3, ' <><a1><a2, a3, > at [, a1, a2, a3, ] 15
+<  STANDARD FULL ', a1, a2, a3, a4' <><a1><a2><a3><a4> at [, a1, a2, a3, a4] 17
+>  STANDARD FULL ', a1, a2, a3, a4' <><a1><a2><a3, a4> at [, a1, a2, a3, a4] 17
+<  STANDARD FULL 'a1, a2, a3, a4, ' <a1><a2><a3><a4><> at [a1, a2, a3, a4, ] 17
+>  STANDARD FULL 'a1, a2, a3, a4, ' <a1><a2><a3><a4, > at [a1, a2, a3, a4, ] 17
+<  STANDARD FULL ', a1, a2, a3, a4, ' <><a1><a2><a3><a4><> at [, a1, a2, a3, a4, ] 19
+>  STANDARD FULL ', a1, a2, a3, a4, ' <><a1><a2><a3, a4, > at [, a1, a2, a3, a4, ] 19
+<  OR FULL ', or , or ' <><or ><> at [, or , ] 11
+>  OR FULL ', or , or ' <,><, or > at [,, , or ] 11
+<  OR FULL ', or a1, or ' <><or a1><> at [, or a1, ] 13
+>  OR FULL ', or a1, or ' <,><a1, or > at [,, a1, or ] 13
+<  OR FULL ' or  or ' ParseException at error 1
+>  OR FULL ' or  or ' <>< or > at [,  or ] 9
+<  OR FULL ' or a1 or ' ParseException at error 1
+>  OR FULL ' or a1 or ' <><a1 or > at [, a1 or ] 11
+<  OR FULL ' or a1 or a2' ParseException at error 1
+>  OR FULL ' or a1 or a2' <><a1 or a2> at [, a1 or a2] 13
+<  OR FULL ' or a1 or a2 or ' ParseException at error 1
+>  OR FULL ' or a1 or a2 or ' <><a1 or a2 or > at [, a1 or a2 or ] 17
+<  OR FULL ', a1, a2, or a3' <><a1><a2><a3> at [, a1, a2, a3] 16
+>  OR FULL ', a1, a2, or a3' <><a1, a2><a3> at [, a1, a2, a3] 16
+<  OR FULL ', a1, a2, or a3, ' ParseException at error 1
+>  OR FULL ', a1, a2, or a3, ' <><a1, a2><a3, > at [, a1, a2, a3, ] 18
+<  OR FULL ', or a1, a2, or a3' <><or a1><a2><a3> at [, or a1, a2, a3] 19
+>  OR FULL ', or a1, a2, or a3' <><or a1, a2><a3> at [, or a1, a2, a3] 19
+<  OR FULL 'a1, a2, or a3, or ' <a1><a2><or a3><> at [a1, a2, or a3, ] 19
+>  OR FULL 'a1, a2, or a3, or ' <a1><a2><a3, or > at [a1, a2, a3, or ] 19
+<  OR FULL ', or a1, a2, or a3, or ' <><or a1><a2><or a3><> at [, or a1, a2, or a3, ] 24
+>  OR FULL ', or a1, a2, or a3, or ' <><or a1, a2><a3, or > at [, or a1, a2, a3, or ] 24
+<  OR FULL 'a1, a2, or , or a3' <a1><a2><or ><a3> at [a1, a2, or , a3] 19
+>  OR FULL 'a1, a2, or , or a3' <a1><a2><, or a3> at [a1, a2, , or a3] 19
+<  OR FULL ', a1, a2, a3, or a4' <><a1><a2><a3><a4> at [, a1, a2, a3, a4] 20
+>  OR FULL ', a1, a2, a3, or a4' <><a1><a2, a3><a4> at [, a1, a2, a3, a4] 20
+<  OR FULL ', a1, a2, a3, or a4, ' ParseException at error 1
+>  OR FULL ', a1, a2, a3, or a4, ' <><a1><a2, a3><a4, > at [, a1, a2, a3, a4, ] 22
+<  OR FULL ', or a1, a2, a3, or a4' <><or a1><a2><a3><a4> at [, or a1, a2, a3, a4] 23
+>  OR FULL ', or a1, a2, a3, or a4' <><or a1><a2, a3><a4> at [, or a1, a2, a3, a4] 23
+<  OR FULL 'a1, a2, a3, or a4, or ' <a1><a2><a3><or a4><> at [a1, a2, a3, or a4, ] 23
+>  OR FULL 'a1, a2, a3, or a4, or ' <a1><a2><a3><a4, or > at [a1, a2, a3, a4, or ] 23
+<  OR FULL ', or a1, a2, a3, or a4, or ' <><or a1><a2><a3><or a4><> at [, or a1, a2, a3, or a4, ] 28
+>  OR FULL ', or a1, a2, a3, or a4, or ' <><or a1><a2, a3><a4, or > at [, or a1, a2, a3, a4, or ] 28
+<  OR FULL 'a1, a2, a3, or , or a4' <a1><a2><a3><or ><a4> at [a1, a2, a3, or , a4] 23
+>  OR FULL 'a1, a2, a3, or , or a4' <a1><a2><a3><, or a4> at [a1, a2, a3, , or a4] 23
+< en STANDARD FULL ', and , and ' <><and ><> at [, and , ] 13
+> en STANDARD FULL ', and , and ' <,><, and > at [,, , and ] 13
+< en STANDARD FULL ', and a1, and ' <><and a1><> at [, and a1, ] 15
+> en STANDARD FULL ', and a1, and ' <,><a1, and > at [,, a1, and ] 15
+< en STANDARD FULL ' and  and ' ParseException at error 1
+> en STANDARD FULL ' and  and ' <>< and > at [,  and ] 11
+< en STANDARD FULL ' and a1 and ' ParseException at error 1
+> en STANDARD FULL ' and a1 and ' <><a1 and > at [, a1 and ] 13
+< en STANDARD FULL ' and a1 and a2' ParseException at error 1
+> en STANDARD FULL ' and a1 and a2' <><a1 and a2> at [, a1 and a2] 15
+< en STANDARD FULL ' and a1 and a2 and ' ParseException at error 1
+> en STANDARD FULL ' and a1 and a2 and ' <><a1 and a2 and > at [, a1 and a2 and ] 20
+< en STANDARD FULL ', a1, a2, and a3' <><a1><a2><a3> at [, a1, a2, a3] 17
+> en STANDARD FULL ', a1, a2, and a3' <><a1, a2><a3> at [, a1, a2, a3] 17
+< en STANDARD FULL ', a1, a2, and a3, ' ParseException at error 1
+> en STANDARD FULL ', a1, a2, and a3, ' <><a1, a2><a3, > at [, a1, a2, a3, ] 19
+< en STANDARD FULL ', and a1, a2, and a3' <><and a1><a2><a3> at [, and a1, a2, a3] 21
+> en STANDARD FULL ', and a1, a2, and a3' <><and a1, a2><a3> at [, and a1, a2, a3] 21
+< en STANDARD FULL 'a1, a2, and a3, and ' <a1><a2><and a3><> at [a1, a2, and a3, ] 21
+> en STANDARD FULL 'a1, a2, and a3, and ' <a1><a2><a3, and > at [a1, a2, a3, and ] 21
+< en STANDARD FULL ', and a1, a2, and a3, and ' <><and a1><a2><and a3><> at [, and a1, a2, and a3, ] 27
+> en STANDARD FULL ', and a1, a2, and a3, and ' <><and a1, a2><a3, and > at [, and a1, a2, a3, and ] 27
+< en STANDARD FULL 'a1, a2, and , and a3' <a1><a2><and ><a3> at [a1, a2, and , a3] 21
+> en STANDARD FULL 'a1, a2, and , and a3' <a1><a2><, and a3> at [a1, a2, , and a3] 21
+< en STANDARD FULL ', a1, a2, a3, and a4' <><a1><a2><a3><a4> at [, a1, a2, a3, a4] 21
+> en STANDARD FULL ', a1, a2, a3, and a4' <><a1><a2, a3><a4> at [, a1, a2, a3, a4] 21
+< en STANDARD FULL ', a1, a2, a3, and a4, ' ParseException at error 1
+> en STANDARD FULL ', a1, a2, a3, and a4, ' <><a1><a2, a3><a4, > at [, a1, a2, a3, a4, ] 23
+< en STANDARD FULL ', and a1, a2, a3, and a4' <><and a1><a2><a3><a4> at [, and a1, a2, a3, a4] 25
+> en STANDARD FULL ', and a1, a2, a3, and a4' <><and a1><a2, a3><a4> at [, and a1, a2, a3, a4] 25
+< en STANDARD FULL 'a1, a2, a3, and a4, and ' <a1><a2><a3><and a4><> at [a1, a2, a3, and a4, ] 25
+> en STANDARD FULL 'a1, a2, a3, and a4, and ' <a1><a2><a3><a4, and > at [a1, a2, a3, a4, and ] 25
+< en STANDARD FULL ', and a1, a2, a3, and a4, and ' <><and a1><a2><a3><and a4><> at [, and a1, a2, a3, and a4, ] 31
+> en STANDARD FULL ', and a1, a2, a3, and a4, and ' <><and a1><a2, a3><a4, and > at [, and a1, a2, a3, a4, and ] 31
+< en STANDARD FULL 'a1, a2, a3, and , and a4' <a1><a2><a3><and ><a4> at [a1, a2, a3, and , a4] 25
+> en STANDARD FULL 'a1, a2, a3, and , and a4' <a1><a2><a3><, and a4> at [a1, a2, a3, , and a4] 25
+< en STANDARD SHORT ', & , & ' <><& ><> at [, & , ] 9
+> en STANDARD SHORT ', & , & ' <,><, & > at [,, , & ] 9
+< en STANDARD SHORT ', & a1, & ' <><& a1><> at [, & a1, ] 11
+> en STANDARD SHORT ', & a1, & ' <,><a1, & > at [,, a1, & ] 11
+< en STANDARD SHORT ' &  & ' ParseException at error 1
+> en STANDARD SHORT ' &  & ' <>< & > at [,  & ] 7
+< en STANDARD SHORT ' & a1 & ' ParseException at error 1
+> en STANDARD SHORT ' & a1 & ' <><a1 & > at [, a1 & ] 9
+< en STANDARD SHORT ' & a1 & a2' ParseException at error 1
+> en STANDARD SHORT ' & a1 & a2' <><a1 & a2> at [, a1 & a2] 11
+< en STANDARD SHORT ' & a1 & a2 & ' ParseException at error 1
+> en STANDARD SHORT ' & a1 & a2 & ' <><a1 & a2 & > at [, a1 & a2 & ] 14
+< en STANDARD SHORT ', a1, a2, & a3' <><a1><a2><a3> at [, a1, a2, a3] 15
+> en STANDARD SHORT ', a1, a2, & a3' <><a1, a2><a3> at [, a1, a2, a3] 15
+< en STANDARD SHORT ', a1, a2, & a3, ' ParseException at error 1
+> en STANDARD SHORT ', a1, a2, & a3, ' <><a1, a2><a3, > at [, a1, a2, a3, ] 17
+< en STANDARD SHORT ', & a1, a2, & a3' <><& a1><a2><a3> at [, & a1, a2, a3] 17
+> en STANDARD SHORT ', & a1, a2, & a3' <><& a1, a2><a3> at [, & a1, a2, a3] 17
+< en STANDARD SHORT 'a1, a2, & a3, & ' <a1><a2><& a3><> at [a1, a2, & a3, ] 17
+> en STANDARD SHORT 'a1, a2, & a3, & ' <a1><a2><a3, & > at [a1, a2, a3, & ] 17
+< en STANDARD SHORT ', & a1, a2, & a3, & ' <><& a1><a2><& a3><> at [, & a1, a2, & a3, ] 21
+> en STANDARD SHORT ', & a1, a2, & a3, & ' <><& a1, a2><a3, & > at [, & a1, a2, a3, & ] 21
+< en STANDARD SHORT 'a1, a2, & , & a3' <a1><a2><& ><a3> at [a1, a2, & , a3] 17
+> en STANDARD SHORT 'a1, a2, & , & a3' <a1><a2><, & a3> at [a1, a2, , & a3] 17
+< en STANDARD SHORT ', a1, a2, a3, & a4' <><a1><a2><a3><a4> at [, a1, a2, a3, a4] 19
+> en STANDARD SHORT ', a1, a2, a3, & a4' <><a1><a2, a3><a4> at [, a1, a2, a3, a4] 19
+< en STANDARD SHORT ', a1, a2, a3, & a4, ' ParseException at error 1
+> en STANDARD SHORT ', a1, a2, a3, & a4, ' <><a1><a2, a3><a4, > at [, a1, a2, a3, a4, ] 21
+< en STANDARD SHORT ', & a1, a2, a3, & a4' <><& a1><a2><a3><a4> at [, & a1, a2, a3, a4] 21
+> en STANDARD SHORT ', & a1, a2, a3, & a4' <><& a1><a2, a3><a4> at [, & a1, a2, a3, a4] 21
+< en STANDARD SHORT 'a1, a2, a3, & a4, & ' <a1><a2><a3><& a4><> at [a1, a2, a3, & a4, ] 21
+> en STANDARD SHORT 'a1, a2, a3, & a4, & ' <a1><a2><a3><a4, & > at [a1, a2, a3, a4, & ] 21
+< en STANDARD SHORT ', & a1, a2, a3, & a4, & ' <><& a1><a2><a3><& a4><> at [, & a1, a2, a3, & a4, ] 25
+> en STANDARD SHORT ', & a1, a2, a3, & a4, & ' <><& a1><a2, a3><a4, & > at [, & a1, a2, a3, a4, & ] 25
+< en STANDARD SHORT 'a1, a2, a3, & , & a4' <a1><a2><a3><& ><a4> at [a1, a2, a3, & , a4] 21
+> en STANDARD SHORT 'a1, a2, a3, & , & a4' <a1><a2><a3><, & a4> at [a1, a2, a3, , & a4] 21
+< en UNIT NARROW '  ' <><><> at [, , ] 3
+> en UNIT NARROW '  ' <>< > at [,  ] 3
+< en UNIT NARROW ' a1 ' <><a1><> at [, a1, ] 5
+> en UNIT NARROW ' a1 ' <><a1 > at [, a1 ] 5
+< en UNIT NARROW ' a1 a2' <><a1><a2> at [, a1, a2] 7
+> en UNIT NARROW ' a1 a2' <><a1 a2> at [, a1 a2] 7
+< en UNIT NARROW 'a1 a2 ' <a1><a2><> at [a1, a2, ] 7
+> en UNIT NARROW 'a1 a2 ' <a1><a2 > at [a1, a2 ] 7
+< en UNIT NARROW ' a1 a2 ' <><a1><a2><> at [, a1, a2, ] 8
+> en UNIT NARROW ' a1 a2 ' <><a1 a2 > at [, a1 a2 ] 8
+< en UNIT NARROW 'a1  a2' <a1><><a2> at [a1, , a2] 7
+> en UNIT NARROW 'a1  a2' <a1>< a2> at [a1,  a2] 7
+< en UNIT NARROW ' a1 a2 a3' <><a1><a2><a3> at [, a1, a2, a3] 10
+> en UNIT NARROW ' a1 a2 a3' <><a1><a2 a3> at [, a1, a2 a3] 10
+< en UNIT NARROW 'a1 a2 a3 ' <a1><a2><a3><> at [a1, a2, a3, ] 10
+> en UNIT NARROW 'a1 a2 a3 ' <a1><a2><a3 > at [a1, a2, a3 ] 10
+< en UNIT NARROW ' a1 a2 a3 ' <><a1><a2><a3><> at [, a1, a2, a3, ] 11
+> en UNIT NARROW ' a1 a2 a3 ' <><a1><a2 a3 > at [, a1, a2 a3 ] 11
+< en UNIT NARROW ' a1 a2 a3 a4' <><a1><a2><a3><a4> at [, a1, a2, a3, a4] 13
+> en UNIT NARROW ' a1 a2 a3 a4' <><a1><a2><a3 a4> at [, a1, a2, a3 a4] 13
+< en UNIT NARROW 'a1 a2 a3 a4 ' <a1><a2><a3><a4><> at [a1, a2, a3, a4, ] 13
+> en UNIT NARROW 'a1 a2 a3 a4 ' <a1><a2><a3><a4 > at [a1, a2, a3, a4 ] 13
+< en UNIT NARROW ' a1 a2 a3 a4 ' <><a1><a2><a3><a4><> at [, a1, a2, a3, a4, ] 14
+> en UNIT NARROW ' a1 a2 a3 a4 ' <><a1><a2><a3 a4 > at [, a1, a2, a3 a4 ] 14
+< us ', a, and b' <><a><b> at [, a, b] 11
+> us ', a, and b' <, a,><b> at [, a,, b] 11
+< us ', a, b, and c' <><a><b><c> at [, a, b, c] 14
+> us ', a, b, and c' <><a, b><c> at [, a, b, c] 14
+< us ', a, b, c, and d' <><a><b><c><d> at [, a, b, c, d] 17
+> us ', a, b, c, and d' <><a><b, c><d> at [, a, b, c, d] 17
+< us ', , a, , and b' <><><a><><b> at [, , a, , b] 15
+> us ', , a, , and b' <><, a, ><b> at [, , a, , b] 15
+< us 'a, , and , ' ParseException at error 1
+> us 'a, , and , ' <a><><, > at [a, , , ] 12
+< us 'a, , , and , and , ' ParseException at error 1
+> us 'a, , , and , and , ' <a><, and , > at [a, , and , ] 20
+< distinct 'ee' ParseException at error 1
+> distinct 'ee' <><e> at [, e] 3
+< distinct 'ea1e' ParseException at error 1
+> distinct 'ea1e' <><a1e> at [, a1e] 5
+< distinct 'sa1ea2' <><a1><a2> at [, a1, a2] 7
+> distinct 'sa1ea2' <sa1><a2> at [sa1, a2] 7
+< distinct 'ea1ea2' ParseException at error 1
+> distinct 'ea1ea2' <><a1ea2> at [, a1ea2] 7
+< distinct 'ea1ea2e' ParseException at error 1
+> distinct 'ea1ea2e' <><a1ea2e> at [, a1ea2e] 8
+< distinct 'sa1sa2ea3' <sa1sa2><a3> at [sa1sa2, a3] 10
+> distinct 'sa1sa2ea3' <><a1sa2><a3> at [, a1sa2, a3] 10
+< distinct 'sa1sa2ea3s' <sa1sa2><a3s> at [sa1sa2, a3s] 11
+> distinct 'sa1sa2ea3s' <><a1sa2><a3s> at [, a1sa2, a3s] 11
+< distinct 'a1sa2ea3m' ParseException at error 1
+> distinct 'a1sa2ea3m' <a1><a2><a3m> at [a1, a2, a3m] 10
+< distinct 'ma1sa2ea3m' ParseException at error 1
+> distinct 'ma1sa2ea3m' <ma1><a2><a3m> at [ma1, a2, a3m] 11
+< distinct 'sa1sa2ma3ea4' ParseException at error 1
+> distinct 'sa1sa2ma3ea4' <><a1sa2><a3><a4> at [, a1sa2, a3, a4] 13
+< distinct 'sa1sa2ma3ea4s' ParseException at error 1
+> distinct 'sa1sa2ma3ea4s' <><a1sa2><a3><a4s> at [, a1sa2, a3, a4s] 14
+< distinct 'a1sa2ma3ea4m' ParseException at error 1
+> distinct 'a1sa2ma3ea4m' <a1><a2><a3><a4m> at [a1, a2, a3, a4m] 13
+< distinct 'ma1sa2ma3ea4m' ParseException at error 1
+> distinct 'ma1sa2ma3ea4m' <ma1><a2><a3><a4m> at [ma1, a2, a3, a4m] 14
+< middle is end 'ee' ParseException at error 1
+> middle is end 'ee' <><e> at [, e] 3
+< middle is end 'ea1e' ParseException at error 1
+> middle is end 'ea1e' <><a1e> at [, a1e] 5
+< middle is end 'sa1ea2' <><a1><a2> at [, a1, a2] 7
+> middle is end 'sa1ea2' <sa1><a2> at [sa1, a2] 7
+< middle is end 'ea1ea2' ParseException at error 1
+> middle is end 'ea1ea2' <><a1ea2> at [, a1ea2] 7
+< middle is end 'ea1ea2e' ParseException at error 1
+> middle is end 'ea1ea2e' <><a1ea2e> at [, a1ea2e] 8
+< middle is end 'sa1sa2ea3' <sa1sa2><a3> at [sa1sa2, a3] 10
+> middle is end 'sa1sa2ea3' <><a1sa2><a3> at [, a1sa2, a3] 10
+< middle is end 'sa1sa2ea3s' <sa1sa2><a3s> at [sa1sa2, a3s] 11
+> middle is end 'sa1sa2ea3s' <><a1sa2><a3s> at [, a1sa2, a3s] 11
+< middle is end 'a1sa2ea3e' <a1><a2><a3><> at [a1, a2, a3, ] 10
+> middle is end 'a1sa2ea3e' <a1><a2><a3e> at [a1, a2, a3e] 10
+< middle is end 'ea1sa2ea3e' ParseException at error 1
+> middle is end 'ea1sa2ea3e' <ea1><a2><a3e> at [ea1, a2, a3e] 11
+< middle is end 'a1sa2eea3' <a1><a2><><a3> at [a1, a2, , a3] 10
+> middle is end 'a1sa2eea3' <a1><a2><ea3> at [a1, a2, ea3] 10
+< middle is end 'sa1sa2ea3ea4' ParseException at error 1
+> middle is end 'sa1sa2ea3ea4' <><a1sa2><a3><a4> at [, a1sa2, a3, a4] 13
+< middle is end 'sa1sa2ea3ea4s' ParseException at error 1
+> middle is end 'sa1sa2ea3ea4s' <><a1sa2><a3><a4s> at [, a1sa2, a3, a4s] 14
+< middle is end 'a1sa2ea3ea4e' <a1><a2><a3><a4><> at [a1, a2, a3, a4, ] 13
+> middle is end 'a1sa2ea3ea4e' <a1><a2><a3><a4e> at [a1, a2, a3, a4e] 13
+< middle is end 'ea1sa2ea3ea4e' ParseException at error 1
+> middle is end 'ea1sa2ea3ea4e' <ea1><a2><a3><a4e> at [ea1, a2, a3, a4e] 14
+< start is middle ';;' ParseException at error 1
+> start is middle ';;' <><;> at [, ;] 3
+< start is middle ';a1;' ParseException at error 1
+> start is middle ';a1;' <><a1;> at [, a1;] 5
+< start is middle ',a1;a2' <><a1><a2> at [, a1, a2] 7
+> start is middle ',a1;a2' <,a1><a2> at [,a1, a2] 7
+< start is middle ';a1;a2' ParseException at error 1
+> start is middle ';a1;a2' <><a1;a2> at [, a1;a2] 7
+< start is middle ';a1;a2;' ParseException at error 1
+> start is middle ';a1;a2;' <><a1;a2;> at [, a1;a2;] 8
+< start is middle ',a1,a2;a3' <><a1><a2><a3> at [, a1, a2, a3] 10
+> start is middle ',a1,a2;a3' <><a1,a2><a3> at [, a1,a2, a3] 10
+< start is middle 'a1,a2;a3,' ParseException at error 1
+> start is middle 'a1,a2;a3,' <a1><a2><a3,> at [a1, a2, a3,] 10
+< start is middle ',a1,a2;a3,' ParseException at error 1
+> start is middle ',a1,a2;a3,' <><a1,a2><a3,> at [, a1,a2, a3,] 11
+< start is middle ',a1,a2,a3;a4' <><a1><a2><a3><a4> at [, a1, a2, a3, a4] 13
+> start is middle ',a1,a2,a3;a4' <><a1><a2,a3><a4> at [, a1, a2,a3, a4] 13
+< start is middle 'a1,a2,a3;a4,' ParseException at error 1
+> start is middle 'a1,a2,a3;a4,' <a1><a2><a3><a4,> at [a1, a2, a3, a4,] 13
+< start is middle ',a1,a2,a3;a4,' ParseException at error 1
+> start is middle ',a1,a2,a3;a4,' <><a1><a2,a3><a4,> at [, a1, a2,a3, a4,] 14
+< start is end 'ss' <><><> at [, , ] 3
+> start is end 'ss' <><s> at [, s] 3
+< start is end 'sa1s' <><a1><> at [, a1, ] 5
+> start is end 'sa1s' <><a1s> at [, a1s] 5
+< start is end 'sa1sa2' <><a1><a2> at [, a1, a2] 7
+> start is end 'sa1sa2' <><a1sa2> at [, a1sa2] 7
+< start is end 'a1sa2s' <a1><a2><> at [a1, a2, ] 7
+> start is end 'a1sa2s' <a1><a2s> at [a1, a2s] 7
+< start is end 'sa1sa2s' ParseException at error 1
+> start is end 'sa1sa2s' <><a1sa2s> at [, a1sa2s] 8
+< start is end 'a1ssa2' <a1><><a2> at [a1, , a2] 7
+> start is end 'a1ssa2' <a1><sa2> at [a1, sa2] 7
+< start is end 'sa1sa2sa3' ParseException at error 1
+> start is end 'sa1sa2sa3' <><a1><a2sa3> at [, a1, a2sa3] 10
+< start is end 'sa1sa2sa3s' ParseException at error 1
+> start is end 'sa1sa2sa3s' <><a1><a2sa3s> at [, a1, a2sa3s] 11
+< start is end 'a1ssa2sa3' ParseException at error 1
+> start is end 'a1ssa2sa3' <a1><><a2sa3> at [a1, , a2sa3] 10
+< start is end 'a1sa2sa3m' ParseException at error 1
+> start is end 'a1sa2sa3m' <a1><a2><a3m> at [a1, a2, a3m] 10
+< start is end 'ma1sa2sa3m' ParseException at error 1
+> start is end 'ma1sa2sa3m' <ma1><a2><a3m> at [ma1, a2, a3m] 11
+< start is end 'sa1sa2ma3sa4' ParseException at error 1
+> start is end 'sa1sa2ma3sa4' <><a1sa2><a3><a4> at [, a1sa2, a3, a4] 13
+< start is end 'sa1sa2ma3sa4s' ParseException at error 1
+> start is end 'sa1sa2ma3sa4s' <><a1sa2><a3><a4s> at [, a1sa2, a3, a4s] 14
+< start is end 'a1ssa2ma3sa4' ParseException at error 1
+> start is end 'a1ssa2ma3sa4' <a1><sa2><a3><a4> at [a1, sa2, a3, a4] 13
+< start is end 'a1sa2ma3sa4m' ParseException at error 1
+> start is end 'a1sa2ma3sa4m' <a1><a2><a3><a4m> at [a1, a2, a3, a4m] 13
+< start is end 'ma1sa2ma3sa4m' ParseException at error 1
+> start is end 'ma1sa2ma3sa4m' <ma1><a2><a3><a4m> at [ma1, a2, a3, a4m] 14
+< all equal ',,' <><><> at [, , ] 3
+> all equal ',,' <><,> at [, ,] 3
+< all equal ',a1,' <><a1><> at [, a1, ] 5
+> all equal ',a1,' <><a1,> at [, a1,] 5
+< all equal ',a1,a2' <><a1><a2> at [, a1, a2] 7
+> all equal ',a1,a2' <><a1,a2> at [, a1,a2] 7
+< all equal 'a1,a2,' <a1><a2><> at [a1, a2, ] 7
+> all equal 'a1,a2,' <a1><a2,> at [a1, a2,] 7
+< all equal ',a1,a2,' <><a1><a2><> at [, a1, a2, ] 8
+> all equal ',a1,a2,' <><a1,a2,> at [, a1,a2,] 8
+< all equal 'a1,,a2' <a1><><a2> at [a1, , a2] 7
+> all equal 'a1,,a2' <a1><,a2> at [a1, ,a2] 7
+< all equal ',a1,a2,a3' <><a1><a2><a3> at [, a1, a2, a3] 10
+> all equal ',a1,a2,a3' <><a1><a2,a3> at [, a1, a2,a3] 10
+< all equal 'a1,a2,a3,' <a1><a2><a3><> at [a1, a2, a3, ] 10
+> all equal 'a1,a2,a3,' <a1><a2><a3,> at [a1, a2, a3,] 10
+< all equal ',a1,a2,a3,' <><a1><a2><a3><> at [, a1, a2, a3, ] 11
+> all equal ',a1,a2,a3,' <><a1><a2,a3,> at [, a1, a2,a3,] 11
+< all equal ',a1,a2,a3,a4' <><a1><a2><a3><a4> at [, a1, a2, a3, a4] 13
+> all equal ',a1,a2,a3,a4' <><a1><a2><a3,a4> at [, a1, a2, a3,a4] 13
+< all equal 'a1,a2,a3,a4,' <a1><a2><a3><a4><> at [a1, a2, a3, a4, ] 13
+> all equal 'a1,a2,a3,a4,' <a1><a2><a3><a4,> at [a1, a2, a3, a4,] 13
+< all equal ',a1,a2,a3,a4,' <><a1><a2><a3><a4><> at [, a1, a2, a3, a4, ] 14
+> all equal ',a1,a2,a3,a4,' <><a1><a2><a3,a4,> at [, a1, a2, a3,a4,] 14
+< words ': ' ParseException at error 1
+> words ': ' <: > at [: ] 3
+< words ': : ' ParseException at error 1
+> words ': : ' <: : > at [: : ] 5
+< words ': a1' ParseException at error 1
+> words ': a1' <: a1> at [: a1] 5
+< words 'a1: ' ParseException at error 1
+> words 'a1: ' <a1: > at [a1: ] 5
+< words ': a1: ' ParseException at error 1
+> words ': a1: ' <: a1: > at [: a1: ] 7
+< words '; ' ParseException at error 1
+> words '; ' <; > at [; ] 3
+< words '; ; ' ParseException at error 1
+> words '; ; ' <; ; > at [; ; ] 5
+< words '; a1' ParseException at error 1
+> words '; a1' <; a1> at [; a1] 5
+< words 'a1; ' ParseException at error 1
+> words 'a1; ' <a1; > at [a1; ] 5
+< words '; a1; ' ParseException at error 1
+> words '; a1; ' <; a1; > at [; a1; ] 7
+< words ' &  & ' ParseException at error 1
+> words ' &  & ' <>< & > at [,  & ] 7
+< words ' & a1 & ' ParseException at error 1
+> words ' & a1 & ' <><a1 & > at [, a1 & ] 9
+< words ': a1 & a2' <><a1><a2> at [, a1, a2] 10
+> words ': a1 & a2' <: a1><a2> at [: a1, a2] 10
+< words 'a1 & a2: ' ParseException at error 1
+> words 'a1 & a2: ' <a1><a2: > at [a1, a2: ] 10
+< words ': a1 & a2: ' ParseException at error 1
+> words ': a1 & a2: ' <: a1><a2: > at [: a1, a2: ] 12
+< words '; a1 & a2' ParseException at error 1
+> words '; a1 & a2' <; a1><a2> at [; a1, a2] 10
+< words 'a1 & a2; ' ParseException at error 1
+> words 'a1 & a2; ' <a1><a2; > at [a1, a2; ] 10
+< words '; a1 & a2; ' ParseException at error 1
+> words '; a1 & a2; ' <; a1><a2; > at [; a1, a2; ] 12
+< words ' & a1 & a2' ParseException at error 1
+> words ' & a1 & a2' <><a1 & a2> at [, a1 & a2] 11
+< words 'a1 & a2 & ' ParseException at error 1
+> words 'a1 & a2 & ' <a1><a2 & > at [a1, a2 & ] 11
+< words ' & a1 & a2 & ' ParseException at error 1
+> words ' & a1 & a2 & ' <><a1 & a2 & > at [, a1 & a2 & ] 14
+< words 'a1 &  & a2' ParseException at error 1
+> words 'a1 &  & a2' <a1>< & a2> at [a1,  & a2] 11
+< words ': a1: a2 & a3' ParseException at error 1
+> words ': a1: a2 & a3' <><a1: a2><a3> at [, a1: a2, a3] 14
+< words 'a1: a2 & a3: ' ParseException at error 1
+> words 'a1: a2 & a3: ' <a1><a2><a3: > at [a1, a2, a3: ] 14
+< words ': a1: a2 & a3: ' ParseException at error 1
+> words ': a1: a2 & a3: ' <><a1: a2><a3: > at [, a1: a2, a3: ] 16
+< words 'a1: : a2 & a3' ParseException at error 1
+> words 'a1: : a2 & a3' <a1><: a2><a3> at [a1, : a2, a3] 14
+< words '; a1: a2 & a3' ParseException at error 1
+> words '; a1: a2 & a3' <; a1><a2><a3> at [; a1, a2, a3] 14
+< words 'a1: a2 & a3; ' ParseException at error 1
+> words 'a1: a2 & a3; ' <a1><a2><a3; > at [a1, a2, a3; ] 14
+< words '; a1: a2 & a3; ' ParseException at error 1
+> words '; a1: a2 & a3; ' <; a1><a2><a3; > at [; a1, a2, a3; ] 16
+< words ' & a1: a2 & a3' ParseException at error 1
+> words ' & a1: a2 & a3' < & a1><a2><a3> at [ & a1, a2, a3] 15
+< words 'a1: a2 & a3 & ' ParseException at error 1
+> words 'a1: a2 & a3 & ' <a1><a2><a3 & > at [a1, a2, a3 & ] 15
+< words ' & a1: a2 & a3 & ' ParseException at error 1
+> words ' & a1: a2 & a3 & ' < & a1><a2><a3 & > at [ & a1, a2, a3 & ] 18
+< words 'a1: a2 &  & a3' ParseException at error 1
+> words 'a1: a2 &  & a3' <a1><a2>< & a3> at [a1, a2,  & a3] 15
+< words ': a1: a2; a3 & a4' ParseException at error 1
+> words ': a1: a2; a3 & a4' <><a1: a2><a3><a4> at [, a1: a2, a3, a4] 18
+< words 'a1: a2; a3 & a4: ' ParseException at error 1
+> words 'a1: a2; a3 & a4: ' <a1><a2><a3><a4: > at [a1, a2, a3, a4: ] 18
+< words ': a1: a2; a3 & a4: ' ParseException at error 1
+> words ': a1: a2; a3 & a4: ' <><a1: a2><a3><a4: > at [, a1: a2, a3, a4: ] 20
+< words 'a1: : a2; a3 & a4' ParseException at error 1
+> words 'a1: : a2; a3 & a4' <a1><: a2><a3><a4> at [a1, : a2, a3, a4] 18
+< words '; a1: a2; a3 & a4' ParseException at error 1
+> words '; a1: a2; a3 & a4' <; a1><a2><a3><a4> at [; a1, a2, a3, a4] 18
+< words 'a1: a2; a3 & a4; ' ParseException at error 1
+> words 'a1: a2; a3 & a4; ' <a1><a2><a3><a4; > at [a1, a2, a3, a4; ] 18
+< words '; a1: a2; a3 & a4; ' ParseException at error 1
+> words '; a1: a2; a3 & a4; ' <; a1><a2><a3><a4; > at [; a1, a2, a3, a4; ] 20
+< words ' & a1: a2; a3 & a4' ParseException at error 1
+> words ' & a1: a2; a3 & a4' < & a1><a2><a3><a4> at [ & a1, a2, a3, a4] 19
+< words 'a1: a2; a3 & a4 & ' ParseException at error 1
+> words 'a1: a2; a3 & a4 & ' <a1><a2><a3><a4 & > at [a1, a2, a3, a4 & ] 19
+< words ' & a1: a2; a3 & a4 & ' ParseException at error 1
+> words ' & a1: a2; a3 & a4 & ' < & a1><a2><a3><a4 & > at [ & a1, a2, a3, a4 & ] 22
+< words 'a1: a2; a3 &  & a4' ParseException at error 1
+> words 'a1: a2; a3 &  & a4' <a1><a2><a3>< & a4> at [a1, a2, a3,  & a4] 19
+< sme 'sambmced' <><a><b><c><d> at [, a, b, c, d] 9
+> sme 'sambmced' <sambmc><d> at [sambmc, d] 9
+< sme 'sasbmcedx' ParseException at error 1
+> sme 'sasbmcedx' <><asb><c><dx> at [, asb, c, dx] 10
+< sme 'ssmea' ParseException at error 1
+> sme 'ssmea' <><a> at [, a] 6

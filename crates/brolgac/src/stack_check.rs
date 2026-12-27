@@ -263,7 +263,7 @@ impl<'a> Targets<'a> {
 
 /// Tarjan's algorithm, iterative. Returns the components with every component before the
 /// components that call into it, so callees come first. Edges to `None` are ignored.
-fn strongly_connected(edges: &[Vec<Option<usize>>]) -> Vec<Vec<usize>> {
+pub(crate) fn strongly_connected(edges: &[Vec<Option<usize>>]) -> Vec<Vec<usize>> {
     const UNSEEN: usize = usize::MAX;
     let n = edges.len();
     let mut order = vec![UNSEEN; n];

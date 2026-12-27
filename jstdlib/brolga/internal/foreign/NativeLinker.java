@@ -51,11 +51,11 @@ public final class NativeLinker implements Linker {
         boolean passable = true;
         MemoryLayout result = signature.result();
         if (result != null) {
-            passable = !check(result) && !(result instanceof AddressLayout);
+            passable = !check(result);
         }
         for (int i = 0; i < signature.arity(); i++) {
             MemoryLayout argument = signature.argument(i);
-            passable &= !check(argument) && !(argument instanceof AddressLayout);
+            passable &= !check(argument);
         }
         if (target instanceof DeclaresExceptions declaring) {
             throw new IllegalArgumentException(
@@ -71,15 +71,15 @@ public final class NativeLinker implements Linker {
         }
         if (!passable) {
             throw new UnsupportedOperationException(
-                    "brolgac does not pass addresses, structs or unions to a callback yet (#379): " + signature);
+                    "brolgac does not pass structs or unions to a callback yet (#379): " + signature);
         }
-        if (!(target instanceof Upcallable)) {
+        if (!(target instanceof Upcallable upcallable)) {
             throw new UnsupportedOperationException(
                     "brolgac makes callbacks only of handles of Java methods, not of C functions");
         }
         Lifetime lifetime = (Lifetime) arena.scope();
         lifetime.checkOpen();
-        long address = Upcalls.open(target, type.descriptorString());
+        long address = Upcalls.open(upcallable, signature);
         if (address == 0) {
             throw new OutOfMemoryError("Unable to make a callback stub");
         }

@@ -68,8 +68,8 @@ public class Thread implements Runnable {
     private long handle;
     private boolean interruptStatus;
     private UncaughtExceptionHandler handler;
-    /** This thread's {@code ThreadLocal} values, by index; null until it stores one. */
-    Object[] locals;
+    /** The inheritable thread locals this thread has a value in; null until it has one. */
+    ThreadLocal.Inheritance inheritance;
     /** What {@code LockSupport.getBlocker} returns. */
     private volatile Object parkBlocker;
 
@@ -150,9 +150,9 @@ public class Thread implements Runnable {
     }
 
     private void inheritLocals(Thread parent) {
-        Object[] values = parent.locals;
-        if (values != null) {
-            locals = ThreadLocal.inherited(values);
+        ThreadLocal.Inheritance listed = parent.inheritance;
+        if (listed != null) {
+            inheritance = listed.child(parent);
         }
     }
 
@@ -271,11 +271,19 @@ public class Thread implements Runnable {
     /** Runs a started thread. The runtime calls it on the thread's own task. */
     private static void __jrtRun(Thread thread) {
         try {
+            thread.startInheritance();
             thread.run();
         } catch (Throwable thrown) {
             thread.dispatchUncaught(thrown);
         }
         thread.exit();
+    }
+
+    /** Stores what this thread inherited, on the thread itself before anything else runs on it. */
+    private void startInheritance() {
+        if (inheritance != null) {
+            inheritance.start(this);
+        }
     }
 
     /**
@@ -709,6 +717,11 @@ public class Thread implements Runnable {
         @Override
         public void dispatchUncaught(Thread thread, Throwable thrown) {
             thread.dispatchUncaught(thrown);
+        }
+
+        @Override
+        public void startInheritance(Thread hook) {
+            hook.startInheritance();
         }
 
         @Override

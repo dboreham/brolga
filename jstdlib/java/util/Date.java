@@ -65,6 +65,11 @@ public class Date implements Serializable, Cloneable, Comparable<Date> {
         this(parse(s));
     }
 
+    /** What {@code %t} reads a {@code Date} through. */
+    Calendar __jrtCalendar() {
+        return Calendar.__jrtOfMillis(getTime());
+    }
+
     @Override
     public Object clone() {
         try {

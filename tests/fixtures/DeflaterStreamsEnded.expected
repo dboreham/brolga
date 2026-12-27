@@ -1,0 +1,170 @@
+deflater own checked finish: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater own checked finish busy: [write] SINK END GONE closed ended [write(int)] SINK END GONE closed ended [write nothing] SINK END GONE closed ended [finish] SINK GONE GONE closed ended [flush] SINK GONE GONE closed ended [close] SINK GONE ok closed ended
+deflater own checked close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater own checked close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK GONE ok closed ended [flush] SINK GONE ok closed ended [close] SINK ok ok closed ended
+deflater own checked target close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater own checked target close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater own unchecked finish: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater own unchecked finish busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater own unchecked close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater own unchecked close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK GONE ok closed ended [flush] SINK GONE ok closed ended [close] SINK ok ok closed ended
+deflater own unchecked target close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater own unchecked target close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+deflater given 1 checked finish: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 checked finish busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 checked close: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 checked close busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 checked target close: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 checked target close busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 unchecked finish: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 unchecked finish busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 unchecked close: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 unchecked close busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 unchecked target close: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 1 unchecked target close busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 checked finish: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 checked finish busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 checked close: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 checked close busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 checked target close: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 checked target close busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 unchecked finish: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 unchecked finish busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 unchecked close: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 unchecked close busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 unchecked target close: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+deflater given 512 unchecked target close busy: [write] SINK END ok closed live [write(int)] SINK END ok closed live [write nothing] SINK END ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+gzip 1 checked finish: [write] SINK END GONE closed ended [write(int)] SINK END GONE closed ended [write nothing] SINK END GONE closed ended [finish] SINK GONE GONE closed ended [flush] SINK GONE GONE closed ended [close] SINK GONE ok closed ended
+gzip 1 checked finish busy: [write] SINK END GONE closed ended [write(int)] SINK END GONE closed ended [write nothing] SINK END GONE closed ended [finish] SINK GONE GONE closed ended [flush] SINK GONE GONE closed ended [close] SINK GONE ok closed ended
+gzip 1 checked close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK GONE ok closed ended [flush] SINK GONE ok closed ended [close] SINK ok ok closed ended
+gzip 1 checked close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK GONE ok closed ended [flush] SINK GONE ok closed ended [close] SINK ok ok closed ended
+gzip 1 checked target close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 1 checked target close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 1 unchecked finish: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 1 unchecked finish busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 1 unchecked close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK GONE ok closed ended [flush] SINK GONE ok closed ended [close] SINK ok ok closed ended
+gzip 1 unchecked close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK GONE ok closed ended [flush] SINK GONE ok closed ended [close] SINK ok ok closed ended
+gzip 1 unchecked target close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 1 unchecked target close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 checked finish: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 checked finish busy: [write] SINK END GONE closed ended [write(int)] SINK END GONE closed ended [write nothing] SINK END GONE closed ended [finish] SINK GONE GONE closed ended [flush] SINK GONE GONE closed ended [close] SINK GONE ok closed ended
+gzip 512 checked close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 checked close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK GONE ok closed ended [flush] SINK GONE ok closed ended [close] SINK ok ok closed ended
+gzip 512 checked target close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 checked target close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 unchecked finish: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 unchecked finish busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 unchecked close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 unchecked close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK GONE ok closed ended [flush] SINK GONE ok closed ended [close] SINK ok ok closed ended
+gzip 512 unchecked target close: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+gzip 512 unchecked target close busy: [write] SINK END ok closed ended [write(int)] SINK END ok closed ended [write nothing] SINK END ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+inflater own checked finish: [write] ok ok ok closed ended [write(int)] ok ok ok closed ended [write nothing] ok ok ok closed ended [finish] ok ok ok closed ended [flush] ok ok ok closed ended [close] ok ok ok closed ended
+inflater own checked finish busy: [write] SINK ok ok closed ended [write(int)] SINK ok ok closed ended [write nothing] SINK ok ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+inflater own checked close: [write] ok SHUT ok closed ended [write(int)] ok SHUT ok closed ended [write nothing] ok SHUT ok closed ended [finish] ok SHUT ok closed ended [flush] ok SHUT ok closed ended [close] ok ok ok closed ended
+inflater own checked close busy: [write] SINK SHUT ok closed ended [write(int)] SINK SHUT ok closed ended [write nothing] SINK SHUT ok closed ended [finish] SINK SHUT ok closed ended [flush] SINK SHUT ok closed ended [close] SINK ok ok closed ended
+inflater own checked target close: [write] SINK GONE GONE closed ended [write(int)] SINK GONE GONE closed ended [write nothing] SINK ok ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+inflater own checked target close busy: [write] SINK GONE ok closed ended [write(int)] SINK GONE ok closed ended [write nothing] SINK ok ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+inflater own unchecked finish: [write] ok ok ok closed ended [write(int)] ok ok ok closed ended [write nothing] ok ok ok closed ended [finish] ok ok ok closed ended [flush] ok ok ok closed ended [close] ok ok ok closed ended
+inflater own unchecked finish busy: [write] SINK ok ok closed ended [write(int)] SINK ok ok closed ended [write nothing] SINK ok ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+inflater own unchecked close: [write] ok SHUT ok closed ended [write(int)] ok SHUT ok closed ended [write nothing] ok SHUT ok closed ended [finish] ok SHUT ok closed ended [flush] ok SHUT ok closed ended [close] ok ok ok closed ended
+inflater own unchecked close busy: [write] SINK SHUT ok closed ended [write(int)] SINK SHUT ok closed ended [write nothing] SINK SHUT ok closed ended [finish] SINK SHUT ok closed ended [flush] SINK SHUT ok closed ended [close] SINK ok ok closed ended
+inflater own unchecked target close: [write] SINK GONE GONE closed ended [write(int)] SINK GONE GONE closed ended [write nothing] SINK ok ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+inflater own unchecked target close busy: [write] SINK GONE ok closed ended [write(int)] SINK GONE ok closed ended [write nothing] SINK ok ok closed ended [finish] SINK ok ok closed ended [flush] SINK ok ok closed ended [close] SINK ok ok closed ended
+inflater given checked finish: [write] ok ok ok closed live [write(int)] ok ok ok closed live [write nothing] ok ok ok closed live [finish] ok ok ok closed live [flush] ok ok ok closed live [close] ok ok ok closed live
+inflater given checked finish busy: [write] SINK ok ok closed live [write(int)] SINK ok ok closed live [write nothing] SINK ok ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+inflater given checked close: [write] ok SHUT ok closed live [write(int)] ok SHUT ok closed live [write nothing] ok SHUT ok closed live [finish] ok SHUT ok closed live [flush] ok SHUT ok closed live [close] ok ok ok closed live
+inflater given checked close busy: [write] SINK SHUT ok closed live [write(int)] SINK SHUT ok closed live [write nothing] SINK SHUT ok closed live [finish] SINK SHUT ok closed live [flush] SINK SHUT ok closed live [close] SINK ok ok closed live
+inflater given checked target close: [write] SINK ok ok closed live [write(int)] SINK ok ok closed live [write nothing] SINK ok ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+inflater given checked target close busy: [write] SINK ok ok closed live [write(int)] SINK ok ok closed live [write nothing] SINK ok ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+inflater given unchecked finish: [write] ok ok ok closed live [write(int)] ok ok ok closed live [write nothing] ok ok ok closed live [finish] ok ok ok closed live [flush] ok ok ok closed live [close] ok ok ok closed live
+inflater given unchecked finish busy: [write] SINK ok ok closed live [write(int)] SINK ok ok closed live [write nothing] SINK ok ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+inflater given unchecked close: [write] ok SHUT ok closed live [write(int)] ok SHUT ok closed live [write nothing] ok SHUT ok closed live [finish] ok SHUT ok closed live [flush] ok SHUT ok closed live [close] ok ok ok closed live
+inflater given unchecked close busy: [write] SINK SHUT ok closed live [write(int)] SINK SHUT ok closed live [write nothing] SINK SHUT ok closed live [finish] SINK SHUT ok closed live [flush] SINK SHUT ok closed live [close] SINK ok ok closed live
+inflater given unchecked target close: [write] SINK ok ok closed live [write(int)] SINK ok ok closed live [write nothing] SINK ok ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+inflater given unchecked target close busy: [write] SINK ok ok closed live [write(int)] SINK ok ok closed live [write nothing] SINK ok ok closed live [finish] SINK ok ok closed live [flush] SINK ok ok closed live [close] SINK ok ok closed live
+== driven by the program
+write: END open
+write fed: END open
+write(int): END open
+write(int) fed: END open
+finish: ok open
+finish fed: END open
+flush: ok open
+flush fed: ok open
+close: ok closed
+close fed: END closed
+== writable again after a reset
+ok, END, ok, ok
+SINK, END, ok, ok
+== reading from a driven compressor
+own before reading no data left, read(): [false] byte byte, to the end 3 then -1, again -1, close ok
+own before reading no data left, read(b): [false] 5 -1, to the end 0 then -1, again -1, close ok
+own before reading no data left, read(b,off,len): [false] 5 -1, to the end 0 then -1, again -1, close ok
+own before reading no data left, skip: [false] 5 0, to the end 0 then -1, again -1, close ok
+own before reading no data left, available: [false] 1 1, to the end 5 then -1, again -1, close ok
+own before reading no data left, transferTo: [false] 5 0, to the end 0 then -1, again -1, close ok
+own before reading no data left, readAllBytes: [false] 5 0, to the end 0 then -1, again -1, close ok
+own before reading data left, read(): [false] byte PAST, to the end 0 then PAST, again PAST, close ok
+own before reading data left, read(b): [false] 1 PAST, to the end 0 then PAST, again PAST, close ok
+own before reading data left, read(b,off,len): [false] 1 PAST, to the end 0 then PAST, again PAST, close ok
+own before reading data left, skip: [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+own before reading data left, available: [false] 1 1, to the end 1 then PAST, again PAST, close ok
+own before reading data left, transferTo: [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+own before reading data left, readAllBytes: [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+own between reads no data left, read(): first byte [false] byte byte, to the end 7 then -1, again -1, close ok
+own between reads no data left, read(b): first byte [false] 9 -1, to the end 0 then -1, again -1, close ok
+own between reads no data left, read(b,off,len): first byte [false] 9 -1, to the end 0 then -1, again -1, close ok
+own between reads no data left, skip: first byte [false] 9 0, to the end 0 then -1, again -1, close ok
+own between reads no data left, available: first byte [false] 1 1, to the end 9 then -1, again -1, close ok
+own between reads no data left, transferTo: first byte [false] 9 0, to the end 0 then -1, again -1, close ok
+own between reads no data left, readAllBytes: first byte [false] 9 0, to the end 0 then -1, again -1, close ok
+own between reads data left, read(): first byte [false] byte byte, to the end 513 then PAST, again PAST, close ok
+own between reads data left, read(b): first byte [false] 515 PAST, to the end 0 then PAST, again PAST, close ok
+own between reads data left, read(b,off,len): first byte [false] 40 40, to the end 435 then PAST, again PAST, close ok
+own between reads data left, skip: first byte [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+own between reads data left, available: first byte [false] 1 1, to the end 515 then PAST, again PAST, close ok
+own between reads data left, transferTo: first byte [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+own between reads data left, readAllBytes: first byte [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+given before reading no data left, read(): [false] byte byte, to the end 3 then -1, again -1, close ok
+given before reading no data left, read(b): [false] 5 -1, to the end 0 then -1, again -1, close ok
+given before reading no data left, read(b,off,len): [false] 5 -1, to the end 0 then -1, again -1, close ok
+given before reading no data left, skip: [false] 5 0, to the end 0 then -1, again -1, close ok
+given before reading no data left, available: [false] 1 1, to the end 5 then -1, again -1, close ok
+given before reading no data left, transferTo: [false] 5 0, to the end 0 then -1, again -1, close ok
+given before reading no data left, readAllBytes: [false] 5 0, to the end 0 then -1, again -1, close ok
+given before reading data left, read(): [false] byte PAST, to the end 0 then PAST, again PAST, close ok
+given before reading data left, read(b): [false] 1 PAST, to the end 0 then PAST, again PAST, close ok
+given before reading data left, read(b,off,len): [false] 1 PAST, to the end 0 then PAST, again PAST, close ok
+given before reading data left, skip: [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+given before reading data left, available: [false] 1 1, to the end 1 then PAST, again PAST, close ok
+given before reading data left, transferTo: [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+given before reading data left, readAllBytes: [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+given between reads no data left, read(): first byte [false] byte byte, to the end 7 then -1, again -1, close ok
+given between reads no data left, read(b): first byte [false] 9 -1, to the end 0 then -1, again -1, close ok
+given between reads no data left, read(b,off,len): first byte [false] 9 -1, to the end 0 then -1, again -1, close ok
+given between reads no data left, skip: first byte [false] 9 0, to the end 0 then -1, again -1, close ok
+given between reads no data left, available: first byte [false] 1 1, to the end 9 then -1, again -1, close ok
+given between reads no data left, transferTo: first byte [false] 9 0, to the end 0 then -1, again -1, close ok
+given between reads no data left, readAllBytes: first byte [false] 9 0, to the end 0 then -1, again -1, close ok
+given between reads data left, read(): first byte [false] byte byte, to the end 14 then PAST, again PAST, close ok
+given between reads data left, read(b): first byte [false] 16 PAST, to the end 0 then PAST, again PAST, close ok
+given between reads data left, read(b,off,len): first byte [false] 16 PAST, to the end 0 then PAST, again PAST, close ok
+given between reads data left, skip: first byte [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+given between reads data left, available: first byte [false] 1 1, to the end 16 then PAST, again PAST, close ok
+given between reads data left, transferTo: first byte [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+given between reads data left, readAllBytes: first byte [false] PAST PAST, to the end 0 then PAST, again PAST, close ok
+fed by the program, read(): byte, to the end 0 then PAST, again PAST, close ok
+fed by the program, read(b): 1, to the end 0 then PAST, again PAST, close ok
+fed by the program, read(b,off,len): 1, to the end 0 then PAST, again PAST, close ok
+fed by the program, skip: PAST, to the end 0 then PAST, again PAST, close ok
+fed by the program, available: 1, to the end 1 then PAST, again PAST, close ok
+fed by the program, transferTo: PAST, to the end 0 then PAST, again PAST, close ok
+fed by the program, readAllBytes: PAST, to the end 0 then PAST, again PAST, close ok
+more after the end, read(): byte, to the end 106 then PAST, again PAST, close ok
+more after the end, read(b): 111, to the end 0 then -1, again -1, close ok
+more after the end, read(b,off,len): 40, to the end 67 then PAST, again PAST, close ok
+more after the end, skip: 111, to the end 0 then -1, again -1, close ok
+more after the end, available: 1, to the end 107 then PAST, again PAST, close ok
+more after the end, transferTo: 111, to the end 0 then -1, again -1, close ok
+more after the end, readAllBytes: 111, to the end 0 then -1, again -1, close ok
+shared: write ok, read ok, write END, write(int) END, finish ok, close ok

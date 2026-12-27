@@ -690,9 +690,12 @@ pub extern "C" fn jrt_fs_close(fd: i32) -> i32 {
     if shutdown::close(fd) < 0 { -errno() } else { 0 }
 }
 
-/// Moves the file position, as `lseek` does, and returns the new position.
+/// Moves the file position, as `lseek` does, and returns the new position. A relative seek leaves a
+/// device where it is, on macOS as on Linux.
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_fs_seek(fd: i32, offset: i64, whence: i32) -> i64 {
+    let stays = whence == 1 && offset != 0 && !crate::platform::seek_moves(fd);
+    let offset = if stays { 0 } else { offset };
     let whence = match whence {
         0 => libc::SEEK_SET,
         1 => libc::SEEK_CUR,

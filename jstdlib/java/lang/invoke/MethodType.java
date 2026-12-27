@@ -1,5 +1,6 @@
 package java.lang.invoke;
 
+import java.lang.constant.Constable;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
@@ -8,7 +9,8 @@ import java.util.Objects;
  * The return type and parameter types of a method handle. Equal types are one object, as the
  * documentation of {@code methodType} promises.
  */
-public final class MethodType implements java.io.Serializable {
+public final class MethodType implements Constable, TypeDescriptor.OfMethod<Class<?>, MethodType>,
+        java.io.Serializable {
     /** The most argument slots the parameters of a type may take, a long or double taking two. */
     private static final int MOST_SLOTS = 255;
 
@@ -105,7 +107,10 @@ public final class MethodType implements java.io.Serializable {
     }
 
     public MethodType dropParameterTypes(int start, int end) {
-        Objects.checkFromToIndex(start, end, parameters.length);
+        // The message is the JVM's (MethodTypeDrop).
+        if (start < 0 || start > end || end > parameters.length) {
+            throw new IndexOutOfBoundsException("start=" + start + " end=" + end);
+        }
         Class<?>[] kept = new Class<?>[parameters.length - (end - start)];
         System.arraycopy(parameters, 0, kept, 0, start);
         System.arraycopy(parameters, end, kept, start, parameters.length - end);

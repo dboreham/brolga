@@ -833,6 +833,16 @@ fn lambda_without_class(
     Ok(FindingKind::LambdaNonInterface { class })
 }
 
+/// Whether the implementation handle of the lambda site at `cp_idx` names its owner with an
+/// `InterfaceMethodref`.
+pub(crate) fn handle_names_interface(cf: &ClassFile, cp_idx: u16) -> Result<bool, FrontendError> {
+    let cp = &cf.constant_pool;
+    let (&bsm_idx, _) = cp.try_get_invoke_dynamic(cp_idx)?;
+    let handle = bootstrap_methods(cf)[usize::from(bsm_idx)].arguments[1];
+    let (_, &reference) = cp.try_get_method_handle(handle)?;
+    Ok(cp.try_get_interface_method_ref(reference).is_ok())
+}
+
 /// Checks that the implementation handle names its owner with the constant pool entry that fits
 /// it, an interface method reference for an interface and a method reference for a class.
 fn check_owner_reference(
@@ -841,11 +851,7 @@ fn check_owner_reference(
     lambda: &SynthesizedLambda,
     metadata: &ProgramMetadata,
 ) -> Result<(), FrontendError> {
-    let cp = &cf.constant_pool;
-    let (&bsm_idx, _) = cp.try_get_invoke_dynamic(cp_idx)?;
-    let handle = bootstrap_methods(cf)[usize::from(bsm_idx)].arguments[1];
-    let (_, &reference) = cp.try_get_method_handle(handle)?;
-    let names_interface = cp.try_get_interface_method_ref(reference).is_ok();
+    let names_interface = handle_names_interface(cf, cp_idx)?;
     match metadata.get(&lambda.impl_owner) {
         Some(owner) if owner.is_interface != names_interface => {
             let mismatch = if owner.is_interface {

@@ -10,8 +10,8 @@ use std::{
 
 use brolga_frontend::{
     CallKind, CheckedClassInfo, CheckedMethodInfo, Finding, FindingCategory, FindingKind,
-    FindingLocation, LiftedProgram, MethodId, lift_program_bytes_for_check_with_stdlib,
-    mangle_method_symbol,
+    FindingLocation, KnownFacts, LiftedProgram, MethodId, lift_program_bytes_for_check_with_stdlib,
+    mangle_method_symbol, shown_name,
 };
 use pliron::context::Context;
 use serde::Serialize;
@@ -259,7 +259,13 @@ pub fn check_program_bytes_with_stdlib(
     program_binaries: &[Vec<u8>],
     stdlib_binaries: &[Vec<u8>],
 ) -> Result<CheckReport, CompilerError> {
-    check_program(program_binaries, stdlib_binaries, None, false, None, None)
+    check_program(
+        program_binaries,
+        KnownFacts::default(),
+        stdlib_binaries,
+        None,
+        CheckSections::default(),
+    )
 }
 
 /// Checks only what can execute from `entry_class`'s `main`. A program whose reachable check is
@@ -272,11 +278,10 @@ pub fn check_reachable_program_bytes_with_stdlib(
 ) -> Result<CheckReport, CompilerError> {
     check_program(
         program_binaries,
+        KnownFacts::default(),
         stdlib_binaries,
         Some(entry_class),
-        false,
-        None,
-        None,
+        CheckSections::default(),
     )
 }
 
@@ -291,11 +296,13 @@ pub fn check_reachable_program_performance_with_stdlib(
 ) -> Result<CheckReport, CompilerError> {
     check_program(
         program_binaries,
+        KnownFacts::default(),
         stdlib_binaries,
         Some(entry_class),
-        true,
-        None,
-        None,
+        CheckSections {
+            performance: true,
+            ..CheckSections::default()
+        },
     )
 }
 
@@ -309,11 +316,13 @@ pub fn check_reachable_program_exceptions_with_stdlib(
 ) -> Result<CheckReport, CompilerError> {
     check_program(
         program_binaries,
+        KnownFacts::default(),
         stdlib_binaries,
         Some(entry_class),
-        false,
-        Some(scope),
-        None,
+        CheckSections {
+            exceptions: Some(scope),
+            ..CheckSections::default()
+        },
     )
 }
 
@@ -321,6 +330,7 @@ pub fn check_reachable_program_exceptions_with_stdlib(
 /// finding reports, and with `why`, the chain to its target class or package (`--why`).
 pub fn check_reachable_program_with_options_with_stdlib(
     program_binaries: &[Vec<u8>],
+    known: KnownFacts,
     stdlib_binaries: &[Vec<u8>],
     entry_class: &str,
     performance: bool,
@@ -329,37 +339,85 @@ pub fn check_reachable_program_with_options_with_stdlib(
 ) -> Result<CheckReport, CompilerError> {
     check_program(
         program_binaries,
+        known,
         stdlib_binaries,
         Some(entry_class),
-        performance,
-        exceptions,
-        why,
+        CheckSections {
+            performance,
+            exceptions,
+            why,
+            resources: None,
+        },
+    )
+}
+
+/// What a check reports beside its findings.
+#[derive(Clone, Copy, Default)]
+pub struct CheckSections<'a> {
+    pub performance: bool,
+    pub exceptions: Option<ExceptionCheckScope>,
+    /// The chain to a class or package, for `--why`.
+    pub why: Option<&'a crate::why::WhyRequest>,
+    /// The class path resources that a compile would embed.
+    pub resources: Option<crate::Resources<'a>>,
+}
+
+/// Checks what can execute from `entry_class`'s `main`, and adds `sections` from the same lifted
+/// program.
+pub fn check_reachable_program_with_sections(
+    program_binaries: &[Vec<u8>],
+    known: KnownFacts,
+    stdlib_binaries: &[Vec<u8>],
+    entry_class: &str,
+    sections: CheckSections<'_>,
+) -> Result<CheckReport, CompilerError> {
+    check_program(
+        program_binaries,
+        known,
+        stdlib_binaries,
+        Some(entry_class),
+        sections,
     )
 }
 
 fn check_program(
     program_binaries: &[Vec<u8>],
+    known: KnownFacts,
     stdlib_binaries: &[Vec<u8>],
     entry_class: Option<&str>,
-    performance: bool,
-    exceptions_scope: Option<ExceptionCheckScope>,
-    why: Option<&crate::why::WhyRequest>,
+    CheckSections {
+        performance,
+        exceptions: exceptions_scope,
+        why,
+        resources,
+    }: CheckSections<'_>,
 ) -> Result<CheckReport, CompilerError> {
     let mut ctx = Context::new();
     let mut lifted = lift_program_bytes_for_check_with_stdlib(
         &mut ctx,
         program_binaries,
+        known,
         stdlib_binaries,
         entry_class,
     )?;
     crate::lowering::bind_runtime_natives(&mut lifted.metadata);
     let mut layout = ProgramLayout::build_classes(&lifted.metadata);
     // With an entry class, the analysis lifts each body it reaches, as a compile does.
+    let mut resource_plan = None;
     let reach = match entry_class {
         Some(_) => {
-            let mut reach = reach::analyze(&mut ctx, &mut lifted, &layout, why.is_some())?;
+            let mut reach = reach::analyze(
+                &mut ctx,
+                &mut lifted,
+                &layout,
+                crate::platform::host(),
+                why.is_some(),
+            )?;
             lifted.finish_lifting(&mut ctx)?;
             reach::prune(&mut ctx, &lifted, &reach);
+            resource_plan = resources.map(|resources| {
+                crate::resources::plan(resources, &crate::resources::lookups(&ctx, &lifted))
+            });
             reach.class_init = class_init::plan(&ctx, lifted.module, &lifted.metadata, &reach);
             class_init::elide_guards(
                 &mut ctx,
@@ -375,6 +433,10 @@ fn check_program(
         &lifted.metadata,
         &crate::layout::array_types_in(&ctx, lifted.module),
     );
+    let finalizer_warnings = reach.as_ref().map_or_else(Vec::new, |reach| {
+        lifted.finalizer_warnings(&reach.instantiated)
+    });
+    lifted.release_class_files();
     let is_library = lifted.library_classes();
     let native_dispatch = match entry_class {
         // Reachability analysis reports these for the calls it reaches.
@@ -439,9 +501,8 @@ fn check_program(
             ClassGroup::Program
         }
     });
-    if let Some(reach) = &reach {
-        report.class_path_findings = lifted.finalizer_warnings(&reach.instantiated);
-    }
+    report.class_path_findings = finalizer_warnings;
+    report.resources = resource_plan;
     report.performance = performance;
     report.hierarchy = hierarchy;
     report.exceptions = exceptions;
@@ -685,11 +746,23 @@ pub fn build_check_report(
             .copied()
             .expect("every checked class must be classified");
 
+        // Findings are located by the shown name, under which a variant and the method it
+        // stands in for are one.
         let mut sorted_methods = cls.methods.clone();
+        for method in &mut sorted_methods {
+            method.name = shown_name(&cls.name, &method.name).to_owned();
+        }
         sorted_methods.sort_by(|a, b| {
             a.name
                 .cmp(&b.name)
                 .then_with(|| a.descriptor.cmp(&b.descriptor))
+        });
+        sorted_methods.dedup_by(|later, kept| {
+            let same = (&later.name, &later.descriptor) == (&kept.name, &kept.descriptor);
+            if same {
+                kept.partially_analyzed |= later.partially_analyzed;
+            }
+            same
         });
 
         let mut method_reports = Vec::with_capacity(sorted_methods.len());

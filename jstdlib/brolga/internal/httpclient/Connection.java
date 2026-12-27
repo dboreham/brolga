@@ -1,0 +1,312 @@
+package brolga.internal.httpclient;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+import brolga.internal.ReadWait;
+import brolga.internal.SocksCheck;
+import brolga.internal.http.ByteSource;
+
+/**
+ * One connection. It is owned by the pool or by one exchange, which alone writes to it. A virtual
+ * thread of its own watches the socket while it is pooled and until the first byte of an answer,
+ * and ends there; from then to {@link #release}, which starts the next, the exchange reads.
+ *
+ * <p>The invariant: while the connection is {@code PARKED}, a byte leaves the socket only under
+ * {@code lock}, and whose it is, is decided in the same hold. So whoever holds the lock finds
+ * every byte that has arrived either still in the socket or accounted for in {@code state}.
+ */
+final class Connection implements Runnable, ByteSource {
+    /** The pool's: its thread reads, and what arrives for nobody ends the connection. */
+    private static final int PARKED = 0;
+    /** An answer has begun to arrive: the exchange reads. */
+    private static final int ANSWERING = 1;
+    /** The peer ended the stream or a read failed before an answer. */
+    private static final int ENDED = 2;
+
+    final Pool pool;
+    final String key;
+    final String label;
+    private final Socket socket = new Channel();
+    private InputStream input;
+    private OutputStream output;
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition changed = lock.newCondition();
+    private final byte[] buffer = new byte[16384];
+    private int from;
+    private int to;
+    private int state = PARKED;
+    /** Whether an exchange has it. */
+    private boolean taken = true;
+    /** Whether that exchange's request is going out, before which nothing can answer it. */
+    private boolean asked = true;
+    private boolean closed;
+    private IOException failure;
+    /** The selector was asked for the request, and is not asked again for its socket. */
+    private static final class Channel extends Socket implements SocksCheck.Direct {}
+
+    Connection(Pool pool, String key, String label) {
+        this.pool = pool;
+        this.key = key;
+        this.label = label;
+    }
+
+    /** Makes the socket, which takes a file descriptor. It can fail where no connect has been tried. */
+    void create() throws IOException {
+        socket.setTcpNoDelay(true);
+    }
+
+    /**
+     * Connects, after {@link #create}, and starts the reading thread. {@code timeout} is in
+     * milliseconds, 0 for none.
+     */
+    void open(InetAddress address, int port, int timeout) throws IOException {
+        socket.connect(new InetSocketAddress(address, port), timeout);
+        input = socket.getInputStream();
+        output = socket.getOutputStream();
+        Thread.ofVirtual().start(this);
+    }
+
+    @Override
+    public void run() {
+        try {
+            park();
+        } catch (IOException failed) {
+            lock.lock();
+            try {
+                state = ENDED;
+                failure = failed;
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+            close();
+        }
+    }
+
+    /** Watches until an answer begins or the connection is over. */
+    private void park() throws IOException {
+        while (true) {
+            lock.lock();
+            try {
+                if (closed) {
+                    return;
+                }
+                socket.setSoTimeout(taken ? 0 : pool.idleMillis);
+            } finally {
+                lock.unlock();
+            }
+            boolean idle = false;
+            try {
+                // Takes nothing, so it needs no lock.
+                ((ReadWait) input).awaitReadable();
+            } catch (SocketTimeoutException expired) {
+                idle = true;
+            }
+            lock.lock();
+            try {
+                if (closed) {
+                    return;
+                }
+                if (idle) {
+                    // Claimed while the time ran out: the next wait has no limit.
+                    if (taken) {
+                        continue;
+                    }
+                    state = ENDED;
+                } else if (!decide()) {
+                    continue;
+                }
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+            if (state == ENDED) {
+                close();
+            }
+            return;
+        }
+    }
+
+    /**
+     * Takes what has arrived and says whose it is. False when there was nothing after all.
+     */
+    private boolean decide() throws IOException {
+        if (!lock.isHeldByCurrentThread() || state != PARKED) {
+            throw new AssertionError("bytes leave a parked connection only under its lock");
+        }
+        // Readiness that proves empty must not hold the lock in a read.
+        socket.setSoTimeout(1);
+        int count;
+        try {
+            count = input.read(buffer, 0, buffer.length);
+        } catch (SocketTimeoutException nothing) {
+            return false;
+        }
+        if (!taken || !asked || count < 0) {
+            state = ENDED;
+        } else {
+            from = 0;
+            to = count;
+            state = ANSWERING;
+        }
+        return true;
+    }
+
+    /** Takes a pooled connection; false if it has ended meanwhile. */
+    boolean claim() {
+        lock.lock();
+        try {
+            if (closed || state != PARKED) {
+                return false;
+            }
+            taken = true;
+            asked = false;
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Marks the request as about to go out. False, with the connection ended, if a connection from
+     * the pool has had bytes or its end before that: they answer nothing (fixture
+     * {@code HttpClientStray}).
+     */
+    boolean ask() {
+        lock.lock();
+        try {
+            boolean early = false;
+            if (!asked) {
+                try {
+                    // Under the lock, by the class's invariant.
+                    early = input.available() > 0;
+                } catch (IOException failed) {
+                    early = true;
+                }
+            }
+            if (!early && !closed && state == PARKED) {
+                asked = true;
+                return true;
+            }
+        } finally {
+            lock.unlock();
+        }
+        close();
+        return false;
+    }
+
+    /** Waits for the first bytes of an answer; false if the stream ends instead. */
+    boolean awaitAnswer() throws IOException {
+        lock.lock();
+        try {
+            while (state == PARKED && !closed) {
+                changed.awaitUninterruptibly();
+            }
+            if (state == ANSWERING) {
+                // The idle time limit is the pool's and not the answer's.
+                socket.setSoTimeout(0);
+                return true;
+            }
+            if (failure != null) {
+                throw failure;
+            }
+            return false;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Gives the connection back, after a whole answer was read and a whole request written. Bytes
+     * past the answer are never the next one's: they end the connection.
+     */
+    void release() {
+        boolean extra;
+        try {
+            extra = from < to || input.available() > 0;
+        } catch (IOException failed) {
+            extra = true;
+        }
+        Connection dropped = this;
+        lock.lock();
+        try {
+            if (!extra && !closed) {
+                from = to = 0;
+                state = PARKED;
+                taken = false;
+                changed.signalAll();
+                // Under this lock, so that its thread cannot end it before the pool has it.
+                dropped = pool.put(this);
+            }
+        } finally {
+            lock.unlock();
+        }
+        if (dropped != null) {
+            dropped.close();
+        }
+        if (dropped != this) {
+            Thread.ofVirtual().start(this);
+        }
+    }
+
+    private boolean fill() throws IOException {
+        if (from < to) {
+            return true;
+        }
+        int count = input.read(buffer, 0, buffer.length);
+        if (count < 0) {
+            return false;
+        }
+        from = 0;
+        to = count;
+        return true;
+    }
+
+    @Override
+    public int read() throws IOException {
+        return fill() ? buffer[from++] & 0xff : -1;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+        if (!fill()) {
+            return -1;
+        }
+        int count = Math.min(len, to - from);
+        System.arraycopy(buffer, from, b, off, count);
+        from += count;
+        return count;
+    }
+
+    void write(byte[] b, int off, int len) throws IOException {
+        output.write(b, off, len);
+    }
+
+    /** Ends every read and write that waits, from any thread. */
+    void close() {
+        lock.lock();
+        try {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            changed.signalAll();
+        } finally {
+            lock.unlock();
+        }
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+            // The connection is over either way.
+        }
+        pool.remove(this);
+    }
+}

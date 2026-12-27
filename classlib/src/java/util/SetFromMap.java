@@ -19,6 +19,8 @@
  */
 package java.util;
 
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -56,6 +58,48 @@ class SetFromMap<E> extends AbstractSet<E> {
     @Override
     public boolean remove(Object o) {
         return map.remove(o) != null;
+    }
+
+    // Each method is one call of the map or of its key set, as `Collections.newSetFromMap` says, so
+    // the key set's own idea of equality and hash code holds here too.
+    @Override
+    public boolean containsAll(Collection<?> c) {
+        return map.keySet().containsAll(c);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        return o == this || map.keySet().equals(o);
+    }
+
+    @Override
+    public int hashCode() {
+        return map.keySet().hashCode();
+    }
+
+    @Override
+    public String toString() {
+        return map.keySet().toString();
+    }
+
+    @Override
+    public Object[] toArray() {
+        return map.keySet().toArray();
+    }
+
+    @Override
+    public <T> T[] toArray(T[] a) {
+        return map.keySet().toArray(a);
+    }
+
+    @Override
+    public void forEach(Consumer<? super E> action) {
+        map.keySet().forEach(action);
+    }
+
+    @Override
+    public boolean removeIf(Predicate<? super E> filter) {
+        return map.keySet().removeIf(filter);
     }
 
     @Override

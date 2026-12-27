@@ -62,13 +62,13 @@ public interface Spliterator<T> {
         throw new IllegalStateException();
     }
 
-    interface OfPrimitive<T, C, S extends OfPrimitive<T, C, S>> extends Spliterator<T> {
+    interface OfPrimitive<T, T_CONS, T_SPLITR extends OfPrimitive<T, T_CONS, T_SPLITR>> extends Spliterator<T> {
         @Override
-        S trySplit();
+        T_SPLITR trySplit();
 
-        boolean tryAdvance(C action);
+        boolean tryAdvance(T_CONS action);
 
-        default void forEachRemaining(C action) {
+        default void forEachRemaining(T_CONS action) {
             while (tryAdvance(action)) {
                 // continue
             }

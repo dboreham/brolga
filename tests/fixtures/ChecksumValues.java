@@ -125,6 +125,22 @@ public class ChecksumValues {
         }
     }
 
+    /** No bytes leave the value alone, and only the low eight bits of an int count. */
+    static void carried(String name, Checksum sum) {
+        sum.reset();
+        sum.update(data, 0, 21);
+        sum.update(data, data.length, 0);
+        System.out.println(name + " after nothing " + Long.toHexString(sum.getValue()));
+        long all = 0;
+        for (int b = -256; b < 512; b++) {
+            sum.reset();
+            sum.update(data, 0, 5);
+            sum.update(b);
+            all = fold(all, sum.getValue());
+        }
+        System.out.println(name + " every int " + all);
+    }
+
     /** Runs of 0xFF make the second Adler-32 sum grow as fast as it can. */
     static void longRuns() {
         for (int i = 0; i < data.length; i++) {
@@ -165,6 +181,8 @@ public class ChecksumValues {
         known("CRC32", new CRC32());
         known("CRC32C", new CRC32C());
         known("Adler32", new Adler32());
+        carried("CRC32", new CRC32());
+        carried("CRC32C", new CRC32C());
         longRuns();
     }
 }

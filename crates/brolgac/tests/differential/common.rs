@@ -217,7 +217,7 @@ pub(crate) fn javac_command() -> Command {
 
 /// Whether this binary links programs against the AddressSanitizer runtime.
 pub(crate) fn under_asan() -> bool {
-    std::env::var_os("JRT_LINK_ASAN").is_some()
+    std::env::var("JRT_LINK_ASAN").is_ok_and(|v| v == "1")
 }
 
 /// Whether every program this binary runs collects at each allocation.
@@ -614,9 +614,7 @@ pub(crate) fn assert_jit_cli_parity(sources: &[PathBuf], entry_class: &str, extr
 
     let workdir = TempDir::new().expect("failed to create temp dir");
     let app_dir = workdir.path().join("app");
-    let stdlib_dir = workdir.path().join("jstdlib");
     fs::create_dir_all(&app_dir).expect("failed to create app dir");
-    fs::create_dir_all(&stdlib_dir).expect("failed to create jstdlib dir");
 
     let ann_cp = jspecify_annotations_cp();
     let javac = javac_command()
@@ -642,12 +640,6 @@ pub(crate) fn assert_jit_cli_parity(sources: &[PathBuf], entry_class: &str, extr
         .output()
         .expect("failed to invoke java");
 
-    let mut class_paths = Vec::new();
-    for (idx, bytes) in stdlib_classes().iter().enumerate() {
-        let p = stdlib_dir.join(format!("stdlib_{idx}.class"));
-        fs::write(&p, bytes).expect("failed to write jstdlib .class file");
-        class_paths.push(p);
-    }
     let mut app_classes = Vec::new();
     collect_files_with_ext(&app_dir, "class", &mut app_classes);
     app_classes.sort();
@@ -655,10 +647,9 @@ pub(crate) fn assert_jit_cli_parity(sources: &[PathBuf], entry_class: &str, extr
         !app_classes.is_empty(),
         "javac produced no .class files for {entry_class}"
     );
-    class_paths.extend(app_classes);
 
     let jit_out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
-        .args(&class_paths)
+        .args(jit_arguments(app_classes))
         .arg("--main")
         .arg(entry_class)
         .arg("--run")
@@ -682,6 +673,14 @@ pub(crate) fn assert_jit_cli_parity(sources: &[PathBuf], entry_class: &str, extr
         String::from_utf8_lossy(&jvm_out.stderr),
         "JIT stderr mismatch for {entry_class}"
     );
+}
+
+/// The arguments that give `brolgac` the tests' library and then `classes`, named without an
+/// option, which is what the test build's JIT cache takes.
+pub(crate) fn jit_arguments(classes: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut arguments = vec![PathBuf::from("--stdlib"), stdlib_dir().to_path_buf()];
+    arguments.extend(classes);
+    arguments
 }
 
 pub(crate) fn fixtures_dir() -> PathBuf {
@@ -865,6 +864,24 @@ pub(crate) fn assert_same_output(
     assert_eq!(actual_err, jvm_err, "{what}: stderr mismatch");
 }
 
+/// Fails when a fixture stops at an uncaught exception that its source doesn't announce. Both
+/// sides would stop at the same place, and nothing would compare the statements after it.
+fn assert_ends_as_declared(entry: &str, jvm: &std::process::Output) {
+    const DECLARED: &str = "ends with an uncaught exception";
+    let stderr = String::from_utf8_lossy(&jvm.stderr);
+    if jvm.status.code() != Some(1) || !stderr.contains("Exception in thread \"main\"") {
+        return;
+    }
+    let Ok(source) = fs::read_to_string(fixtures_dir().join(format!("{entry}.java"))) else {
+        return;
+    };
+    assert!(
+        source.to_lowercase().contains(DECLARED),
+        "{entry} stops at an uncaught exception on the JVM, so nothing after it is compared. \
+         Catch it, or write \"{DECLARED}\" in a comment of the fixture.\n{stderr}"
+    );
+}
+
 /// Opens `stdin` as a regular file for one run, so `available()` reports exactly what is left.
 pub(crate) fn stdin_file(stdin: Option<&Path>) -> Stdio {
     stdin.map_or_else(Stdio::null, |path| {
@@ -899,6 +916,8 @@ pub(crate) fn assert_class_dir_parity_all_modes(
 /// What every run of one differential test hands the program, the JVM's included.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Invocation<'a> {
+    /// JVM options before the class name, such as its collector selection.
+    pub(crate) jvm_options: &'a [&'a str],
     /// Environment variables to set.
     pub(crate) env: &'a [(&'a str, &'a str)],
     /// A file every run reads as standard input.
@@ -966,6 +985,117 @@ pub(crate) fn assert_class_dir_parity_in(
     scratch: Option<fn(&Path)>,
     ir: IrText,
 ) -> (CompileArtifacts, CompileArtifacts) {
+    assert_class_dir_with_exit_in(
+        class_dir,
+        entry,
+        invocations,
+        settings,
+        scratch,
+        ir,
+        ExpectedExit::Any,
+        |_, what, actual, jvm| assert_same_output(what, actual, jvm),
+        None,
+    )
+}
+
+/// Uses a fixture-specific comparison for a documented difference in error reporting.
+pub(crate) fn assert_class_dir_parity_in_with(
+    class_dir: &Path,
+    entry: &str,
+    invocations: &[Invocation<'_>],
+    settings: ProgramSettings,
+    scratch: Option<fn(&Path)>,
+    ir: IrText,
+    compare: fn(&Invocation<'_>, &str, &std::process::Output, &std::process::Output),
+) -> (CompileArtifacts, CompileArtifacts) {
+    assert_class_dir_with_exit_in(
+        class_dir,
+        entry,
+        invocations,
+        settings,
+        scratch,
+        ir,
+        ExpectedExit::Any,
+        compare,
+        None,
+    )
+}
+
+/// As parity, requiring a successful JVM run so matching failures cannot pass.
+pub(crate) fn assert_class_dir_success_in(
+    class_dir: &Path,
+    entry: &str,
+    invocations: &[Invocation<'_>],
+    settings: ProgramSettings,
+    scratch: Option<fn(&Path)>,
+    ir: IrText,
+) -> (CompileArtifacts, CompileArtifacts) {
+    assert_class_dir_with_exit_in(
+        class_dir,
+        entry,
+        invocations,
+        settings,
+        scratch,
+        ir,
+        ExpectedExit::Success,
+        |_, what, actual, jvm| assert_same_output(what, actual, jvm),
+        None,
+    )
+}
+
+/// Writes `classes` and their index into `folder`, as a library for the command line.
+fn write_library(folder: &Path, classes: &[Vec<u8>]) {
+    fs::create_dir_all(folder).expect("failed to create the library folder");
+    let paths: Vec<PathBuf> = (0..classes.len())
+        .map(|i| folder.join(format!("{i}.class")))
+        .collect();
+    for (path, bytes) in paths.iter().zip(classes) {
+        fs::write(path, bytes).expect("failed to write a library class");
+    }
+    brolga_frontend::index::write_index(folder, &paths).expect("failed to index the library");
+}
+
+/// Uses the same JVM/AOT/JIT checks with test-built replacements for library classes. The
+/// program's own classes join the library, so they may be in its reserved package.
+pub(crate) fn assert_class_dir_parity_with_library(
+    class_dir: &Path,
+    entry: &str,
+    invocations: &[Invocation<'_>],
+    library: &[Vec<u8>],
+) -> (CompileArtifacts, CompileArtifacts) {
+    assert_class_dir_with_exit_in(
+        class_dir,
+        entry,
+        invocations,
+        ProgramSettings::default(),
+        None,
+        IrText::Drop,
+        ExpectedExit::Success,
+        |_, what, actual, jvm| assert_same_output(what, actual, jvm),
+        Some(library),
+    )
+}
+
+enum ExpectedExit {
+    Any,
+    Success,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one private body for ordinary and fault-injected parity checks"
+)]
+fn assert_class_dir_with_exit_in(
+    class_dir: &Path,
+    entry: &str,
+    invocations: &[Invocation<'_>],
+    settings: ProgramSettings,
+    scratch: Option<fn(&Path)>,
+    ir: IrText,
+    exit: ExpectedExit,
+    compare: fn(&Invocation<'_>, &str, &std::process::Output, &std::process::Output),
+    library: Option<&[Vec<u8>]>,
+) -> (CompileArtifacts, CompileArtifacts) {
     let enable = settings.assertions == Assertions::Enabled;
     let limits = settings.limits;
     let jvm_limits: Vec<String> = [
@@ -1000,8 +1130,9 @@ pub(crate) fn assert_class_dir_parity_in(
             if let Some(dir) = &jvm_dir {
                 jvm_cmd.current_dir(dir.0.path());
             }
-            jvm_cmd
+            let output = jvm_cmd
                 .args(enable.then_some("-ea"))
+                .args(run.jvm_options)
                 .args(&jvm_limits)
                 .arg("-cp")
                 .arg(class_dir)
@@ -1010,29 +1141,40 @@ pub(crate) fn assert_class_dir_parity_in(
                 .envs(run.env.iter().copied())
                 .stdin(stdin_file(run.stdin))
                 .output()
-                .expect("failed to invoke java")
+                .expect("failed to invoke java");
+            if matches!(exit, ExpectedExit::Success) {
+                assert!(
+                    output.status.success(),
+                    "{entry} must finish on the JVM: {output:?}"
+                );
+            }
+            output
         })
         .collect();
+    for jvm in &jvm_outs {
+        assert_ends_as_declared(entry, jvm);
+    }
 
     let mut app_classes = Vec::new();
     collect_files_with_ext(class_dir, "class", &mut app_classes);
     app_classes.sort();
     assert!(!app_classes.is_empty(), "no .class files for {entry}");
-    let mut class_binaries: Vec<Vec<u8>> = stdlib_classes().to_vec();
+    let mut class_binaries: Vec<Vec<u8>> = library.unwrap_or(stdlib_classes()).to_vec();
     for p in &app_classes {
         class_binaries.push(fs::read(p).expect("failed to read .class file"));
     }
 
     let exe_dir = TempDir::new().expect("failed to create temp dir");
-    let stdlib_dir = exe_dir.path().join("jstdlib");
-    fs::create_dir_all(&stdlib_dir).expect("failed to create jstdlib dir");
-    let mut jit_inputs = Vec::new();
-    for (idx, bytes) in stdlib_classes().iter().enumerate() {
-        let p = stdlib_dir.join(format!("stdlib_{idx}.class"));
-        fs::write(&p, bytes).expect("failed to write jstdlib .class file");
-        jit_inputs.push(p);
-    }
-    jit_inputs.extend(app_classes);
+    let jit_inputs = match library {
+        None => jit_arguments(app_classes),
+        Some(_) => {
+            let folder = exe_dir.path().join("library");
+            write_library(&folder, &class_binaries);
+            // A class path needs a class, and the program uses none of these.
+            let unused = jspecify_annotations_cp().to_path_buf();
+            vec!["--stdlib".into(), folder, "-cp".into(), unused]
+        }
+    };
 
     // The three modes are independent processes, so they run side by side.
     let class_binaries = &class_binaries;
@@ -1064,7 +1206,8 @@ pub(crate) fn assert_class_dir_parity_in(
                         .args(run.args)
                         .envs(run.env.iter().copied())
                         .test_output_with_input(&format!("{entry} {label}"), stdin_file(run.stdin));
-                    assert_same_output(
+                    compare(
+                        run,
                         &format!("{entry} {label} {:?}", run.args),
                         &native_out,
                         jvm_out,
@@ -1091,7 +1234,12 @@ pub(crate) fn assert_class_dir_parity_in(
                         .args(run.args)
                         .envs(run.env.iter().copied())
                         .test_output_with_input(&format!("{entry} JIT"), stdin_file(run.stdin));
-                    assert_same_output(&format!("{entry} JIT {:?}", run.args), &jit_out, jvm_out);
+                    compare(
+                        run,
+                        &format!("{entry} JIT {:?}", run.args),
+                        &jit_out,
+                        jvm_out,
+                    );
                 }
             })
         });
@@ -1590,6 +1738,10 @@ pub(crate) enum Compiled<'a> {
 
 /// Builds `class_name` with the optimizer on, and returns the folder that holds the program.
 pub(crate) fn build_fixture_natively(class_name: &str) -> (TempDir, PathBuf) {
+    build_fixture_with(class_name, OptConfig::all_enabled())
+}
+
+fn build_fixture_with(class_name: &str, opt: OptConfig) -> (TempDir, PathBuf) {
     let workdir = TempDir::new().expect("failed to create temp dir");
     compile_java_stages(
         &[vec![fixtures_dir().join(format!("{class_name}.java"))]],
@@ -1607,7 +1759,7 @@ pub(crate) fn build_fixture_natively(class_name: &str) -> (TempDir, PathBuf) {
         class_name,
         runtime_staticlib(),
         &exe_path,
-        OptConfig::all_enabled(),
+        opt,
     )
     .unwrap_or_else(|e| panic!("{class_name} compilation failed: {e}"));
     (workdir, exe_path)
@@ -1619,7 +1771,17 @@ pub(crate) fn run_fixture_natively(
     env: &[(&str, &str)],
     unset: &[&str],
 ) -> String {
-    let (_workdir, exe_path) = build_fixture_natively(class_name);
+    run_fixture_natively_with(class_name, OptConfig::all_enabled(), env, unset)
+}
+
+/// [`run_fixture_natively`] with a build of the caller's choosing.
+pub(crate) fn run_fixture_natively_with(
+    class_name: &str,
+    opt: OptConfig,
+    env: &[(&str, &str)],
+    unset: &[&str],
+) -> String {
+    let (_workdir, exe_path) = build_fixture_with(class_name, opt);
     let mut command = Command::new(&exe_path);
     command.envs(env.iter().copied());
     for name in unset {
@@ -1738,4 +1900,65 @@ pub(crate) fn replace_first_instruction(
 pub(crate) fn dies_with_test(cmd: &mut Command) -> &mut Command {
     crate::platform::end_with_starting_thread(cmd);
     cmd
+}
+
+/// The single-file fixture's output in all three builds, for output the JVM does not share.
+pub(crate) fn assert_native_output_all_modes(class_name: &str, expected: &str) {
+    assert_native_output_all_modes_with(class_name, &[], expected);
+}
+
+pub(crate) fn assert_native_output_all_modes_with(
+    class_name: &str,
+    env: &[(&str, &str)],
+    expected: &str,
+) {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    let folder = workdir.path();
+    compile_java_stages(
+        &[vec![fixtures_dir().join(format!("{class_name}.java"))]],
+        folder,
+    );
+    let mut classes = Vec::new();
+    collect_files_with_ext(folder, "class", &mut classes);
+    let mut binaries = stdlib_classes().to_vec();
+    binaries.extend(
+        classes
+            .iter()
+            .map(|p| fs::read(p).expect("read a fixture class")),
+    );
+    let jit_inputs = jit_arguments(classes);
+    let check = |label: &str, command: &mut Command| {
+        let run = command
+            .envs(env.iter().copied())
+            .test_output(&format!("{class_name} {label}"));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{label}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    };
+    for (label, opt) in [
+        ("unoptimized", OptConfig::disabled()),
+        ("optimized", OptConfig::all_enabled()),
+    ] {
+        let program = folder.join(label);
+        compile_program_to_executable_with_opts(
+            &binaries,
+            class_name,
+            runtime_staticlib(),
+            &program,
+            opt,
+        )
+        .unwrap_or_else(|e| panic!("{label} compilation of {class_name} failed: {e}"));
+        check(label, &mut Command::new(program));
+    }
+    if !jit_repeats_plain_run() {
+        check(
+            "JIT",
+            Command::new(env!("CARGO_BIN_EXE_brolgac"))
+                .args(&jit_inputs)
+                .args(["--main", class_name, "--run"]),
+        );
+    }
 }

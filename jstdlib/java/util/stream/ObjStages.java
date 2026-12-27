@@ -378,11 +378,33 @@ final class ObjStages {
         }
 
         @Override
+        void push(Receiver<? super T> r) {
+            if (!passesOn()) {
+                requireArraySize(up);
+            }
+            super.push(r);
+        }
+
+        /** An iterator refuses at its first step, not when it is made. */
+        @Override
+        Cursor cursor(Receiver<? super T> r) {
+            Cursor cursor = super.cursor(r);
+            if (passesOn()) {
+                return cursor;
+            }
+            return () -> {
+                requireArraySize(up);
+                return cursor.step();
+            };
+        }
+
+        @Override
         void pushNone(Receiver<? super T> r) {
             if (passesOn()) {
                 up.pushNone(r);
                 return;
             }
+            requireArraySize(up);
             untaken = true;
             up.push(wrap(r));
         }

@@ -1,32 +1,51 @@
 package brolga.internal.foreign;
 
+import java.lang.foreign.AddressLayout;
+import java.lang.foreign.MemorySegment;
+
 /** The stubs through which C calls Java. */
 public final class Upcalls {
     private Upcalls() {
     }
 
-    /**
-     * Returns the address of a new stub that calls {@code handle}, an {@link Upcallable} whose
-     * method type has {@code descriptor}, or 0 when the system gives no memory for it.
-     */
-    static long open(Object handle, String descriptor) {
-        return open0(handle, descriptor);
+    /** What one stub runs, which the runtime keeps alive until the stub closes. */
+    private static final class Callback {
+        final Upcallable target;
+        /** The layouts that size the segments for the addresses C passes. */
+        final Signature signature;
+
+        Callback(Upcallable target, Signature signature) {
+            this.target = target;
+            this.signature = signature;
+        }
     }
 
-    private static native long open0(Object handle, String descriptor);
+    /**
+     * Returns the address of a new stub that calls {@code target}, a handle of the type of
+     * {@code signature}, or 0 when the system gives no memory for it.
+     */
+    static long open(Upcallable target, Signature signature) {
+        // The runtime takes an address as the long that carries it.
+        String descriptor = signature.toMethodType().descriptorString()
+                .replace("Ljava/lang/foreign/MemorySegment;", "J");
+        return open0(new Callback(target, signature), descriptor);
+    }
+
+    private static native long open0(Object callback, String descriptor);
 
     /** Closes the stub at {@code address}. */
     static native void close(long address);
 
     /**
-     * Runs one callback: the runtime calls this with the stub's handle and the address of the
+     * Runs one callback: the runtime calls this with what the stub runs and the address of the
      * argument words, and gives C the returned word. An exception that leaves the handle ends the
      * program, as a probe shows a JVM do: the trace, this line and status 1, with no
      * {@code finally} block of the code that called C.
      */
-    public static long run(Object handle, long words) {
+    public static long run(Object callback, long words) {
         try {
-            return ((Upcallable) handle).__jrtUpcall(words);
+            Callback called = (Callback) callback;
+            return called.target.__jrtUpcall(words, called.signature);
         } catch (Throwable thrown) {
             try {
                 report(thrown);
@@ -48,6 +67,19 @@ public final class Upcalls {
     private static void report(Throwable thrown) {
         thrown.printStackTrace();
         System.err.println("Unrecoverable uncaught exception encountered. The VM will now exit");
+    }
+
+    /**
+     * The segment for the address that C passed as argument {@code index}: global, and of the size
+     * of what the layout says it points at. An address that is not aligned for that throws.
+     */
+    public static MemorySegment segment(Object signature, int index, long word) {
+        return Region.returned((AddressLayout) ((Signature) signature).argument(index), word);
+    }
+
+    /** The word C gets for a returned segment. A JVM checks no more than that there is one. */
+    public static long address(MemorySegment segment) {
+        return segment.address();
     }
 
     /** The {@code boolean} that C passed, true when the low byte is not zero, as on a JVM. */

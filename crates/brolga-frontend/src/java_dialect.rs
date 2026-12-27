@@ -895,13 +895,44 @@ impl JavaUnaryOp {
     }
 }
 
+/// What the check before a view access compares its index with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewBound {
+    /// The length of the array that is accessed.
+    Length,
+    /// The limit of a buffer over the array, with the access at the buffer's offset plus the
+    /// checked index. The library keeps the offset and the limit inside the array.
+    Buffer,
+}
+
+impl ViewBound {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Length => "length",
+            Self::Buffer => "buffer",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "length" => Self::Length,
+            "buffer" => Self::Buffer,
+            other => panic!("invalid ViewBound attribute: {other}"),
+        }
+    }
+}
+
 /// Reads a number of `kind` from the bytes of a `byte[]` at an index, which need not be aligned.
 /// It checks nothing, so what proves the array non-null and the bytes inside it runs before it.
 #[pliron_op(
     name = "java.view_load",
-    format = "$java_view_load_kind $java_view_load_order $0 `[` $1 `]` `:` type($0)",
+    format = "$java_view_load_kind $java_view_load_order $java_view_load_bound $0 `[` $1 `]` `:` type($0)",
     interfaces = [NOpdsInterface<2>, OneResultInterface],
-    attributes = (java_view_load_kind: StringAttr, java_view_load_order: StringAttr),
+    attributes = (
+        java_view_load_kind: StringAttr,
+        java_view_load_order: StringAttr,
+        java_view_load_bound: StringAttr
+    ),
     verifier = "succ",
 )]
 pub struct JavaViewLoadOp;
@@ -911,6 +942,7 @@ impl JavaViewLoadOp {
         ctx: &mut Context,
         kind: ElemKind,
         order: ByteOrder,
+        bound: ViewBound,
         array: Value,
         index: Value,
         result_ty: TypeHandle,
@@ -926,6 +958,7 @@ impl JavaViewLoadOp {
         let op = Self { op };
         op.set_attr_java_view_load_kind(ctx, StringAttr::new(kind.as_str().to_owned()));
         op.set_attr_java_view_load_order(ctx, StringAttr::new(order.as_str().to_owned()));
+        op.set_attr_java_view_load_bound(ctx, StringAttr::new(bound.as_str().to_owned()));
         op
     }
 
@@ -942,15 +975,26 @@ impl JavaViewLoadOp {
             .expect("java.view_load must carry java_view_load_order");
         ByteOrder::parse(s.as_str())
     }
+
+    pub fn bound(&self, ctx: &Context) -> ViewBound {
+        let s = self
+            .get_attr_java_view_load_bound(ctx)
+            .expect("java.view_load must carry java_view_load_bound");
+        ViewBound::parse(s.as_str())
+    }
 }
 
 /// Writes a number of `kind` over the bytes of a `byte[]` at an index, which need not be aligned:
 /// it changes elements of the array. It checks nothing, as `java.view_load` does not.
 #[pliron_op(
     name = "java.view_store",
-    format = "$java_view_store_kind $java_view_store_order $0 `[` $1 `]` `,` $2",
+    format = "$java_view_store_kind $java_view_store_order $java_view_store_bound $0 `[` $1 `]` `,` $2",
     interfaces = [NOpdsInterface<3>, NResultsInterface<0>],
-    attributes = (java_view_store_kind: StringAttr, java_view_store_order: StringAttr),
+    attributes = (
+        java_view_store_kind: StringAttr,
+        java_view_store_order: StringAttr,
+        java_view_store_bound: StringAttr
+    ),
     verifier = "succ",
 )]
 pub struct JavaViewStoreOp;
@@ -960,6 +1004,7 @@ impl JavaViewStoreOp {
         ctx: &mut Context,
         kind: ElemKind,
         order: ByteOrder,
+        bound: ViewBound,
         array: Value,
         index: Value,
         value: Value,
@@ -975,6 +1020,7 @@ impl JavaViewStoreOp {
         let op = Self { op };
         op.set_attr_java_view_store_kind(ctx, StringAttr::new(kind.as_str().to_owned()));
         op.set_attr_java_view_store_order(ctx, StringAttr::new(order.as_str().to_owned()));
+        op.set_attr_java_view_store_bound(ctx, StringAttr::new(bound.as_str().to_owned()));
         op
     }
 
@@ -990,6 +1036,13 @@ impl JavaViewStoreOp {
             .get_attr_java_view_store_order(ctx)
             .expect("java.view_store must carry java_view_store_order");
         ByteOrder::parse(s.as_str())
+    }
+
+    pub fn bound(&self, ctx: &Context) -> ViewBound {
+        let s = self
+            .get_attr_java_view_store_bound(ctx)
+            .expect("java.view_store must carry java_view_store_bound");
+        ViewBound::parse(s.as_str())
     }
 }
 
@@ -1945,6 +1998,29 @@ impl JavaNewOp {
             .expect("java.new must carry java_new_class")
             .as_str()
             .to_owned()
+    }
+}
+
+/// The attribute on a `java.new` whose object lives in its function's frame.
+const IN_FRAME: &str = "java_new_in_frame";
+
+impl JavaNewOp {
+    /// Puts the object in the frame of its function. Nothing may keep it past the function.
+    pub fn set_in_frame(&self, ctx: &mut Context) {
+        let key: Identifier = IN_FRAME.try_into().expect("an identifier");
+        self.op
+            .deref_mut(ctx)
+            .attributes
+            .set(key, BoolAttr::new(true));
+    }
+
+    pub fn in_frame(&self, ctx: &Context) -> bool {
+        let key: Identifier = IN_FRAME.try_into().expect("an identifier");
+        self.op
+            .deref(ctx)
+            .attributes
+            .get::<BoolAttr>(&key)
+            .is_some()
     }
 }
 

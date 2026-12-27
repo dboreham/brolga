@@ -149,6 +149,10 @@ impl Fake {
                 let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
                 Some(Ok(Output::Accepted(self.socket(), peer)))
             }
+            Request::Readable => {
+                self.incoming.get(&fd).filter(|w| !w.is_empty())?;
+                Some(Ok(Output::Done))
+            }
             Request::Read(into) => {
                 let waiting = self.incoming.get_mut(&fd).filter(|w| !w.is_empty())?;
                 let count = waiting.len().min(into.len());
@@ -189,7 +193,7 @@ impl Backend for Fake {
         let mut rest = Vec::new();
         let mut sent = 0;
         let direction = match request {
-            Request::Accept | Request::Read(_) => Direction::In,
+            Request::Accept | Request::Read(_) | Request::Readable => Direction::In,
             Request::Connect(_) | Request::Write(_) | Request::Urgent(_) => Direction::Out,
         };
         if let Request::Write(from) | Request::Urgent(from) = request {

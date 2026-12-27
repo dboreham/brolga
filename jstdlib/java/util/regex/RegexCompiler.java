@@ -1,17 +1,18 @@
 package java.util.regex;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * Turns an Rx tree into RegexCode. Registers 0 to 2 * groupCount + 1 hold the group spans; after
  * them come one start register per group, then two registers (count and iteration start) per loop.
  */
 final class RegexCompiler {
-    private int[] code = new int[64];
+    private static final CodePointTest[] NO_TESTS = new CodePointTest[0];
+
+    private int[] code = new int[16];
     private int length;
-    private final List<CodePointTest> tests = new ArrayList<>();
+    private CodePointTest[] tests = NO_TESTS;
+    private int testCount;
     private final int groupCount;
     private int registerCount;
 
@@ -26,7 +27,7 @@ final class RegexCompiler {
         compiler.emit(rx);
         compiler.op(RegexCode.ACCEPT);
         return new RegexCode(Arrays.copyOf(compiler.code, compiler.length),
-                compiler.tests.toArray(new CodePointTest[0]), groupCount, compiler.registerCount, firstChar(rx),
+                compiler.resizedTests(compiler.testCount), groupCount, compiler.registerCount, firstChar(rx),
                 Rx.startMinLength(rx), anchored, surrogates, wideClasses);
     }
 
@@ -34,7 +35,7 @@ final class RegexCompiler {
     private static int firstChar(Rx rx) {
         return switch (rx) {
             case Rx.Literal l -> l.cp();
-            case Rx.Sequence s -> s.items().isEmpty() ? -1 : firstChar(s.items().get(0));
+            case Rx.Sequence s -> s.items().length == 0 ? -1 : firstChar(s.items()[0]);
             case Rx.Capture c -> firstChar(c.body());
             case Rx.Atomic a -> firstChar(a.body());
             case Rx.Repeat r -> r.min() > 0 ? firstChar(r.body()) : -1;
@@ -85,21 +86,21 @@ final class RegexCompiler {
             case Rx.Anchor a -> op(RegexCode.ANCHOR, a.kind());
             case Rx.BackReference b -> op(RegexCode.BACKREF, b.group(), b.ignoreCase() ? 1 : 0,
                     b.unicodeCase() ? 1 : 0);
-            case Rx.LineBreak b -> emitChoice(List.of(
-                    new Rx.Sequence(List.of(new Rx.Literal('\r'), new Rx.Literal('\n'))),
-                    new Rx.One(RegexProperties::isVerticalSpace)));
+            case Rx.LineBreak b -> emitChoice(new Rx[] {
+                    new Rx.Sequence(new Rx[] {new Rx.Literal('\r'), new Rx.Literal('\n')}),
+                    new Rx.One(RegexProperties::isVerticalSpace)});
         }
     }
 
-    private void emitChoice(List<Rx> options) {
-        int[] exits = new int[options.size() - 1];
-        for (int i = 0; i < options.size() - 1; i++) {
+    private void emitChoice(Rx[] options) {
+        int[] exits = new int[options.length - 1];
+        for (int i = 0; i < options.length - 1; i++) {
             int split = op(RegexCode.SPLIT, 0);
-            emit(options.get(i));
+            emit(options[i]);
             exits[i] = op(RegexCode.JUMP, 0);
             code[split + 1] = length;
         }
-        emit(options.get(options.size() - 1));
+        emit(options[options.length - 1]);
         for (int exit : exits) {
             code[exit + 1] = length;
         }
@@ -129,7 +130,7 @@ final class RegexCompiler {
             if (r.min() > 0) {
                 emit(body);
             } else if (r.mode() == Rx.GREEDY) {
-                emitChoice(List.of(c.body(), new Rx.Empty()));
+                emitChoice(new Rx[] {c.body(), new Rx.Empty()});
             }
             return;
         }
@@ -141,7 +142,8 @@ final class RegexCompiler {
             op(RegexCode.ATOMIC_END);
             return;
         }
-        boolean unit = r.loopsGroup() && Rx.choiceFree(body);
+        // By probe, a body that runs at most once gives its captures back (fixture RegexGroupSpans).
+        boolean unit = r.max() > 1 && r.loopsGroup() && Rx.choiceFree(body);
         emitLoop(unit ? keepingCaptures(body, r.capture()) : body, r.min(), r.max(), r.mode());
     }
 
@@ -173,20 +175,54 @@ final class RegexCompiler {
     }
 
     private int testIndex(CodePointTest test) {
-        tests.add(test);
-        return tests.size() - 1;
+        if (testCount == tests.length) {
+            tests = resizedTests(Math.max(4, 2 * testCount));
+        }
+        tests[testCount] = test;
+        return testCount++;
     }
 
-    /** Appends an instruction and returns its index. */
-    private int op(int opcode, int... operands) {
-        if (length + 1 + operands.length > code.length) {
-            code = Arrays.copyOf(code, Math.max(code.length * 2, length + 1 + operands.length));
+    /** The tests in an array of `size`, the current one when it has that size. */
+    private CodePointTest[] resizedTests(int size) {
+        if (size == tests.length) {
+            return tests;
         }
-        int at = length;
-        code[length++] = opcode;
-        for (int operand : operands) {
-            code[length++] = operand;
+        CodePointTest[] resized = new CodePointTest[size];
+        System.arraycopy(tests, 0, resized, 0, testCount);
+        return resized;
+    }
+
+    /** Appends an instruction and returns its index. The overloads add its operands. */
+    private int op(int opcode) {
+        if (length == code.length) {
+            code = Arrays.copyOf(code, 2 * length);
         }
+        code[length] = opcode;
+        return length++;
+    }
+
+    private int op(int opcode, int a) {
+        int at = op(opcode);
+        op(a);
+        return at;
+    }
+
+    private int op(int opcode, int a, int b) {
+        int at = op(opcode, a);
+        op(b);
+        return at;
+    }
+
+    private int op(int opcode, int a, int b, int c) {
+        int at = op(opcode, a, b);
+        op(c);
+        return at;
+    }
+
+    private int op(int opcode, int a, int b, int c, int d, int e) {
+        int at = op(opcode, a, b, c);
+        op(d);
+        op(e);
         return at;
     }
 }

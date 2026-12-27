@@ -114,7 +114,7 @@ import java.time.zone.ZoneRules;
  * This class is immutable and thread-safe.
  */
 public final class LocalDate
-        implements ChronoLocalDate, Temporal, TemporalAdjuster, Serializable {
+        implements Temporal, TemporalAdjuster, ChronoLocalDate, Serializable {
 
     /**
      * The minimum supported {@code LocalDate}, '-999999999-01-01'.

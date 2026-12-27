@@ -5,23 +5,23 @@
 //! with the answers a JVM gives for each case.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use ristretto_classfile::{
     ClassAccessFlags, ClassFile, MethodAccessFlags, attributes::Instruction,
 };
 
 use super::{
-    CHOOSER_PREFIX, FIND_STATIC, FIND_VIRTUAL, GENERATED_FIND_DESCRIPTOR, INVOKE, LOOKUP_PREFIX,
-    Lookup, Missing, NAMED_CHOOSER_PREFIX, NAMED_LOOKUP_PREFIX, Named, Plan, answered_at_call,
-    encoded, invoker_name, missing_members,
+    CHOOSER_PREFIX, CONSTANT_LOOKUP_PREFIX, FIND_STATIC, FIND_VIRTUAL, GENERATED_FIND_DESCRIPTOR,
+    INVOKE, LOOKUP_PREFIX, Lookup, Missing, NAMED_CHOOSER_PREFIX, NAMED_LOOKUP_PREFIX, Named, Plan,
+    answered_at_call, encoded, invoker_name, missing_members,
 };
 use super::{
     assembler::{
         Builder, Code, constant_name, descriptor_of, is_reference, joined, load, returns, split,
         words,
     },
-    classes::{Classes, nest_host, package},
+    classes::{Classes, nest_hosts, package},
     lookup_tests::{by_lookup, when_one_of},
 };
 use crate::{
@@ -33,6 +33,7 @@ use crate::{
 
 const OBJECT: &str = "java/lang/Object";
 const METHOD_HANDLE: &str = "java/lang/invoke/MethodHandle";
+const METHOD_TYPE: &str = "java/lang/invoke/MethodType";
 const LOOKUPS: &str = "brolga/internal/Lookups";
 const HANDLE_PREFIX: &str = "brolga/internal/Handle$";
 const BOUND: &str = "__jrtBound";
@@ -40,6 +41,8 @@ const UPCALLABLE: &str = "brolga/internal/foreign/Upcallable";
 const DECLARES_EXCEPTIONS: &str = "brolga/internal/foreign/DeclaresExceptions";
 const UPCALLS: &str = "brolga/internal/foreign/Upcalls";
 const UPCALL: &str = "__jrtUpcall";
+const UPCALL_DESCRIPTOR: &str = "(JLjava/lang/Object;)J";
+const SEGMENT: &str = "Ljava/lang/foreign/MemorySegment;";
 const NATIVE_MEMORY: &str = "brolga/internal/NativeMemory";
 const BOUND_DESCRIPTOR: &str = "(Ljava/lang/Object;)Ljava/lang/invoke/MethodHandle;";
 
@@ -241,13 +244,40 @@ struct Target<'a> {
     result: String,
 }
 
+/// The descriptor of the constructor of the handle of `target` with `bound` leading values held,
+/// which takes the handle's type and those values.
+fn constructor(target: &Target<'_>, bound: usize) -> String {
+    let held = target.parameters[..bound].concat();
+    format!("(L{METHOD_TYPE};{held})V")
+}
+
 impl Target<'_> {
     fn type_after(&self, bound: usize) -> String {
         joined(&self.parameters[bound..], &self.result)
     }
 }
 
-impl Generator<'_> {
+impl<'a> Generator<'a> {
+    /// Pushes the type of the unbound handle of `target`, made from the type the lookup was
+    /// asked for, which is the method's and is in local 3.
+    fn unbound_type(
+        builder: &mut Builder,
+        code: &mut Code,
+        target: &Target<'_>,
+    ) -> Result<(), FrontendError> {
+        code.push(Instruction::Aload_3);
+        if target.member.invoke.is_static() {
+            return Ok(());
+        }
+        builder.class_object(code, &target.parameters[0])?;
+        builder.call_static(
+            code,
+            LOOKUPS,
+            "taking",
+            "(Ljava/lang/invoke/MethodType;Ljava/lang/Class;)Ljava/lang/invoke/MethodType;",
+        )
+    }
+
     /// Generates the handle classes of `target`, and returns the instructions that leave a new
     /// unbound handle on the stack of the lookup method `builder` builds.
     fn handle(
@@ -266,7 +296,7 @@ impl Generator<'_> {
             self.called.contains(&target.type_after(bound)) || self.upcallable(target, bound)
         });
         let Some(last) = last else {
-            builder.method_type(code, &target.type_after(0))?;
+            Self::unbound_type(builder, code, target)?;
             if let Some(exceptions) = self.declared(target, 0) {
                 code.push(builder.text(&exceptions)?);
                 return builder.call_static(
@@ -309,14 +339,16 @@ impl Generator<'_> {
         let class = builder.class(&name)?;
         code.push(Instruction::New(class));
         code.push(Instruction::Dup);
-        builder.call_special(code, &name, "<init>", "()V")
+        Self::unbound_type(builder, code, target)?;
+        builder.call_special(code, &name, "<init>", &constructor(target, 0))
     }
 
     /// Whether C can call the handle of `target` with `bound` leading values held.
     fn upcallable(&self, target: &Target<'_>, bound: usize) -> bool {
+        let passable = |ty: &str| !is_reference(ty) || ty == SEGMENT;
         self.upcalls
-            && !target.parameters[bound..].iter().any(|p| is_reference(p))
-            && !is_reference(&target.result)
+            && target.parameters[bound..].iter().all(|p| passable(p))
+            && passable(&target.result)
     }
 
     /// What `upcallStub` refuses the handle of `target` with `bound` leading values held for: the
@@ -360,17 +392,17 @@ impl Generator<'_> {
             builder.field(&format!("v{i}"), ty)?;
         }
 
-        // <init>(held values): the type to the superclass, and the values to the fields.
+        // <init>(type, held values): the type to the superclass, and the values to the fields.
         let mut code = Code::default();
         code.push(Instruction::Aload_0);
-        builder.method_type(&mut code, &descriptor)?;
+        code.push(Instruction::Aload_1);
         builder.call_special(
             &mut code,
             METHOD_HANDLE,
             "<init>",
             "(Ljava/lang/invoke/MethodType;)V",
         )?;
-        let mut slot = 1;
+        let mut slot = 2;
         for (i, ty) in held.iter().enumerate() {
             code.push(Instruction::Aload_0);
             code.push(load(ty, slot));
@@ -382,7 +414,7 @@ impl Generator<'_> {
         builder.method(
             MethodAccessFlags::PUBLIC,
             "<init>",
-            &joined(held, "V"),
+            &constructor(target, bound),
             Some((code, slot)),
         )?;
 
@@ -391,7 +423,7 @@ impl Generator<'_> {
             builder.method(
                 MethodAccessFlags::PUBLIC,
                 UPCALL,
-                "(J)J",
+                UPCALL_DESCRIPTOR,
                 Some((code, locals)),
             )?;
         }
@@ -423,6 +455,19 @@ impl Generator<'_> {
             let class = builder.class(next)?;
             code.push(Instruction::New(class));
             code.push(Instruction::Dup);
+            code.push(Instruction::Aload_0);
+            let method =
+                builder.method_ref(name, "type", "()Ljava/lang/invoke/MethodType;", false)?;
+            code.push(Instruction::Invokevirtual(method));
+            code.push(Instruction::Iconst_0);
+            code.push(Instruction::Iconst_1);
+            let method = builder.method_ref(
+                METHOD_TYPE,
+                "dropParameterTypes",
+                "(II)Ljava/lang/invoke/MethodType;",
+                false,
+            )?;
+            code.push(Instruction::Invokevirtual(method));
             for (i, ty) in held.iter().enumerate() {
                 code.push(Instruction::Aload_0);
                 let field = builder.field_ref(name, &format!("v{i}"), ty)?;
@@ -432,12 +477,7 @@ impl Generator<'_> {
             // `bindTo` has checked the value; this gives it its type.
             let cast = builder.class(constant_name(&target.parameters[bound]))?;
             code.push(Instruction::Checkcast(cast));
-            builder.call_special(
-                &mut code,
-                next,
-                "<init>",
-                &joined(&target.parameters[..=bound], "V"),
-            )?;
+            builder.call_special(&mut code, next, "<init>", &constructor(target, bound + 1))?;
             code.push(Instruction::Areturn);
             builder.method(
                 MethodAccessFlags::PROTECTED,
@@ -449,8 +489,8 @@ impl Generator<'_> {
         Ok(builder.class)
     }
 
-    /// `__jrtUpcall(long words)`: reads each argument from its word, calls `invoke`, and makes
-    /// the result a word.
+    /// `__jrtUpcall(long words, Object signature)`: reads each argument from its word, calls
+    /// `invoke`, and makes the result a word.
     fn upcall_body(
         builder: &mut Builder,
         name: &str,
@@ -460,6 +500,11 @@ impl Generator<'_> {
         let mut code = Code::default();
         code.push(Instruction::Aload_0);
         for (i, ty) in target.parameters[bound..].iter().enumerate() {
+            if ty == SEGMENT {
+                code.push(Instruction::Aload_3);
+                let index = i16::try_from(i).expect("a method takes at most 255 arguments");
+                code.push(Instruction::Sipush(index));
+            }
             code.push(Instruction::Lload_1);
             let offset = builder
                 .class
@@ -471,6 +516,12 @@ impl Generator<'_> {
             match ty.as_str() {
                 "J" => {}
                 "Z" => builder.call_static(&mut code, UPCALLS, "truth", "(J)Z")?,
+                SEGMENT => builder.call_static(
+                    &mut code,
+                    UPCALLS,
+                    "segment",
+                    "(Ljava/lang/Object;IJ)Ljava/lang/foreign/MemorySegment;",
+                )?,
                 "D" => builder.call_static(
                     &mut code,
                     "java/lang/Double",
@@ -499,6 +550,12 @@ impl Generator<'_> {
         match target.result.as_str() {
             "J" => {}
             "V" => code.push(Instruction::Lconst_0),
+            SEGMENT => builder.call_static(
+                &mut code,
+                UPCALLS,
+                "address",
+                "(Ljava/lang/foreign/MemorySegment;)J",
+            )?,
             "D" => {
                 builder.call_static(&mut code, "java/lang/Double", "doubleToRawLongBits", "(D)J")?
             }
@@ -509,7 +566,7 @@ impl Generator<'_> {
             _ => code.push(Instruction::I2l),
         }
         code.push(Instruction::Lreturn);
-        Ok((code, 3))
+        Ok((code, 4))
     }
 
     fn invoke_body(
@@ -619,17 +676,6 @@ impl Generator<'_> {
                 named.name == name && named.descriptor.as_ref().is_none_or(|d| d == descriptor)
             })
         };
-        let is_interface = self
-            .classes
-            .get(class)
-            .is_some_and(|info| info.is_interface);
-        let reference = if is_static {
-            "invokeStatic"
-        } else if is_interface {
-            "invokeInterface"
-        } else {
-            "invokeVirtual"
-        };
         let mut code = Code::default();
         if let Some(named) = named {
             Self::check_named(builder, &mut code, named)?;
@@ -667,25 +713,9 @@ impl Generator<'_> {
         other.push(Instruction::Athrow);
         code.unless_same(other);
 
-        let (visible, hidden): (Vec<&str>, Vec<&str>) = (self.lookup_classes.iter())
-            .map(String::as_str)
-            .partition(|lookup| self.classes.class_accessible(class, lookup));
-        if !hidden.is_empty() {
-            let mut body = Code::default();
-            body.push(Instruction::Aload_1);
-            body.push(Instruction::Aload_0);
-            builder.call_static(
-                &mut body,
-                LOOKUPS,
-                "hidden",
-                "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Throwable;",
-            )?;
-            body.push(Instruction::Athrow);
-            when_one_of(builder, &mut code, &hidden, &visible, body)?;
-            // Nobody gets past that.
-            if visible.is_empty() {
-                return Ok(code);
-            }
+        // None of the members is answered to a lookup class that may not name this one.
+        if self.check_accessible(builder, &mut code, class)? {
+            return Ok(code);
         }
 
         let equals = |builder: &mut Builder,
@@ -703,47 +733,7 @@ impl Generator<'_> {
 
         let members = self.classes.members(class);
         for member in members.iter().filter(|m| wanted(&m.name, &m.descriptor)) {
-            let mut case = Code::default();
-            if member.invoke.is_static() != is_static {
-                case = Self::throw(builder, "refused", reference)?;
-            } else if answered_at_call(&member.declarer, &member.name).is_some() {
-                // A handle would run it for the generated class and not for its caller.
-                case = Self::throw(builder, "lacking", &member.declarer.replace('/', "."))?;
-            } else {
-                // The handles this member gives, by receiver type, with who gets each.
-                let mut receivers: Vec<(String, Vec<&str>)> = Vec::new();
-                let mut refused = Vec::new();
-                for &lookup in &visible {
-                    let Some(receiver) = self.classes.receiver(class, member, lookup) else {
-                        refused.push(lookup);
-                        continue;
-                    };
-                    match receivers.iter_mut().find(|(r, _)| *r == receiver) {
-                        Some((_, lookups)) => lookups.push(lookup),
-                        None => receivers.push((receiver, vec![lookup])),
-                    }
-                }
-                let mut cases = Vec::new();
-                for (receiver, lookups) in receivers {
-                    let (mut parameters, result) = split(&member.descriptor);
-                    if !member.invoke.is_static() {
-                        parameters.insert(0, descriptor_of(&receiver));
-                    }
-                    let target = Target {
-                        member,
-                        parameters,
-                        result,
-                    };
-                    let mut made = Code::default();
-                    self.handle(builder, &mut made, &target)?;
-                    made.push(Instruction::Areturn);
-                    cases.push((lookups, made));
-                }
-                if !refused.is_empty() || cases.is_empty() {
-                    cases.push((refused, Self::throw(builder, "refused", reference)?));
-                }
-                by_lookup(builder, &mut case, cases)?;
-            }
+            let case = self.member_case(builder, class, member, is_static)?;
             equals(builder, &mut code, &member.name, &member.descriptor)?;
             code.when(case);
         }
@@ -756,18 +746,189 @@ impl Generator<'_> {
             {
                 continue;
             }
-            let case = if member.is_static != is_static {
-                Self::throw(builder, "refused", reference)?
-            } else if member.is_protected {
-                self.lacking_protected(builder, class, &declarer, member, reference)?
-            } else {
-                Self::throw(builder, "lacking", &declarer.replace('/', "."))?
-            };
+            let case = self.missing_case(builder, class, &declarer, member, is_static)?;
             equals(builder, &mut code, member.name, member.descriptor)?;
             code.when(case);
         }
+        let reference = self.reference_kind(class, is_static);
         code.0.extend(Self::throw(builder, "absent", reference)?.0);
         Ok(code)
+    }
+
+    /// The `findStatic` or `findVirtual` method of one lookup whose class, name and type are
+    /// constants: what [`Self::find`] answers for them, without looking.
+    fn constant_find(
+        &mut self,
+        builder: &mut Builder,
+        class: &str,
+        named: (&str, &str),
+        is_static: bool,
+    ) -> Result<Code, FrontendError> {
+        let (name, descriptor) = named;
+        let mut code = Code::default();
+        // A null lookup throws before anything else; the other arguments are constants.
+        code.push(Instruction::Aload_0);
+        builder.call_static(
+            &mut code,
+            LOOKUPS,
+            "receiver",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        )?;
+        code.push(Instruction::Pop);
+        if name == "<init>" || name == "<clinit>" {
+            code.push(builder.text(name)?);
+            builder.call_static(
+                &mut code,
+                LOOKUPS,
+                "illegal",
+                "(Ljava/lang/String;)Ljava/lang/Throwable;",
+            )?;
+            code.push(Instruction::Athrow);
+            return Ok(code);
+        }
+        if self.check_accessible(builder, &mut code, class)? {
+            return Ok(code);
+        }
+        let means = |other: &str, of: &str| other == name && of == descriptor;
+        let members = self.classes.members(class);
+        let answer = if let Some(member) = members.iter().find(|m| means(&m.name, &m.descriptor)) {
+            self.member_case(builder, class, member, is_static)?
+        } else if let Some((declarer, member)) = self
+            .classes
+            .missing(class)
+            .into_iter()
+            .find(|(_, m)| means(m.name, m.descriptor))
+        {
+            self.missing_case(builder, class, &declarer, member, is_static)?
+        } else {
+            let reference = self.reference_kind(class, is_static);
+            Self::throw(builder, "absent", reference)?
+        };
+        code.0.extend(answer.0);
+        Ok(code)
+    }
+
+    /// The kind of reference that a refusal's message names.
+    fn reference_kind(&self, class: &str, is_static: bool) -> &'static str {
+        if is_static {
+            "invokeStatic"
+        } else if self
+            .classes
+            .get(class)
+            .is_some_and(|info| info.is_interface)
+        {
+            "invokeInterface"
+        } else {
+            "invokeVirtual"
+        }
+    }
+
+    /// The lookup classes that may name `class`, and those that may not.
+    fn by_access(&self, class: &str) -> (Vec<&'a str>, Vec<&'a str>) {
+        (self.lookup_classes.iter())
+            .map(String::as_str)
+            .partition(|lookup| self.classes.class_accessible(class, lookup))
+    }
+
+    /// Refuses the lookup classes that may not name `class`, and says whether that is all of
+    /// them, so that nothing may follow.
+    fn check_accessible(
+        &self,
+        builder: &mut Builder,
+        code: &mut Code,
+        class: &str,
+    ) -> Result<bool, FrontendError> {
+        let (visible, hidden) = self.by_access(class);
+        if hidden.is_empty() {
+            return Ok(false);
+        }
+        let mut body = Code::default();
+        body.push(Instruction::Aload_1);
+        body.push(Instruction::Aload_0);
+        builder.call_static(
+            &mut body,
+            LOOKUPS,
+            "hidden",
+            "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Throwable;",
+        )?;
+        body.push(Instruction::Athrow);
+        when_one_of(builder, code, &hidden, &visible, body)?;
+        Ok(visible.is_empty())
+    }
+
+    /// What a lookup on `class` that means `member` does.
+    fn member_case(
+        &mut self,
+        builder: &mut Builder,
+        class: &str,
+        member: &Member,
+        is_static: bool,
+    ) -> Result<Code, FrontendError> {
+        let reference = self.reference_kind(class, is_static);
+        let (visible, _) = self.by_access(class);
+        let mut case = Code::default();
+        if member.invoke.is_static() != is_static {
+            case = Self::throw(builder, "refused", reference)?;
+        } else if answered_at_call(&member.declarer, &member.name).is_some() {
+            // A handle would run it for the generated class and not for its caller.
+            case = Self::throw(builder, "lacking", &member.declarer.replace('/', "."))?;
+        } else {
+            // The handles this member gives, by receiver type, with who gets each.
+            let mut receivers: Vec<(String, Vec<&str>)> = Vec::new();
+            let mut refused = Vec::new();
+            for lookup in visible {
+                let Some(receiver) = self.classes.receiver(class, member, lookup) else {
+                    refused.push(lookup);
+                    continue;
+                };
+                match receivers.iter_mut().find(|(r, _)| *r == receiver) {
+                    Some((_, lookups)) => lookups.push(lookup),
+                    None => receivers.push((receiver, vec![lookup])),
+                }
+            }
+            let mut cases = Vec::new();
+            for (receiver, lookups) in receivers {
+                let (mut parameters, result) = split(&member.descriptor);
+                if !member.invoke.is_static() {
+                    parameters.insert(0, descriptor_of(&receiver));
+                }
+                let target = Target {
+                    member,
+                    parameters,
+                    result,
+                };
+                let mut made = Code::default();
+                self.handle(builder, &mut made, &target)?;
+                made.push(Instruction::Areturn);
+                cases.push((lookups, made));
+            }
+            if !refused.is_empty() || cases.is_empty() {
+                cases.push((refused, Self::throw(builder, "refused", reference)?));
+            }
+            by_lookup(builder, &mut case, cases)?;
+        }
+        Ok(case)
+    }
+
+    /// What a lookup on `class` that means the JDK method `member`, which the library lacks,
+    /// throws.
+    fn missing_case(
+        &mut self,
+        builder: &mut Builder,
+        class: &str,
+        declarer: &str,
+        member: Missing,
+        is_static: bool,
+    ) -> Result<Code, FrontendError> {
+        let reference = self.reference_kind(class, is_static);
+        let case = if member.is_static != is_static {
+            Self::throw(builder, "refused", reference)?
+        } else if member.is_protected {
+            self.lacking_protected(builder, class, declarer, member, reference)?
+        } else {
+            Self::throw(builder, "lacking", &declarer.replace('/', "."))?
+        };
+        Ok(case)
     }
 
     /// What a lookup on `class` of a protected JDK method that the library lacks throws: the
@@ -821,6 +982,27 @@ impl Generator<'_> {
                 Some((code, 5)),
             )?;
         }
+        self.generated.push(builder.class);
+        Ok(())
+    }
+
+    /// The class `name` with the one method `find` that answers a lookup on `class` of
+    /// `named`, a name and a method descriptor.
+    fn constant_class(
+        &mut self,
+        name: &str,
+        class: &str,
+        named: (&str, &str),
+        find: &str,
+    ) -> Result<(), FrontendError> {
+        let mut builder = Builder::final_class(name, OBJECT, &[])?;
+        let code = self.constant_find(&mut builder, class, named, find == FIND_STATIC)?;
+        builder.method(
+            MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
+            find,
+            GENERATED_FIND_DESCRIPTOR,
+            Some((code, 4)),
+        )?;
         self.generated.push(builder.class);
         Ok(())
     }
@@ -894,17 +1076,12 @@ fn invoker_class(descriptor: &str) -> Result<ClassFile<'static>, FrontendError> 
 
 /// Generates the classes of `lookups`, the answered sites in order.
 pub(super) fn generate(
-    program: &[&ClassFile],
     facts: &[ClassFacts],
     called: &BTreeSet<String>,
     upcalls: bool,
     lookup_classes: &BTreeSet<String>,
     lookups: Vec<Lookup>,
 ) -> Result<Plan, FrontendError> {
-    let mut nest_hosts = FxHashMap::default();
-    for cf in program {
-        nest_hosts.extend(nest_host(cf)?);
-    }
     let mut generator = Generator {
         classes: Classes {
             loaded: facts
@@ -912,7 +1089,7 @@ pub(super) fn generate(
                 .map(|class| (class.info.name.as_str(), &class.info))
                 .collect(),
             builtin: builtin_classes(),
-            nest_hosts,
+            nest_hosts: nest_hosts(facts),
         },
         called,
         upcalls,
@@ -924,9 +1101,43 @@ pub(super) fn generate(
     for descriptor in called {
         generator.generated.push(invoker_class(descriptor)?);
     }
-    // The lookups of one class for one `Named`, shared by every site that wants them.
+    // A site whose arguments are all constants gets its answer, one class for each.
+    let constant = |lookup: &Lookup| -> Option<(String, String, String, String)> {
+        let named = lookup.named.as_ref()?;
+        let descriptor = named.descriptor.clone()?;
+        let class = lookup.classes.first().filter(|_| lookup.literal)?;
+        Some((
+            class.clone(),
+            named.name.clone(),
+            descriptor,
+            lookup.find.clone(),
+        ))
+    };
+    let mut plan = Plan {
+        upcalls,
+        ..Plan::default()
+    };
+    let mut answers = BTreeMap::new();
+    for lookup in &lookups {
+        let Some(key) = constant(lookup) else {
+            continue;
+        };
+        let count = answers.len();
+        let owner = match answers.entry(key) {
+            Entry::Occupied(made) => String::clone(made.get()),
+            Entry::Vacant(free) => {
+                let name = format!("{CONSTANT_LOOKUP_PREFIX}{count}");
+                let (class, member, descriptor, find) = free.key();
+                generator.constant_class(&name, class, (member, descriptor), find)?;
+                free.insert(name).clone()
+            }
+        };
+        plan.sites.insert(lookup.site.clone(), owner);
+    }
+    // The lookups of one class for one `Named`, shared by every other site that wants them.
     let wanted: BTreeSet<(&str, Option<&Named>)> = lookups
         .iter()
+        .filter(|lookup| constant(lookup).is_none())
         .flat_map(|lookup| {
             let named = lookup.named.as_ref();
             lookup.classes.iter().map(move |c| (c.as_str(), named))
@@ -944,13 +1155,9 @@ pub(super) fn generate(
         generator.lookup_class(&name, class, named)?;
         names.insert((class, named), name);
     }
-    let mut plan = Plan {
-        upcalls,
-        ..Plan::default()
-    };
     let mut choosers = BTreeMap::new();
     let (mut any, mut narrowed) = (0, 0);
-    for lookup in &lookups {
+    for lookup in lookups.iter().filter(|lookup| constant(lookup).is_none()) {
         let named = lookup.named.as_ref();
         let of = |class: &str| names[&(class, named)].clone();
         let owner = if let (1, Some(class)) = (lookup.classes.len(), lookup.classes.first()) {

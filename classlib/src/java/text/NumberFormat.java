@@ -62,7 +62,8 @@ public abstract class NumberFormat extends Format {
         if (object == this) {
             return true;
         }
-        if (!(object instanceof NumberFormat)) {
+        // brolgac: by class, as documented (fixture FormatEquals).
+        if (object == null || getClass() != object.getClass()) {
             return false;
         }
         NumberFormat obj = (NumberFormat) object;

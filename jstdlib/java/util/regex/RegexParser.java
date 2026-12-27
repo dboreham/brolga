@@ -1,8 +1,7 @@
 package java.util.regex;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Locale;
 
 /**
@@ -19,7 +18,8 @@ final class RegexParser {
     private final boolean mayQuote;
     private int flags;
     private int groupCount;
-    private final HashMap<String, Integer> names = new HashMap<>();
+    /** The named groups, or null until there is one. */
+    private HashMap<String, Integer> names;
     /** How many alternations enclose the parser's position; the whole pattern is depth 1. */
     private int depth;
     /** Whether the first item of the top-level sequence is a bare beginning-of-input anchor. */
@@ -62,6 +62,7 @@ final class RegexParser {
         return groupCount;
     }
 
+    /** The named groups, or null when there is none. */
     HashMap<String, Integer> names() {
         return names;
     }
@@ -91,10 +92,11 @@ final class RegexParser {
 
     Rx parse() {
         if ((flags & Pattern.LITERAL) != 0) {
-            List<Rx> items = new ArrayList<>();
+            Rx[] items = new Rx[pattern.codePointCount(0, pattern.length())];
+            int count = 0;
             for (int i = 0; i < pattern.length(); ) {
                 int cp = pattern.codePointAt(i);
-                items.add(literal(cp));
+                items[count++] = literal(cp);
                 i += Character.charCount(cp);
             }
             if (canonEq) {
@@ -156,22 +158,32 @@ final class RegexParser {
 
     private Rx alternation() {
         depth++;
-        List<Rx> options = new ArrayList<>();
-        options.add(concatenation());
+        Rx result = concatenation();
+        // The array exists only once a '|' is seen.
+        Rx[] options = null;
+        int count = 1;
         while (true) {
             skipFiller();
             if (syntax() != '|') {
                 break;
             }
             advance(1);
-            options.add(concatenation());
+            if (options == null) {
+                options = new Rx[] {result, null};
+            } else if (count == options.length) {
+                options = Arrays.copyOf(options, 2 * count);
+            }
+            options[count++] = concatenation();
         }
         depth--;
-        return options.size() == 1 ? options.get(0) : new Rx.Choice(options);
+        return options == null ? result : new Rx.Choice(trimmed(options, count));
     }
 
     private Rx concatenation() {
-        List<Rx> items = new ArrayList<>();
+        // A single item stands for itself; the array exists from the second one on.
+        Rx only = null;
+        Rx[] items = null;
+        int count = 0;
         // The current run of unquantified literals, and whether its first one is wide alone.
         int run = 0;
         boolean runWide = false;
@@ -210,15 +222,33 @@ final class RegexParser {
                     widenLone(1, wide);
                     run = 0;
                 }
-                if (depth == 1 && items.isEmpty() && c != '(' && item instanceof Rx.Anchor a
+                if (depth == 1 && only == null && c != '(' && item instanceof Rx.Anchor a
                         && a.kind() == RegexCode.BEGIN) {
                     startsAnchored = true;
                 }
-                items.add(item);
+                if (only == null) {
+                    only = item;
+                } else {
+                    if (items == null) {
+                        items = new Rx[] {only, null, null, null};
+                        count = 1;
+                    } else if (count == items.length) {
+                        items = Arrays.copyOf(items, 2 * count);
+                    }
+                    items[count++] = item;
+                }
             }
         }
         widenLone(run, runWide);
-        return items.size() == 1 ? items.get(0) : new Rx.Sequence(items);
+        if (items != null) {
+            return new Rx.Sequence(trimmed(items, count));
+        }
+        return only != null ? only : new Rx.Sequence(new Rx[0]);
+    }
+
+    /** The first `count` of `items`, in the same array when that is all of it. */
+    private static Rx[] trimmed(Rx[] items, int count) {
+        return count == items.length ? items : Arrays.copyOf(items, count);
     }
 
     /**
@@ -453,7 +483,9 @@ final class RegexParser {
                     return new Rx.Look(body, direction, negative);
                 }
                 String name = groupName();
-                if (names.containsKey(name)) {
+                if (names == null) {
+                    names = new HashMap<>();
+                } else if (names.containsKey(name)) {
                     throw syntaxError("Named capturing group <" + name + "> is already defined", pos);
                 }
                 advance(1);
@@ -617,7 +649,7 @@ final class RegexParser {
                 }
                 advance(1);
                 String name = groupName();
-                Integer index = names.get(name);
+                Integer index = names == null ? null : names.get(name);
                 if (index == null) {
                     throw syntaxError("named capturing group <" + name + "> does not exist", pos);
                 }
@@ -1310,9 +1342,12 @@ final class RegexParser {
 
     /** In COMMENTS mode, skips whitespace and #-comments up to the end of the line. */
     private void skipFiller() {
-        if (!flagSet(Pattern.COMMENTS)) {
-            return;
+        if (flagSet(Pattern.COMMENTS)) {
+            skipComments();
         }
+    }
+
+    private void skipComments() {
         // Whitespace and '#' in a quotation stand for themselves. A held unit comes before
         // whatever is at pos.
         while (held < 0 && !atEnd() && !quoted) {

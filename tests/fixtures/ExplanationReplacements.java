@@ -1,7 +1,14 @@
+import com.sun.net.httpserver.HttpServer;
+import java.lang.reflect.TypeVariable;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.io.InputStream;
 import java.text.DateFormat;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -51,16 +58,17 @@ public class ExplanationReplacements {
     // BEGIN replacement: ClassMetadata
     static void exampleClassMetadata() throws Exception {
         Class<?> type = String.class;
-        if (type == String.class) System.out.println("known");
+        System.out.println(type.getPackageName());
     }
     // END replacement: ClassMetadata
 
-    // BEGIN replacement: AtomicFieldUpdaters
-    static void exampleAtomicFieldUpdaters() throws Exception {
-        AtomicInteger count = new AtomicInteger(); System.out.println(count.incrementAndGet());
-        AtomicLong countLong = new AtomicLong(); System.out.println(countLong.incrementAndGet());
+    // BEGIN replacement: GenericSignatures
+    static void exampleGenericSignatures() throws Exception {
+        Class<?> declaring = ArrayList.class;
+        TypeVariable<?> element = declaring.getTypeParameters()[0];
+        System.out.println(element.getName() + " is declared by " + declaring.getSimpleName());
     }
-    // END replacement: AtomicFieldUpdaters
+    // END replacement: GenericSignatures
 
     // BEGIN replacement: ResourceURLs
     static void exampleResourceURLs() throws Exception {
@@ -263,9 +271,26 @@ public class ExplanationReplacements {
 
     // BEGIN replacement: URIAndURL
     static void exampleURIAndURL() throws Exception {
-        System.out.println(URI.create("https://example.com/data.bin").getPath());
+        System.out.println(java.net.URI.create("https://example.com/data.bin").toURL().getPath());
     }
     // END replacement: URIAndURL
+
+    // BEGIN replacement: HttpClient
+    static void exampleHttpClient() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:8080/")).build();
+        HttpClient client = HttpClient.newHttpClient();
+        CompletableFuture<Void> printed = client.sendAsync(request, HttpResponse.BodyHandlers.ofLines())
+                .thenAccept(response -> response.body().forEach(System.out::println));
+        printed.cancel(true);
+    }
+    // END replacement: HttpClient
+
+    // BEGIN replacement: HttpServer
+    static void exampleHttpServer() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.stop(0);
+    }
+    // END replacement: HttpServer
 
     // BEGIN replacement: Sockets
     static void exampleSockets() throws Exception {
@@ -323,8 +348,8 @@ public class ExplanationReplacements {
     public static void main(String[] args) throws Exception {
         exampleReferences();
         exampleClassMetadata();
-        exampleAtomicFieldUpdaters();
         exampleResourceURLs();
+        exampleGenericSignatures();
         exampleNioChannels();
         exampleScheduledExecutors();
         exampleForkJoin();
@@ -346,6 +371,8 @@ public class ExplanationReplacements {
         exampleLogging();
         exampleURIAndURL();
         exampleSockets();
+        exampleHttpServer();
+        exampleHttpClient();
         exampleJar();
         exampleJMX();
         exampleObservable();

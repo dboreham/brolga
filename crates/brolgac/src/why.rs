@@ -16,7 +16,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
-use brolga_frontend::{FindingLocation, MethodId};
+use brolga_frontend::shown_names::is_helper;
+use brolga_frontend::{FindingLocation, MethodId, shown_name};
 use serde::Serialize;
 
 use crate::services::FACTORY;
@@ -133,7 +134,12 @@ impl GraphNode {
             Self::Root => "entry".to_owned(),
             Self::Method {
                 method: Some(m), ..
-            } => format!("{}.{}{}", m.class, m.name, m.descriptor),
+            } => format!(
+                "{}.{}{}",
+                m.class,
+                shown_name(&m.class, &m.name),
+                m.descriptor
+            ),
             Self::Method { symbol, .. } => symbol.clone(),
             Self::Initialized(class) => format!("{class} initialized"),
             Self::Instantiated(class) => format!("{class} instantiated"),
@@ -225,6 +231,9 @@ impl ReachGraph {
             }
             GraphNode::Reference { .. } => Shown::Location,
             GraphNode::Site { .. } => Shown::Hidden(None),
+            GraphNode::Method {
+                method: Some(m), ..
+            } if is_helper(&m.class, &m.name) => Shown::Hidden(None),
             node @ GraphNode::Method {
                 method: Some(m), ..
             } => {
@@ -698,12 +707,19 @@ pub fn chain<'a>(
     let mut via = None;
     let mut needs = Vec::new();
     let mut last_kind = EdgeKind::Main;
+    // Inside a helper, the step keeps the location of the call the program's code made.
+    let mut in_helper = false;
     for (to, kind, other) in path {
         if let Some(other) = other {
             needs.extend(graph.needs(names, &search, other));
         }
         last_kind = kind;
+        let helper = matches!(
+            &graph.nodes[to as usize],
+            GraphNode::Method { method: Some(m), .. } if is_helper(&m.class, &m.name)
+        );
         match graph.shown(names, to) {
+            Shown::Location if in_helper => {}
             Shown::Location => {
                 let GraphNode::Reference { location: at, .. } = &graph.nodes[to as usize] else {
                     unreachable!("only a reference is a location");
@@ -714,8 +730,12 @@ pub fn chain<'a>(
                     needs.push(graph.other_cause(names, &search, trigger));
                 }
             }
-            Shown::Hidden(stands_for) => via = stands_for.or(via),
+            Shown::Hidden(stands_for) => {
+                in_helper |= helper;
+                via = stands_for.or(via);
+            }
             Shown::Step(label) => {
+                in_helper = false;
                 needs.sort_by_key(|n: &OtherCause| n.cause);
                 needs.dedup();
                 steps.push(ChainStep {

@@ -120,34 +120,31 @@ public final class Locale implements Cloneable, java.io.Serializable {
         };
     }
 
+    /** The text with the letters A to Z in lower case. Every other character stays. */
     private static String asciiLower(String value) {
-        int first = 0;
-        while (first < value.length() && (value.charAt(first) < 'A' || value.charAt(first) > 'Z')) {
-            first++;
-        }
-        if (first == value.length()) return value;
-        char[] chars = value.toCharArray();
-        for (int i = first; i < chars.length; i++) {
-            if (chars[i] >= 'A' && chars[i] <= 'Z') {
-                chars[i] = (char) (chars[i] + ('a' - 'A'));
-            }
-        }
-        return new String(chars);
+        return swapCase(value, 'A', 'Z');
     }
 
+    /** The text with the letters a to z in upper case. Every other character stays. */
     private static String asciiUpper(String value) {
-        int first = 0;
-        while (first < value.length() && (value.charAt(first) < 'a' || value.charAt(first) > 'z')) {
-            first++;
-        }
-        if (first == value.length()) return value;
-        char[] chars = value.toCharArray();
-        for (int i = first; i < chars.length; i++) {
-            if (chars[i] >= 'a' && chars[i] <= 'z') {
-                chars[i] = (char) (chars[i] - ('a' - 'A'));
+        return swapCase(value, 'a', 'z');
+    }
+
+    /**
+     * The text with the ASCII letters from {@code first} to {@code last} in the other case, and the
+     * text itself if it has none.
+     */
+    private static String swapCase(String value, char first, char last) {
+        char[] changed = null;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= first && c <= last) {
+                if (changed == null) changed = value.toCharArray();
+                // The two cases of an ASCII letter differ in this one bit.
+                changed[i] = (char) (c ^ 0x20);
             }
         }
-        return new String(chars);
+        return changed == null ? value : new String(changed);
     }
 
     /**

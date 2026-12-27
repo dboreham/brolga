@@ -1,6 +1,8 @@
-//! The class path: directories and jar files searched in order, as `java -cp` searches them.
+//! The class path: directories and jar files searched in order, as `java -cp` searches them,
+//! then what the command line names without an option, which may also be class files.
 //!
-//! The first entry that defines a class wins and later definitions are shadowed. A jar's
+//! An entry that is `*` or ends in `/*` stands for the jars in that folder, unless a file of that
+//! name exists. The first entry that defines a class wins and later definitions are shadowed. A jar's
 //! manifest `Class-Path` entries are searched right after the jar. In a multi-release jar the
 //! newest `META-INF/versions/N/` entry with `N <= 25` replaces the base entry, as on JDK 25.
 //! A `module-info.class` defines no class and changes nothing, because a class path program runs
@@ -20,15 +22,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use brolga_frontend::{
-    Finding, FindingKind, FindingLocation, MAX_CLASS_FILE_MAJOR, is_library_class, java_release,
-    newer_class_finding,
-};
+use brolga_frontend::{MAX_CLASS_FILE_MAJOR, java_release};
 use ristretto_classfile::{ClassFile, Constant, attributes::Attribute};
 use serde::Serialize;
-use zip::{CompressionMethod, ZipArchive};
+use zip::{CompressionMethod, ZipArchive, result::ZipError};
 
-use crate::resources::ResourceError;
+use crate::{resources::ResourceError, unloadable::Unreadable};
 
 /// The Java feature release the compiler targets; multi-release entries above it are ignored.
 const JAVA_RELEASE: u32 = java_release(MAX_CLASS_FILE_MAJOR) as u32;
@@ -78,14 +77,22 @@ pub struct Problem {
 pub enum ProblemKind {
     /// The archive cannot be read as a zip file.
     Malformed { detail: String },
-    /// A `.class` entry does not parse as a class file.
-    MalformedClass { detail: String },
+    /// The jar's manifest can be read in two ways: `java` does not read it, or not all of it.
+    MalformedManifest { detail: String },
     /// A file in a class path directory cannot be read.
     Unreadable { detail: String },
     /// An entry name is absolute, contains `..`, `\` or NUL, or is not UTF-8.
     UnsafeEntryName,
     /// Two entries share one name, so which one the JVM would read is unclear.
     DuplicateEntry,
+    /// A folder, or a jar's folder entry, has a class file's name. `java` reads it as that class
+    /// and looks no further.
+    FolderForClass,
+    /// A symbolic link in a class path directory to a folder that holds the link. It is not
+    /// followed.
+    LinkToParent { target: String },
+    /// A class path holds more files and folders than [`Limits::max_entries`].
+    TooManyEntries { limit: usize },
     /// The archive or one entry decompresses past a [`Limits`] cap.
     TooLarge { limit: String },
     /// An entry uses a compression method other than stored or deflated.
@@ -108,6 +115,22 @@ pub enum ProblemKind {
     ManifestEntryOutsideJarFolder,
     /// A manifest `Class-Path` entry whose `%` escapes do not decode to a UTF-8 path.
     MalformedManifestEntry,
+    /// A manifest `Class-Path` entry that names a jar with a `#` fragment.
+    ManifestEntryHasFragment,
+    /// A manifest `Class-Path` entry with a `..` segment that stays in the jar's folder.
+    ManifestEntryHasParent { written: String },
+    /// A wildcard entry whose folder does not exist.
+    WildcardFolderMissing { folder: String },
+    /// A wildcard entry whose folder holds no jar.
+    NoJarInWildcardFolder { folder: String },
+    /// Two jars of a wildcard entry hold different files for `class`, the first such class by
+    /// name, and for `others` more. Those of `used` are the ones searched first.
+    DifferingClasses {
+        class: String,
+        others: usize,
+        used: String,
+        shadowed: String,
+    },
 }
 
 impl ProblemKind {
@@ -116,16 +139,20 @@ impl ProblemKind {
         matches!(
             self,
             Self::Malformed { .. }
-                | Self::MalformedClass { .. }
+                | Self::MalformedManifest { .. }
                 | Self::Unreadable { .. }
                 | Self::UnsafeEntryName
                 | Self::DuplicateEntry
+                | Self::FolderForClass
+                | Self::TooManyEntries { .. }
                 | Self::TooLarge { .. }
                 | Self::UnsupportedCompression { .. }
                 | Self::Encrypted
                 | Self::NotFileOrDirectory
                 | Self::ManifestEntryOutsideJarFolder
                 | Self::MalformedManifestEntry
+                | Self::ManifestEntryHasParent { .. }
+                | Self::ManifestEntryHasFragment
         )
     }
 }
@@ -137,18 +164,36 @@ impl fmt::Display for Problem {
             write!(f, "!{entry}")?;
         }
         let message = match &self.kind {
-            ProblemKind::Malformed { detail } => format!("not a readable zip archive: {detail}"),
-            ProblemKind::MalformedClass { detail } => {
-                format!("not a readable class file: {detail}")
+            ProblemKind::Malformed { detail } => format!(
+                "cannot be read as a jar: {detail}; get a fresh copy of it, or build it again"
+            ),
+            ProblemKind::MalformedManifest { detail } => {
+                format!("manifest can be read in two ways, so brolgac refuses it: {detail}")
             }
             ProblemKind::Unreadable { detail } => format!("cannot be read: {detail}"),
             ProblemKind::UnsafeEntryName => "entry name escapes the archive root".to_owned(),
             ProblemKind::DuplicateEntry => "two entries have this name".to_owned(),
+            ProblemKind::FolderForClass => "is a folder with a class file's name, which `java` \
+                 takes for that class; remove it, or build the jar again without it"
+                .to_owned(),
+            ProblemKind::LinkToParent { target } => {
+                format!("symbolic link to '{target}', a folder that holds it; not followed")
+            }
+            ProblemKind::TooManyEntries { limit } => {
+                format!("contains more than {limit} entries, counting linked paths")
+            }
             ProblemKind::TooLarge { limit } => format!("decompresses past the {limit} limit"),
             ProblemKind::UnsupportedCompression { method } => {
-                format!("compression method {method} is not supported")
+                format!(
+                    "compression method {method} is not supported; build the jar again with \
+                     stored or deflated entries"
+                )
             }
-            ProblemKind::Encrypted => "entry is encrypted".to_owned(),
+            ProblemKind::Encrypted => {
+                "entry is encrypted; build the jar again without encryption, \
+                with stored or deflated entries"
+                    .to_owned()
+            }
             ProblemKind::SignatureNotVerified => {
                 "signed jar: the signature is not verified".to_owned()
             }
@@ -163,13 +208,49 @@ impl fmt::Display for Problem {
             ProblemKind::MalformedManifestEntry => {
                 "manifest Class-Path entry has a malformed % escape".to_owned()
             }
+            ProblemKind::ManifestEntryHasFragment => "manifest Class-Path entry names a jar \
+                 with a `#`, through which `java` finds its classes and not its resources; \
+                 remove the `#` and what follows it"
+                .to_owned(),
+            ProblemKind::ManifestEntryHasParent { written } => format!(
+                "manifest Class-Path entries with `..` are not followed; write it as {written} \
+                 in the jar's manifest"
+            ),
+            ProblemKind::WildcardFolderMissing { folder } => {
+                format!("folder '{folder}' does not exist")
+            }
+            ProblemKind::NoJarInWildcardFolder { folder } => {
+                format!("no .jar files found in '{folder}'")
+            }
+            ProblemKind::DifferingClasses {
+                class,
+                others: 0,
+                used,
+                shadowed,
+            } => format!("{class} differs in {used} and {shadowed}; {used} is used."),
+            ProblemKind::DifferingClasses {
+                class,
+                others,
+                used,
+                shadowed,
+            } => {
+                let classes = if *others == 1 { "class" } else { "classes" };
+                format!(
+                    "{class} and {others} other {classes} differ in {used} and {shadowed}; those \
+                     of {used} are used."
+                )
+            }
         };
         let severity = if self.kind.refuses_archive() {
             "refused"
         } else {
             "warning"
         };
-        write!(f, ": {severity}: {message}")
+        match &self.kind {
+            ProblemKind::WildcardFolderMissing { .. }
+            | ProblemKind::NoJarInWildcardFolder { .. } => write!(f, ": {message}"),
+            _ => write!(f, ": {severity}: {message}"),
+        }
     }
 }
 
@@ -180,6 +261,8 @@ pub struct ClassEntry {
     pub bytes: Vec<u8>,
     /// The directory or jar it came from.
     pub source: PathBuf,
+    /// The `N` of the `META-INF/versions/N/` entry of a multi-release jar that was read.
+    pub version: Option<u32>,
 }
 
 /// A non-class file found on the class path, named by its path (`pkg/data.txt`). Its bytes are
@@ -211,33 +294,147 @@ enum Origin {
     JarEntry { jar: PathBuf, entry: String },
 }
 
+impl Origin {
+    /// The file or jar that holds the bytes.
+    fn source(&self) -> PathBuf {
+        match self {
+            Self::File(path) | Self::JarEntry { jar: path, .. } => path.clone(),
+        }
+    }
+}
+
+/// A resource that a wildcard entry's order shadows.
+#[derive(Debug)]
+struct Rival {
+    /// How a warning names the file that is used, and this one.
+    used: String,
+    shadowed: String,
+    other: Resource,
+    /// The wildcard entry as given.
+    folder: PathBuf,
+}
+
 /// Everything the class path defines, after shadowing.
 #[derive(Debug, Default)]
 pub struct Classpath {
     pub classes: Vec<ClassEntry>,
     pub resources: Vec<Resource>,
     pub problems: Vec<Problem>,
-    /// `Main-Class` from the manifest when the class path is a single jar, as `pkg/Name`.
+    /// `Main-Class` from the manifest when the class path is a single jar, as `pkg/Name`. A
+    /// wildcard entry never counts as one.
     pub main_class: Option<String>,
     /// Every manifest `Class-Path` entry that was followed, resolved against its jar's folder.
     pub followed_manifest_entries: Vec<PathBuf>,
+    /// Every jar a wildcard entry stood for, in the order searched.
+    pub wildcard_jars: Vec<PathBuf>,
+    /// Every class file named by itself, as given.
+    pub class_files: Vec<PathBuf>,
+    /// Whether the program was given as class files alone, which hold no resource.
+    pub only_class_files: bool,
     limits: Limits,
     /// Bytes counted so far against [`Limits::max_total_bytes`].
     total_bytes: u64,
     /// Entries counted so far against [`Limits::max_entries`].
     total_entries: usize,
+    /// Why `java -jar` would not start the last jar named directly on the class path, though
+    /// its classes can be read.
+    pub launch_fault: Option<&'static str>,
     /// Set when a cap was exceeded; nothing more is loaded.
     exhausted: bool,
     /// `Main-Class` of the last jar named directly on the class path that was accepted.
     named_jar_main_class: Option<String>,
     seen_classes: FxHashSet<String>,
+    /// Set while the jars of a wildcard entry are added.
+    wildcard: Option<Wildcard>,
+    /// The classes whose bytes could not be read, in class path order.
+    unreadable: Unreadable,
     /// Each resource name, with its index in `resources`.
     resource_index: FxHashMap<String, usize>,
+    /// Folders that `java` would find as a resource, having no file of the name before them:
+    /// the name, and where it is.
+    folder_names: FxHashMap<String, String>,
+    /// Resources of a wildcard entry that another member also holds, by name.
+    rivals: FxHashMap<String, Vec<Rival>>,
     /// Every file in `META-INF/services`, in class path order, shadowed copies included. They
     /// are read only for the services a program loads.
     service_files: Vec<Resource>,
     /// Every `module-info.class`, in class path order.
     module_infos: Vec<ModuleInfo>,
+}
+
+/// What the members of one wildcard entry have supplied so far: each jar or folder it stands
+/// for, with whatever a member's manifest brings along.
+#[derive(Debug, Default)]
+struct Wildcard {
+    /// The entry as given.
+    entry: PathBuf,
+    folder: PathBuf,
+    /// The canonical paths of the members.
+    members: FxHashSet<PathBuf>,
+    /// The member being added.
+    member: PathBuf,
+    /// Each entry read, with the member that reached it first.
+    reached: FxHashMap<EntryKey, PathBuf>,
+    /// Set once two members reach one file, which leaves no order within a member certain.
+    shared: bool,
+    /// Each class a member was first to supply: its place in the class list, the member, and
+    /// the file that holds it.
+    classes: FxHashMap<String, (usize, PathBuf, String)>,
+    /// Files that hold one class differently: the two names, the class, and whether one member
+    /// reached both.
+    differing: Vec<((String, String), String, bool)>,
+    /// Each resource a member was first to supply: the member, and the file that holds it.
+    resources: FxHashMap<String, (PathBuf, String)>,
+    /// Shadowed resources: the place in the resource list of the one used, and whether one
+    /// member reached both. Their bytes are compared only when the program asks for the name.
+    rivals: Vec<(usize, Rival, bool)>,
+}
+
+impl Wildcard {
+    /// How a warning names `source`.
+    fn label(&self, source: &Path) -> String {
+        let inner = source.strip_prefix(&self.folder).unwrap_or(source);
+        inner.display().to_string()
+    }
+
+    /// One warning for each pair of files whose difference the members' order decides.
+    fn problems(mut self) -> Vec<ProblemKind> {
+        self.differing
+            .retain(|(_, _, one_member)| self.shared || !one_member);
+        let mut pairs: Vec<((String, String), String, usize)> = Vec::new();
+        let mut index = FxHashMap::default();
+        for (pair, class, _) in self.differing {
+            let at = *index.entry(pair.clone()).or_insert_with(|| {
+                pairs.push((pair, class.clone(), 0));
+                pairs.len() - 1
+            });
+            let (_, first, count) = &mut pairs[at];
+            if class < *first {
+                *first = class;
+            }
+            *count += 1;
+        }
+        pairs
+            .into_iter()
+            .map(
+                |((used, shadowed), class, count)| ProblemKind::DifferingClasses {
+                    class,
+                    others: count - 1,
+                    used,
+                    shadowed,
+                },
+            )
+            .collect()
+    }
+}
+
+/// What tells two class path entries apart: the file itself, and the folder its manifest's
+/// entries are found from.
+type EntryKey = (PathBuf, PathBuf);
+
+fn entry_key(path: &Path, base: &Path) -> EntryKey {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    (real(path), real(base))
 }
 
 #[derive(Debug)]
@@ -273,60 +470,89 @@ impl Classpath {
         Self::load_with_limits(entries, Limits::default())
     }
 
+    /// [`Self::load`] of `entries`, followed by `named`: what the command line names without an
+    /// option. Each of those is an entry too, or a class file taken as it is. A class file that
+    /// is the only one named gives the main class, as a lone jar does.
+    pub fn load_program(entries: &[PathBuf], named: &[PathBuf]) -> Self {
+        Self::load_all(entries, named, Limits::default())
+    }
+
     pub fn load_with_limits(entries: &[PathBuf], limits: Limits) -> Self {
+        Self::load_all(entries, &[], limits)
+    }
+
+    fn load_all(entries: &[PathBuf], named: &[PathBuf], limits: Limits) -> Self {
         let mut cp = Classpath {
             limits,
             ..Classpath::default()
         };
         let mut visited = FxHashSet::default();
-        for entry in entries {
-            cp.add_entry(entry, &mut visited, 0);
+        let mut only_class = None;
+        cp.only_class_files =
+            entries.is_empty() && !named.is_empty() && named.iter().all(|path| is_class_file(path));
+        let all = entries
+            .iter()
+            .map(|entry| (entry, false))
+            .chain(named.iter().map(|entry| (entry, true)));
+        for (entry, is_named) in all {
+            match wildcard_folder(entry) {
+                Some(folder) => cp.add_wildcard(entry, folder, &mut visited),
+                None if is_named && is_class_file(entry) => {
+                    only_class = cp.add_class_file(entry, &mut visited);
+                }
+                None => cp.add_entry(entry, &mut visited, 0),
+            }
         }
-        if let [_] = entries {
+        if let ([_], Some(class)) = (named, only_class) {
+            cp.main_class = Some(class);
+        } else if let [only] = &[entries, named].concat()[..]
+            && wildcard_folder(only).is_none()
+        {
             cp.main_class = cp.named_jar_main_class.take();
         }
         cp
     }
 
-    /// A finding for each class that declares itself in a package only the standard library may
-    /// use (`is_library_class`). A class that does not parse is reported by the lifter.
-    pub fn reserved_package_findings(&self) -> Vec<Finding> {
-        self.classes
-            .iter()
-            .filter_map(|entry| {
-                let class = ClassFile::from_slice(&entry.bytes).ok()?;
-                let name = class.class_name().ok()?.to_str_lossy().into_owned();
-                is_library_class(&name).then(|| {
-                    Finding::unsupported(
-                        FindingKind::ReservedPackage {
-                            class: name.clone(),
-                        },
-                        FindingLocation {
-                            class: name,
-                            method_name: String::new(),
-                            method_descriptor: String::new(),
-                            bytecode_offset: None,
-                            line: None,
-                        },
-                    )
-                })
+    /// Adds the class file `path` under the name it declares, or its file name when it declares
+    /// none, and returns that name.
+    fn add_class_file(&mut self, path: &Path, visited: &mut FxHashSet<EntryKey>) -> Option<String> {
+        if self.exhausted {
+            return None;
+        }
+        if !visited.insert(entry_key(path, jar_folder(path))) {
+            return None;
+        }
+        let stem = path.file_stem()?.to_string_lossy().into_owned();
+        self.class_files.push(path.to_path_buf());
+        if self.entries_left() == 0 {
+            let limit = format!("{} entries", self.limits.max_entries);
+            self.exceeded(path, None, limit);
+            return None;
+        }
+        self.total_entries += 1;
+        let allowed = self.limits.max_entry_bytes.min(self.bytes_left());
+        let mut bytes = Vec::new();
+        let read = fs::File::open(path)
+            .and_then(|file| file.take(allowed.saturating_add(1)).read_to_end(&mut bytes));
+        if let Err(e) = read {
+            self.add_unreadable(path, None, stem.clone(), e.to_string());
+            return Some(stem);
+        }
+        if bytes.len() as u64 > allowed {
+            let limit = format!("{}-byte entry", self.limits.max_entry_bytes);
+            self.exceeded(path, None, limit);
+            return None;
+        }
+        self.total_bytes += bytes.len() as u64;
+        let name = ClassFile::from_slice(&bytes)
+            .ok()
+            .and_then(|class| {
+                let name = class.class_name().ok()?;
+                Some(name.to_str_lossy().into_owned())
             })
-            .collect()
-    }
-
-    /// A finding for each class of a later release than the compiler reads, with the directory
-    /// or jar that holds it. Every class counts, whether or not the program reaches it.
-    pub fn newer_class_findings(&self) -> Vec<Finding> {
-        self.classes
-            .iter()
-            .filter_map(|entry| {
-                let mut finding = newer_class_finding(&entry.bytes, &entry.name)?;
-                if let FindingKind::NewerClassFile { source, .. } = &mut finding.kind {
-                    *source = Some(entry.source.display().to_string());
-                }
-                Some(finding)
-            })
-            .collect()
+            .unwrap_or(stem);
+        self.add_class(path, None, name.clone(), bytes);
+        Some(name)
     }
 
     /// Whether any problem refused an archive.
@@ -362,7 +588,7 @@ impl Classpath {
         }
         for (jar, wanted) in by_jar {
             let mut archive = fs::File::open(jar)
-                .and_then(|file| ZipArchive::new(file).map_err(io::Error::other))
+                .and_then(|file| ZipArchive::new(file).map_err(archive_error))
                 .map_err(|source| ResourceError {
                     origin: jar.display().to_string(),
                     source,
@@ -371,10 +597,11 @@ impl Classpath {
                 let mut bytes = Vec::new();
                 archive
                     .by_name(entry)
-                    .map_err(io::Error::other)
+                    .map_err(archive_error)
                     .and_then(|file| {
                         file.take(resources[index].size.saturating_add(1))
                             .read_to_end(&mut bytes)
+                            .map_err(|e| archive_error(ZipError::Io(e)))
                     })
                     .map_err(|source| ResourceError {
                         origin: resources[index].origin(),
@@ -414,6 +641,13 @@ impl Classpath {
         self.problem(source, entry, ProblemKind::TooLarge { limit });
     }
 
+    /// A [`ProblemKind::TooManyEntries`], which also stops all further loading.
+    fn too_many_entries(&mut self, source: &Path) {
+        self.exhausted = true;
+        let limit = self.limits.max_entries;
+        self.problem(source, None, ProblemKind::TooManyEntries { limit });
+    }
+
     /// The entries the class path may still hold.
     fn entries_left(&self) -> usize {
         self.limits
@@ -430,55 +664,200 @@ impl Classpath {
             .expect("loading stops once the byte cap is passed")
     }
 
+    /// Adds the files of `folder` whose names end in `.jar` or `.JAR`, in name order, so that
+    /// two builds search them alike.
+    fn add_wildcard(&mut self, entry: &Path, folder: &Path, visited: &mut FxHashSet<EntryKey>) {
+        let shown = folder.display().to_string();
+        let names = fs::read_dir(folder).and_then(|listing| {
+            listing
+                .map(|item| item.map(|item| item.file_name()))
+                .collect::<io::Result<Vec<_>>>()
+        });
+        let mut names = match names {
+            Ok(names) => names,
+            Err(e) => {
+                let kind = match e.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+                        ProblemKind::WildcardFolderMissing { folder: shown }
+                    }
+                    _ => ProblemKind::Unreadable {
+                        detail: e.to_string(),
+                    },
+                };
+                return self.problem(entry, None, kind);
+            }
+        };
+        names.retain(|name| {
+            let name = name.as_encoded_bytes();
+            name.ends_with(b".jar") || name.ends_with(b".JAR")
+        });
+        names.sort();
+        let jars: Vec<PathBuf> = names
+            .into_iter()
+            // A bare `*` names the jars as they are, without `./`.
+            .map(|name| {
+                if entry == Path::new("*") {
+                    PathBuf::from(name)
+                } else {
+                    folder.join(name)
+                }
+            })
+            // A folder of such a name is searched as a class folder.
+            // One that cannot be resolved stays, to be reported.
+            .filter(|member| match fs::metadata(member) {
+                Ok(meta) => meta.is_file() || meta.is_dir(),
+                Err(e) => !is_missing(&e),
+            })
+            .collect();
+        if jars.is_empty() {
+            let kind = ProblemKind::NoJarInWildcardFolder { folder: shown };
+            return self.problem(entry, None, kind);
+        }
+        self.wildcard = Some(Wildcard {
+            entry: entry.to_path_buf(),
+            folder: if entry == Path::new("*") {
+                PathBuf::new()
+            } else {
+                folder.to_path_buf()
+            },
+            members: jars
+                .iter()
+                .filter_map(|jar| fs::canonicalize(jar).ok())
+                .collect(),
+            ..Wildcard::default()
+        });
+        for jar in jars {
+            self.wildcard.as_mut().expect("set above").member =
+                fs::canonicalize(&jar).unwrap_or_else(|_| jar.clone());
+            self.add_entry(&jar, visited, 0);
+            self.wildcard_jars.push(jar);
+        }
+        let mut wildcard = self.wildcard.take().expect("set above");
+        for (at, rival, one_member) in std::mem::take(&mut wildcard.rivals) {
+            if wildcard.shared || !one_member {
+                let name = self.resources[at].name.clone();
+                self.rivals.entry(name).or_default().push(rival);
+            }
+        }
+        for kind in wildcard.problems() {
+            self.problem(entry, None, kind);
+        }
+    }
+
     /// `depth` counts the manifest `Class-Path` references that led to `path`.
-    fn add_entry(&mut self, path: &Path, visited: &mut FxHashSet<PathBuf>, depth: usize) {
+    fn add_entry(&mut self, path: &Path, visited: &mut FxHashSet<EntryKey>, depth: usize) {
         if self.exhausted {
             return;
         }
-        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        // As `java` does, a link named on the command line or found by a wildcard is followed
+        // to find what its manifest names, and one that a manifest names is not.
+        let linked = depth == 0 && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
+        let base = fs::canonicalize(path)
+            .ok()
+            .filter(|_| linked)
+            .and_then(|real| real.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| jar_folder(path).to_path_buf());
+        let meta = fs::metadata(path);
+        let key = if meta.as_ref().is_ok_and(|meta| meta.is_file()) {
+            entry_key(path, &base)
+        } else {
+            entry_key(path, path)
+        };
+        if let Some(wildcard) = &mut self.wildcard {
+            let first = wildcard
+                .reached
+                .entry(key.clone())
+                .or_insert_with(|| wildcard.member.clone());
+            wildcard.shared |= *first != wildcard.member;
+        }
         if !visited.insert(key) {
             return;
         }
-        match fs::metadata(path) {
-            Err(_) => self.problem(path, None, ProblemKind::MissingEntry),
+        match meta {
+            Err(e) if is_missing(&e) => self.problem(path, None, ProblemKind::MissingEntry),
+            Err(e) => {
+                let detail = e.to_string();
+                self.problem(path, None, ProblemKind::Unreadable { detail });
+            }
             Ok(meta) if meta.is_dir() => self.add_directory(path),
-            Ok(meta) if meta.is_file() => self.add_jar(path, meta.len(), visited, depth),
+            Ok(meta) if meta.is_file() => {
+                // A member reached through another's manifest still counts as itself.
+                let outer = self.wildcard.as_mut().and_then(|wildcard| {
+                    let real = fs::canonicalize(path).ok()?;
+                    wildcard
+                        .members
+                        .contains(&real)
+                        .then(|| std::mem::replace(&mut wildcard.member, real))
+                });
+                self.add_jar(path, &base, meta.len(), visited, depth);
+                if let (Some(outer), Some(wildcard)) = (outer, &mut self.wildcard) {
+                    wildcard.member = outer;
+                }
+            }
             Ok(_) => self.problem(path, None, ProblemKind::NotFileOrDirectory),
         }
     }
 
     /// Shadowing is by path, as the JVM looks a class up by the path its name maps to.
-    fn add_class(&mut self, source: &Path, name: String, bytes: Vec<u8>) {
+    fn add_class(&mut self, source: &Path, version: Option<u32>, name: String, bytes: Vec<u8>) {
         if name == "module-info" {
             self.module_infos.push(ModuleInfo {
                 source: source.to_path_buf(),
                 bytes,
             });
         } else if self.seen_classes.insert(name.clone()) {
+            if let Some(wildcard) = &mut self.wildcard {
+                let held = (
+                    self.classes.len(),
+                    wildcard.member.clone(),
+                    wildcard.label(source),
+                );
+                wildcard.classes.insert(name.clone(), held);
+            }
             self.classes.push(ClassEntry {
                 name,
                 bytes,
                 source: source.to_path_buf(),
+                version,
             });
+        } else if let Some(wildcard) = &mut self.wildcard
+            && let Some((at, member, used)) = wildcard.classes.get(&name)
+            && self.classes[*at].bytes != bytes
+            && name.rsplit('/').next() != Some("package-info")
+        {
+            let pair = (used.clone(), wildcard.label(source));
+            let one_member = *member == wildcard.member;
+            if pair.0 != pair.1 {
+                let class = name.replace('/', ".");
+                wildcard.differing.push((pair, class, one_member));
+            }
         }
     }
 
-    /// The classes whose bytes do not parse as a class file, each as a problem naming its
-    /// entry. Compiling parses every class anyway, so this runs only to explain a failure.
-    pub fn unreadable_classes(&self) -> Vec<Problem> {
-        self.classes
-            .iter()
-            .filter_map(|class| {
-                let error = brolga_frontend::check_class_bytes(&class.bytes).err()?;
-                Some(Problem {
-                    source: class.source.clone(),
-                    entry: Some(format!("{}.class", class.name)),
-                    kind: ProblemKind::MalformedClass {
-                        detail: error.to_string(),
-                    },
-                })
-            })
-            .collect()
+    /// A class whose file cannot be read. It shadows later files of its name, as a JVM stops
+    /// at the first file it finds.
+    fn add_unreadable(
+        &mut self,
+        source: &Path,
+        version: Option<u32>,
+        name: String,
+        detail: String,
+    ) {
+        if name != "module-info" && self.seen_classes.insert(name.clone()) {
+            self.unreadable
+                .push((name, source.to_path_buf(), version, detail));
+        }
+    }
+
+    pub(crate) fn take_unreadable(&mut self) -> Unreadable {
+        std::mem::take(&mut self.unreadable)
+    }
+
+    fn add_folder_name(&mut self, name: String, found: String) {
+        let file_first = self.resource_index.contains_key(&name);
+        if !file_first {
+            self.folder_names.entry(name).or_insert(found);
+        }
     }
 
     fn add_resource(&mut self, name: String, size: u64, hidden: bool, origin: Origin) {
@@ -493,6 +872,34 @@ impl Classpath {
                 origin: origin.clone(),
             });
         }
+        if let Some(wildcard) = &mut self.wildcard {
+            match self.resource_index.get(&name) {
+                None => {
+                    let held = (wildcard.member.clone(), wildcard.label(&origin.source()));
+                    wildcard.resources.insert(name.clone(), held);
+                }
+                Some(&at) => {
+                    if let Some((member, used)) = wildcard.resources.get(&name) {
+                        let shadowed = wildcard.label(&origin.source());
+                        if *used != shadowed {
+                            let rival = Rival {
+                                used: used.clone(),
+                                shadowed,
+                                other: Resource {
+                                    name: name.clone(),
+                                    size,
+                                    hidden,
+                                    origin: origin.clone(),
+                                },
+                                folder: wildcard.entry.clone(),
+                            };
+                            let one_member = *member == wildcard.member;
+                            wildcard.rivals.push((at, rival, one_member));
+                        }
+                    }
+                }
+            }
+        }
         if !self.resource_index.contains_key(&name) {
             self.resource_index
                 .insert(name.clone(), self.resources.len());
@@ -506,9 +913,8 @@ impl Classpath {
         }
     }
 
-    /// Every regular file under `root`, in name order. Symbolic links to directories are not
-    /// followed, so a link cycle cannot loop; a link to a file is followed only when its target
-    /// lies inside `root`. A directory past a [`Limits`] cap is refused as a whole.
+    /// Every regular file under `root`, in name order. A symbolic link is followed only when its
+    /// target lies inside `root`, and a link to a folder that holds it is not. A directory past a [`Limits`] cap is refused as a whole.
     fn add_directory(&mut self, root: &Path) {
         let canonical_root = match fs::canonicalize(root) {
             Ok(path) => path,
@@ -522,14 +928,18 @@ impl Classpath {
             root: &canonical_root,
             files: Vec::new(),
             outside: Vec::new(),
+            folders: Vec::new(),
+            loops: Vec::new(),
+            open: vec![canonical_root.clone()],
             max_files: self.entries_left(),
             max_depth: self.limits.max_depth,
         };
         match walk.dir(root, 0) {
             Ok(()) => {}
-            Err(WalkStop::Entries) => {
-                let limit = format!("{} entries", self.limits.max_entries);
-                return self.exceeded(root, None, limit);
+            Err(WalkStop::Entries) => return self.too_many_entries(root),
+            Err(WalkStop::Unreadable(path, e)) => {
+                let detail = e.to_string();
+                return self.problem(&path, None, ProblemKind::Unreadable { detail });
             }
             Err(WalkStop::Depth) => {
                 let limit = format!("{}-deep folder", self.limits.max_depth);
@@ -539,8 +949,12 @@ impl Classpath {
         let Walk {
             mut files,
             mut outside,
+            mut folders,
+            mut loops,
             ..
         } = walk;
+        folders.sort();
+        loops.sort();
         files.sort();
         outside.sort();
         let name_of = |file: &Path| {
@@ -552,6 +966,25 @@ impl Classpath {
         for link in outside {
             if let Some(name) = name_of(&link) {
                 self.problem(root, Some(&name), ProblemKind::LinkOutsideRoot);
+            }
+        }
+        for (link, target) in loops {
+            if let Some(name) = name_of(&link) {
+                let target = target.display().to_string();
+                self.problem(root, Some(&name), ProblemKind::LinkToParent { target });
+            }
+        }
+        // Folders count against the limit as files do.
+        self.total_entries += folders.len();
+        let mut folder_names = Vec::new();
+        for folder in folders {
+            let Some(name) = name_of(&folder) else {
+                continue;
+            };
+            if names_a_class(&name) {
+                self.problem(root, Some(&name), ProblemKind::FolderForClass);
+            } else {
+                folder_names.push(name);
             }
         }
         self.total_entries += files.len();
@@ -586,14 +1019,14 @@ impl Classpath {
         }
         self.total_bytes += total;
         for (name, size, file) in accepted {
-            match name.strip_suffix(".class") {
+            match name.strip_suffix(".class").filter(|_| !name_is_meta(&name)) {
                 Some(class) => {
                     let mut bytes = Vec::new();
                     match fs::File::open(&file)
                         .and_then(|f| f.take(size.saturating_add(1)).read_to_end(&mut bytes))
                     {
                         Ok(_) if bytes.len() as u64 == size => {
-                            self.add_class(root, class.to_owned(), bytes);
+                            self.add_class(root, None, class.to_owned(), bytes);
                         }
                         Ok(_) => self.problem(
                             root,
@@ -602,13 +1035,7 @@ impl Classpath {
                                 detail: "changed size while it was read".to_owned(),
                             },
                         ),
-                        Err(e) => self.problem(
-                            root,
-                            Some(&name),
-                            ProblemKind::Unreadable {
-                                detail: e.to_string(),
-                            },
-                        ),
+                        Err(e) => self.add_unreadable(root, None, class.to_owned(), e.to_string()),
                     }
                 }
                 None => {
@@ -621,13 +1048,18 @@ impl Classpath {
                 }
             }
         }
+        for name in folder_names {
+            let found = root.join(&name).display().to_string();
+            self.add_folder_name(name, found);
+        }
     }
 
     fn add_jar(
         &mut self,
         jar: &Path,
+        base: &Path,
         file_len: u64,
-        visited: &mut FxHashSet<PathBuf>,
+        visited: &mut FxHashSet<EntryKey>,
         depth: usize,
     ) {
         if file_len > self.limits.max_total_bytes {
@@ -651,12 +1083,16 @@ impl Classpath {
         self.total_entries += contents.entries;
         if depth == 0 {
             self.named_jar_main_class = contents.main_class;
+            self.launch_fault = contents.launch_fault;
         }
         if contents.signed {
             self.problem(jar, None, ProblemKind::SignatureNotVerified);
         }
-        for (name, bytes) in contents.classes {
-            self.add_class(jar, name, bytes);
+        for (name, version, bytes) in contents.classes {
+            match bytes {
+                Ok(bytes) => self.add_class(jar, version, name, bytes),
+                Err(detail) => self.add_unreadable(jar, version, name, detail),
+            }
         }
         self.total_bytes += contents.total_bytes;
         for (name, size, entry) in contents.resources {
@@ -670,17 +1106,41 @@ impl Classpath {
                 },
             );
         }
+        // After the jar's own files, which `java` finds before a folder entry of the name.
+        for name in contents.folders {
+            let found = format!("{}!{name}/", jar.display());
+            self.add_folder_name(name, found);
+        }
         if !contents.manifest_class_path.is_empty() && depth >= self.limits.max_depth {
             let limit = format!("{}-deep manifest Class-Path chain", self.limits.max_depth);
             return self.exceeded(jar, None, limit);
         }
-        let base = jar_folder(jar);
         for dependency in contents.manifest_class_path {
-            let Some(decoded) = percent_decode(&dependency) else {
+            // A URL: a fragment is no part of the file's name, and only one that ends in `/`
+            // or a `.` segment names a folder.
+            let url = dependency.split('#').next().unwrap_or_default();
+            if url.is_empty() {
+                continue;
+            }
+            let folder = url == "." || url.ends_with('/') || url.ends_with("/.");
+            let Some(decoded) = percent_decode(url) else {
                 self.problem(jar, Some(&dependency), ProblemKind::MalformedManifestEntry);
                 continue;
             };
+            if let Some(written) = without_parents(url) {
+                let kind = ProblemKind::ManifestEntryHasParent { written };
+                self.problem(jar, Some(&dependency), kind);
+                continue;
+            }
             match inside_folder(base, &decoded) {
+                // What is there but is the other kind of thing is passed over.
+                Some(path) if is_other_kind(&path, folder) => {}
+                // `java` finds the classes of such a jar and none of its resources.
+                Some(path) if url != dependency && path.is_file() => self.problem(
+                    jar,
+                    Some(&dependency),
+                    ProblemKind::ManifestEntryHasFragment,
+                ),
                 Some(path) => {
                     self.followed_manifest_entries.push(path.clone());
                     self.add_entry(&path, visited, depth + 1);
@@ -692,6 +1152,86 @@ impl Classpath {
                 ),
             }
         }
+    }
+}
+
+/// The relative URL `entry` without its `..` segments, when it has some and stays where it
+/// starts; `./` for the folder itself. The other segments stay as written.
+fn without_parents(entry: &str) -> Option<String> {
+    let mut kept = Vec::new();
+    let mut parents = false;
+    if entry.starts_with('/') || entry.contains(':') {
+        return None;
+    }
+    for segment in entry.split('/') {
+        match percent_decode(segment)?.as_str() {
+            ".." => {
+                parents = true;
+                kept.pop()?;
+            }
+            "." | "" => {}
+            decoded if decoded.contains('/') => return None,
+            _ => kept.push(segment),
+        }
+    }
+    let slash = if entry.ends_with('/') { "/" } else { "" };
+    parents.then(|| match kept.as_slice() {
+        [] => "./".to_owned(),
+        kept => format!("{}{slash}", kept.join("/")),
+    })
+}
+
+/// Whether there is something at `path` that a URL for a folder, or for a file, does not name.
+fn is_other_kind(path: &Path, folder: bool) -> bool {
+    let bare: PathBuf = path.components().collect();
+    fs::metadata(bare).is_ok_and(|meta| {
+        if folder {
+            !meta.is_dir()
+        } else {
+            meta.is_dir()
+        }
+    })
+}
+
+/// Whether a file named on the command line is a class file and not a jar, told by its first
+/// bytes. A `.class` file that starts like neither is taken for a damaged class.
+pub fn is_class_file(path: &Path) -> bool {
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let mut magic = Vec::new();
+    let read = fs::File::open(path).and_then(|file| file.take(4).read_to_end(&mut magic));
+    if read.is_err() {
+        return path.extension().is_some_and(|e| e == "class");
+    }
+    magic == [0xCA, 0xFE, 0xBA, 0xBE]
+        || !magic.starts_with(b"PK") && path.extension().is_some_and(|e| e == "class")
+}
+
+/// Whether an error says that nothing is there, which `java` passes over.
+fn is_missing(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Whether `entry` stands for the jars of a folder.
+pub fn is_wildcard(entry: &Path) -> bool {
+    wildcard_folder(entry).is_some()
+}
+
+/// The folder whose jars `entry` stands for, when its last component is `*` and no file has that
+/// name, as the `java` command reads a class path.
+fn wildcard_folder(entry: &Path) -> Option<&Path> {
+    let bytes = entry.as_os_str().as_encoded_bytes();
+    let wild = bytes == b"*" || bytes.ends_with(b"/*");
+    if !wild || entry.exists() {
+        return None;
+    }
+    match entry.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => Some(folder),
+        _ => Some(Path::new(".")),
     }
 }
 
@@ -756,7 +1296,9 @@ fn inside_folder(base: &Path, entry: &str) -> Option<PathBuf> {
     }
     let canonical_base = fs::canonicalize(base).ok()?;
     let path = base.join(relative);
-    match fs::canonicalize(&path) {
+    // Without a final `/`, so that a file named with one is still found and judged.
+    let bare: PathBuf = path.components().collect();
+    match fs::canonicalize(bare) {
         Ok(target) if target.starts_with(&canonical_base) => Some(path),
         Ok(_) => None,
         // A missing target is reported as missing when it is opened.
@@ -769,6 +1311,8 @@ fn inside_folder(base: &Path, entry: &str) -> Option<PathBuf> {
 enum WalkStop {
     Entries,
     Depth,
+    /// A folder that cannot be listed, or a path that cannot be resolved.
+    Unreadable(PathBuf, io::Error),
 }
 
 /// Collects the regular files under a class path directory, and the symbolic links whose target
@@ -777,86 +1321,277 @@ struct Walk<'a> {
     root: &'a Path,
     files: Vec<PathBuf>,
     outside: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+    /// Links to a folder that holds them, and where they lead.
+    loops: Vec<(PathBuf, PathBuf)>,
+    /// The real paths of the folders being walked, so that a link to one of them ends there.
+    open: Vec<PathBuf>,
     max_files: usize,
     max_depth: usize,
 }
 
 impl Walk<'_> {
     fn dir(&mut self, dir: &Path, depth: usize) -> Result<(), WalkStop> {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return Ok(());
-        };
-        for entry in entries.flatten() {
+        let unreadable = |path: &Path, e| WalkStop::Unreadable(path.to_path_buf(), e);
+        for entry in fs::read_dir(dir).map_err(|e| unreadable(dir, e))? {
+            let entry = entry.map_err(|e| unreadable(dir, e))?;
             let path = entry.path();
-            match entry.file_type() {
-                Ok(t) if t.is_dir() => {
-                    if depth >= self.max_depth {
-                        return Err(WalkStop::Depth);
-                    }
-                    self.dir(&path, depth + 1)?;
-                }
-                Ok(t) if t.is_file() => self.files.push(path),
-                Ok(t) if t.is_symlink() => match fs::canonicalize(&path) {
+            let kind = entry.file_type().map_err(|e| unreadable(&path, e))?;
+            if kind.is_dir() {
+                self.folder(path, depth)?;
+            } else if kind.is_file() {
+                self.files.push(path);
+            } else if kind.is_symlink() {
+                match fs::canonicalize(&path) {
                     Ok(target) if !target.starts_with(self.root) => self.outside.push(path),
                     Ok(target) if target.is_file() => self.files.push(path),
-                    _ => {}
-                },
-                _ => {}
+                    Ok(target) if target.is_dir() => self.folder(path, depth)?,
+                    Ok(_) => {}
+                    // A link that points nowhere is no file, as to `java`.
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(unreadable(&path, e)),
+                }
             }
-            if self.files.len() + self.outside.len() > self.max_files {
+            if self.files.len() + self.outside.len() + self.folders.len() > self.max_files {
                 return Err(WalkStop::Entries);
             }
         }
         Ok(())
     }
+
+    fn folder(&mut self, path: PathBuf, depth: usize) -> Result<(), WalkStop> {
+        let real = match fs::canonicalize(&path) {
+            Ok(real) => real,
+            Err(e) => return Err(WalkStop::Unreadable(path, e)),
+        };
+        if self.open.contains(&real) {
+            self.loops.push((path, real));
+            return Ok(());
+        }
+        if depth >= self.max_depth {
+            return Err(WalkStop::Depth);
+        }
+        self.folders.push(path.clone());
+        self.open.push(real);
+        self.dir(&path, depth + 1)?;
+        self.open.pop();
+        Ok(())
+    }
 }
 
-#[derive(Default)]
+/// What `java` reads of a manifest.
+#[derive(Debug, Default)]
 struct Manifest {
+    /// `Main-Class` of the main section, as `pkg/Name`.
     main_class: Option<String>,
     multi_release: bool,
     class_path: Vec<String>,
+    /// What is wrong with a last line of the main section that has no newline, which `java -cp`
+    /// passes over and `java -jar` refuses the jar for.
+    last_line: Option<LastLine>,
 }
 
-/// The main section of a manifest. A line that starts with a space continues the line before.
-fn parse_manifest(text: &str) -> Manifest {
-    let mut lines: Vec<String> = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            break;
-        }
-        match (line.strip_prefix(' '), lines.last_mut()) {
-            (Some(rest), Some(last)) => last.push_str(rest),
-            _ => lines.push(line.to_owned()),
+#[derive(Debug, Clone, Copy)]
+enum LastLine {
+    NoHeader,
+    Long,
+}
+
+/// The most bytes of a manifest line `java` takes, its first line end byte included.
+const MANIFEST_LINE: usize = 512;
+
+/// The name and value of a `Name: value` line.
+fn header(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let colon = line.iter().position(|&b| b == b':')?;
+    let (name, rest) = line.split_at(colon);
+    let value = rest.strip_prefix(b": ")?;
+    let named = (1..=70).contains(&name.len())
+        && name
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    named.then_some((name, value))
+}
+
+/// A named section of a manifest while it is read.
+#[derive(Default)]
+struct Section {
+    name: Vec<u8>,
+    /// Whether a continuation line adds to the name.
+    in_name: bool,
+    /// The headers after `Name:`, in lower case, with their lines.
+    headers: Vec<(Vec<u8>, usize)>,
+}
+
+impl Section {
+    /// Adds the headers to those of the sections of this name, noting the first repeat.
+    fn merge(
+        self,
+        sections: &mut FxHashMap<Vec<u8>, FxHashSet<Vec<u8>>>,
+        repeated: &mut Option<usize>,
+    ) {
+        let seen = sections.entry(self.name).or_default();
+        for (header, line) in self.headers {
+            if !seen.insert(header) {
+                repeated.get_or_insert(line);
+            }
         }
     }
+}
+
+/// `bytes` as `java` reads a manifest, or why it is refused. A line ends with CR, LF or CRLF, and
+/// one without an end does not count.
+fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     let mut manifest = Manifest::default();
-    for line in lines {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = value.trim();
-        match key.trim().to_ascii_lowercase().as_str() {
-            "main-class" => manifest.main_class = Some(value.replace('.', "/")),
-            "multi-release" => manifest.multi_release = value.eq_ignore_ascii_case("true"),
-            "class-path" => {
-                manifest.class_path = value.split_whitespace().map(str::to_owned).collect();
+    // The main section's headers, each with its continuation lines joined on.
+    let mut headers: Vec<(&[u8], Vec<u8>)> = Vec::new();
+    let mut in_main = true;
+    let mut opens_section = false;
+    // For the repeated header that upsets `java`: the names of the section read so far, the first
+    // line that repeats one, and whether any section has a header that makes `java` care.
+    let mut names = FxHashSet::default();
+    let mut repeated = None;
+    // `java` merges the sections of one `Name`, so their headers are looked at together.
+    let mut sections: FxHashMap<Vec<u8>, FxHashSet<Vec<u8>>> = FxHashMap::default();
+    let mut section = Section::default();
+    let mut searched = false;
+    let mut continues = false;
+    // Whether some line reads `Multi-Release: true` and no text continues it, which `java`
+    // asks for beside the attribute's value.
+    let mut flag_line = false;
+    let mut after_flag_line = false;
+    let mut rest = bytes;
+    let mut number = 0;
+    while let Some(end) = rest.iter().position(|&b| b == b'\r' || b == b'\n') {
+        number += 1;
+        if end >= MANIFEST_LINE {
+            return Err(format!("line {number} is {MANIFEST_LINE} bytes or more"));
+        }
+        let line = &rest[..end];
+        // A CR in the last byte a line may take leaves its LF as an empty line.
+        let crlf = rest[end..].starts_with(b"\r\n") && end + 1 < MANIFEST_LINE;
+        rest = &rest[end + 1 + usize::from(crlf)..];
+
+        let continuation = line.strip_prefix(b" ");
+        if after_flag_line && continuation.is_none_or(<[u8]>::is_empty) {
+            flag_line = true;
+        }
+        after_flag_line = line.eq_ignore_ascii_case(b"Multi-Release: true");
+
+        if line.is_empty() {
+            in_main = false;
+            opens_section = true;
+            std::mem::take(&mut section).merge(&mut sections, &mut repeated);
+            names.clear();
+            continues = false;
+        } else if let Some(more) = continuation {
+            if !continues {
+                return Err(format!(
+                    "line {number} starts with a space and continues no header"
+                ));
+            }
+            if in_main && let Some((_, value)) = headers.last_mut() {
+                value.extend_from_slice(more);
+            } else if section.in_name {
+                section.name.extend_from_slice(more);
+            }
+        } else {
+            let Some((name, value)) = header(line) else {
+                return Err(format!(
+                    "line {number} is not a `Name: value` header, with a space after the colon"
+                ));
+            };
+            if opens_section && !name.eq_ignore_ascii_case(b"Name") {
+                return Err(format!(
+                    "line {number} opens a section and is not a `Name:` header"
+                ));
+            }
+            let name_key = name.to_ascii_lowercase();
+            searched |= matches!(name_key.as_slice(), b"class-path" | b"multi-release");
+            section.in_name = std::mem::take(&mut opens_section);
+            if section.in_name {
+                section.name = value.to_vec();
+            } else if !in_main {
+                section.headers.push((name_key.clone(), number));
+            }
+            if !names.insert(name_key) {
+                repeated.get_or_insert(number);
+            }
+            continues = true;
+            if in_main {
+                headers.push((name, value.to_vec()));
+            }
+        }
+    }
+    // What an unfinished continuation would have added to is not what `java` reads.
+    if in_main && rest.starts_with(b" ") {
+        return Err(format!(
+            "line {} continues the line before and ends without a newline",
+            number + 1
+        ));
+    }
+    section.merge(&mut sections, &mut repeated);
+    flag_line |= after_flag_line;
+    manifest.last_line = if !in_main || rest.is_empty() {
+        None
+    } else if rest.len() >= MANIFEST_LINE {
+        Some(LastLine::Long)
+    } else {
+        header(rest).is_none().then_some(LastLine::NoHeader)
+    };
+
+    // With one of these headers, `java -cp` reads a manifest before it searches the jar, and a
+    // warning about a repeated header then makes it take the jar's classes from later entries.
+    if let Some(number) = repeated.filter(|_| searched) {
+        return Err(format!(
+            "line {number} repeats a header of its section, which makes `java` search the class \
+             path out of order; write each header once"
+        ));
+    }
+
+    let mut multi_release = false;
+    for (name, value) in headers {
+        let value = String::from_utf8_lossy(&value);
+        match name.to_ascii_lowercase().as_slice() {
+            b"main-class" => {
+                // Every control byte and space around the name goes; no other blank does.
+                let class = value.trim_matches(|c| c <= ' ').replace('.', "/");
+                manifest.main_class = (!class.is_empty()).then_some(class);
+            }
+            b"multi-release" => multi_release = value.eq_ignore_ascii_case("true"),
+            b"class-path" => {
+                manifest.class_path = value.split_ascii_whitespace().map(str::to_owned).collect();
+                if manifest
+                    .class_path
+                    .iter()
+                    .flat_map(|e| e.bytes())
+                    .any(|b| b < b' ')
+                {
+                    return Err("a Class-Path entry holds a control character".to_owned());
+                }
             }
             _ => {}
         }
     }
-    manifest
+    manifest.multi_release = multi_release && flag_line;
+    Ok(manifest)
 }
+
+/// A class of a jar: the name its path gives, the version folder its entry is in, and its bytes
+/// or why they cannot be read.
+type JarClass = (String, Option<u32>, Result<Vec<u8>, String>);
 
 struct JarContents {
     /// Every entry in the central directory, counted against [`Limits::max_entries`].
     entries: usize,
-    classes: Vec<(String, Vec<u8>)>,
+    classes: Vec<JarClass>,
     /// Resource name, size and the entry that holds it.
     resources: Vec<(String, u64, String)>,
+    /// The names of folder entries, without the `/`.
+    folders: Vec<String>,
     manifest_class_path: Vec<String>,
     /// `Main-Class` from the manifest, as `pkg/Name`.
     main_class: Option<String>,
+    launch_fault: Option<&'static str>,
     signed: bool,
     total_bytes: u64,
 }
@@ -869,18 +1604,69 @@ struct Budget {
     bytes: u64,
 }
 
+/// The most one read of an entry unpacks.
+const UNPACK_CHUNK: usize = 8 << 10;
+
+/// Appends what `entry` unpacks to `into`, which keeps what came before a failure. `chunk` is
+/// the room for one read.
+fn unpack(
+    entry: &mut impl Read,
+    chunk: &mut [u8; UNPACK_CHUNK],
+    into: &mut Vec<u8>,
+) -> io::Result<()> {
+    loop {
+        match entry.read(chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) => into.extend_from_slice(&chunk[..read]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// What a failed read of a jar says: the system's words, or ours for damaged data, never the
+/// archive library's.
+fn damage(e: &io::Error) -> String {
+    if e.raw_os_error().is_some() {
+        e.to_string()
+    } else {
+        "its data is damaged".to_owned()
+    }
+}
+
+fn archive_error(e: ZipError) -> io::Error {
+    match e {
+        ZipError::Io(e) if e.raw_os_error().is_some() => e,
+        _ => io::Error::other("its data is damaged"),
+    }
+}
+
+fn damaged_entry(e: ZipError) -> ProblemKind {
+    ProblemKind::Malformed {
+        detail: damage(&archive_error(e)),
+    }
+}
+
 /// Reads a jar within `budget`.
 fn read_jar(jar: &Path, limits: Limits, budget: Budget) -> Result<JarContents, JarError> {
-    let malformed = |e: &dyn fmt::Display| {
-        (
-            None,
-            ProblemKind::Malformed {
-                detail: e.to_string(),
-            },
-        )
-    };
-    let file = fs::File::open(jar).map_err(|e| malformed(&e))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| malformed(&e))?;
+    let malformed = |detail: String| (None, ProblemKind::Malformed { detail });
+    let mut file = fs::File::open(jar).map_err(|e| {
+        let detail = e.to_string();
+        (None, ProblemKind::Unreadable { detail })
+    })?;
+    let mut magic = Vec::new();
+    file.by_ref()
+        .take(2)
+        .read_to_end(&mut magic)
+        .map_err(|e| malformed(e.to_string()))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| {
+        malformed(match e {
+            ZipError::Io(e) if e.raw_os_error().is_some() => e.to_string(),
+            _ if magic.is_empty() => "the file is empty".to_owned(),
+            _ if magic != b"PK" => "it is not a zip archive".to_owned(),
+            _ => "the archive is cut short or damaged".to_owned(),
+        })
+    })?;
     if archive.len() > budget.entries {
         return Err((
             None,
@@ -894,14 +1680,25 @@ fn read_jar(jar: &Path, limits: Limits, budget: Budget) -> Result<JarContents, J
         return Err((None, ProblemKind::DuplicateEntry));
     }
 
-    let mut manifest = Manifest::default();
+    // Every entry of the manifest's name in any case. `java` takes the values of the last, and
+    // `java -jar` also reads the one of the exact name.
+    let mut manifests: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut exact_manifest = false;
     let mut signed = false;
     let mut entries = Vec::new();
+    let mut folder_entries = Vec::new();
     let mut total = 0u64;
+    let mut chunk = [0; UNPACK_CHUNK];
     for index in 0..archive.len() {
         // The header is checked before anything is decompressed.
         let name = {
-            let raw = archive.by_index_raw(index).map_err(|e| malformed(&e))?;
+            let listed = archive
+                .name_for_index(index)
+                .and_then(Result::ok)
+                .map(|name| name.into_owned());
+            let raw = archive
+                .by_index_raw(index)
+                .map_err(|e| (listed, damaged_entry(e)))?;
             let Ok(name) = String::from_utf8(raw.name_raw().to_vec()) else {
                 return Err((None, ProblemKind::UnsafeEntryName));
             };
@@ -909,6 +1706,7 @@ fn read_jar(jar: &Path, limits: Limits, budget: Budget) -> Result<JarContents, J
                 return Err((Some(name), ProblemKind::UnsafeEntryName));
             }
             if raw.is_dir() {
+                folder_entries.push(name);
                 continue;
             }
             if raw.encrypted() {
@@ -916,16 +1714,15 @@ fn read_jar(jar: &Path, limits: Limits, budget: Budget) -> Result<JarContents, J
             }
             let method = raw.compression();
             if method != CompressionMethod::Stored && method != CompressionMethod::Deflated {
-                return Err((
-                    Some(name),
-                    ProblemKind::UnsupportedCompression {
-                        method: format!("{method:?}"),
-                    },
-                ));
+                #[allow(deprecated, reason = "the number is what the archive holds")]
+                let method = method.to_u16().to_string();
+                return Err((Some(name), ProblemKind::UnsupportedCompression { method }));
             }
             name
         };
-        let mut file = archive.by_index(index).map_err(|e| malformed(&e))?;
+        let mut file = archive
+            .by_index(index)
+            .map_err(|e| (Some(name.clone()), damaged_entry(e)))?;
         let too_large = |limit: String| (Some(name.clone()), ProblemKind::TooLarge { limit });
         let upper = name.to_ascii_uppercase();
         let is_manifest = upper == "META-INF/MANIFEST.MF";
@@ -937,28 +1734,41 @@ fn read_jar(jar: &Path, limits: Limits, budget: Budget) -> Result<JarContents, J
         {
             signed = true;
         }
+        exact_manifest |= name == "META-INF/MANIFEST.MF";
         let logical = versioned_name(&name).1;
         let is_class = logical.ends_with(".class") && !name_is_meta(logical);
         // Class bytes and the manifest are read now, other entries only when embedded. Either
         // way the size counted is what decompression produced, or the header's for unread ones.
+        let mut unpacked = None;
         let bytes = if is_class || is_manifest {
+            // No further than one byte past what the limits still allow, whatever the header says.
+            let allowed = limits.max_entry_bytes.min(budget.bytes - total);
             let mut bytes = Vec::new();
-            file.by_ref()
-                .take(limits.max_entry_bytes.saturating_add(1))
-                .read_to_end(&mut bytes)
-                .map_err(|e| {
-                    (
-                        Some(name.clone()),
-                        ProblemKind::Malformed {
-                            detail: e.to_string(),
-                        },
-                    )
-                })?;
-            Some(bytes)
+            let read = unpack(
+                &mut file.by_ref().take(allowed.saturating_add(1)),
+                &mut chunk,
+                &mut bytes,
+            );
+            match read {
+                Ok(()) => {
+                    unpacked = Some(bytes.len() as u64);
+                    Some(Ok(bytes))
+                }
+                // A damaged class entry matters only to a program that asks for the class. The
+                // read that failed may have unpacked up to a chunk that it did not hand over.
+                Err(e) if is_class => {
+                    unpacked = Some(bytes.len() as u64 + UNPACK_CHUNK as u64);
+                    Some(Err(damage(&e)))
+                }
+                Err(e) => {
+                    let detail = damage(&e);
+                    return Err((Some(name.clone()), ProblemKind::Malformed { detail }));
+                }
+            }
         } else {
             None
         };
-        let size = bytes.as_ref().map_or(file.size(), |b| b.len() as u64);
+        let size = unpacked.unwrap_or_else(|| file.size());
         if size > limits.max_entry_bytes {
             return Err(too_large(format!("{}-byte entry", limits.max_entry_bytes)));
         }
@@ -971,19 +1781,53 @@ fn read_jar(jar: &Path, limits: Limits, budget: Budget) -> Result<JarContents, J
                 )));
             }
         }
-        if is_manifest {
-            manifest = parse_manifest(&String::from_utf8_lossy(
-                bytes.as_deref().unwrap_or_default(),
-            ));
+        match bytes {
+            Some(Ok(bytes)) if is_manifest => {
+                manifests.push((name.clone(), bytes));
+                entries.push((name, size, None));
+            }
+            bytes => entries.push((name, size, bytes)),
         }
-        entries.push((name, size, bytes));
     }
+    // `java` looks `X` up as the entry `X/` when there is no `X`.
+    let mut folders = Vec::new();
+    for mut name in folder_entries {
+        name.pop();
+        if archive.index_for_name(&name).is_some() || name.starts_with("META-INF/versions/") {
+            continue;
+        }
+        if names_a_class(&name) {
+            return Err((Some(format!("{name}/")), ProblemKind::FolderForClass));
+        }
+        folders.push(name);
+    }
+    let has_manifest = !manifests.is_empty();
+    let mut manifest = Manifest::default();
+    let mut last_line = None;
+    for (name, bytes) in manifests {
+        manifest = parse_manifest(&bytes)
+            .map_err(|detail| (Some(name), ProblemKind::MalformedManifest { detail }))?;
+        last_line = last_line.or(manifest.last_line);
+    }
+    let launch_fault = if has_manifest && !exact_manifest {
+        Some("its manifest entry has to be named exactly META-INF/MANIFEST.MF")
+    } else {
+        last_line.map(|fault| match fault {
+            LastLine::NoHeader => {
+                "its manifest's last line ends without a newline and is no header"
+            }
+            LastLine::Long => {
+                "its manifest's last line is 512 bytes or more without a newline; fold the value and \
+                 end the line"
+            }
+        })
+    };
 
     // In a multi-release jar the newest versioned entry replaces the base one; in any other jar
     // versioned entries are ordinary resources under META-INF.
     let mut chosen: FxHashMap<String, (u32, usize)> = FxHashMap::default();
     let mut order = Vec::new();
-    for (index, (name, _, _)) in entries.iter().enumerate() {
+    for (index, (name, ..)) in entries.iter().enumerate() {
         let (version, logical) = if manifest.multi_release {
             versioned_name(name)
         } else {
@@ -1003,11 +1847,13 @@ fn read_jar(jar: &Path, limits: Limits, budget: Budget) -> Result<JarContents, J
     let mut classes = Vec::new();
     let mut resources = Vec::new();
     for logical in order {
-        let index = chosen[&logical].1;
+        let (version, index) = chosen[&logical];
         let (entry, size, bytes) = &mut entries[index];
         match logical.strip_suffix(".class") {
             Some(class) if !name_is_meta(&logical) => {
-                classes.push((class.to_owned(), bytes.take().expect("class bytes read")));
+                let version = (version > 0).then_some(version);
+                let bytes = bytes.take().expect("class bytes read");
+                classes.push((class.to_owned(), version, bytes));
             }
             _ => resources.push((logical, *size, entry.clone())),
         }
@@ -1016,8 +1862,10 @@ fn read_jar(jar: &Path, limits: Limits, budget: Budget) -> Result<JarContents, J
         entries: archive.len(),
         classes,
         resources,
+        folders,
         manifest_class_path: manifest.class_path,
         main_class: manifest.main_class,
+        launch_fault,
         signed,
         total_bytes: total,
     })
@@ -1027,7 +1875,14 @@ fn name_is_meta(name: &str) -> bool {
     name.starts_with("META-INF/")
 }
 
-/// For `META-INF/versions/N/rest` with `9 <= N <= 25` written without leading zeros or a sign,
+/// Whether `java` can look `name` up as a class: `.class` after segments that hold no `.`.
+fn names_a_class(name: &str) -> bool {
+    name.strip_suffix(".class").is_some_and(|class| {
+        !name_is_meta(name) && class.split('/').all(|c| !c.is_empty() && !c.contains('.'))
+    })
+}
+
+/// For `META-INF/versions/N/rest` with `8 <= N <= 25` written without leading zeros or a sign,
 /// `(N, rest)`; otherwise `(0, name)`.
 fn versioned_name(name: &str) -> (u32, &str) {
     let Some(rest) = name.strip_prefix("META-INF/versions/") else {
@@ -1038,7 +1893,7 @@ fn versioned_name(name: &str) -> (u32, &str) {
     };
     let canonical = !number.starts_with('0') && number.bytes().all(|b| b.is_ascii_digit());
     match number.parse::<u32>() {
-        Ok(n) if canonical && (9..=JAVA_RELEASE).contains(&n) && !rest.is_empty() => (n, rest),
+        Ok(n) if canonical && (8..=JAVA_RELEASE).contains(&n) && !rest.is_empty() => (n, rest),
         _ => (0, name),
     }
 }
@@ -1102,6 +1957,38 @@ impl crate::resources::ResourceProvider for Classpath {
             });
         }
         Ok(out)
+    }
+
+    fn resource_notes(&self, name: &str) -> Vec<String> {
+        let mut notes = Vec::new();
+        let used = self.resource_index.get(name).map(|&at| &self.resources[at]);
+        if let Some(folder) = self.folder_names.get(name) {
+            let here = match used {
+                Some(file) => format!("{} is used", file.origin()),
+                None => "nothing is found".to_owned(),
+            };
+            notes.push(format!(
+                "{folder}: warning: `java` finds this folder as resource \"{name}\"; a folder is \
+                 no resource in the compiled program, so {here}"
+            ));
+        }
+        // A file that cannot be read again is reported when it is embedded.
+        if let Some(used) = used
+            && let Some(rivals) = self.rivals.get(name)
+            && let Some(rival) = rivals.iter().find(|rival| {
+                let bytes = self.read(&[used, &rival.other]);
+                bytes.is_ok_and(|bytes| bytes[0] != bytes[1])
+            })
+        {
+            notes.push(format!(
+                "{}: warning: {name} differs in {} and {}; {} is used.",
+                rival.folder.display(),
+                rival.used,
+                rival.shadowed,
+                rival.used
+            ));
+        }
+        notes
     }
 
     fn module_provides(&self) -> Vec<crate::resources::ModuleProvides> {
@@ -1227,6 +2114,247 @@ mod tests {
                 PathBuf::from("."),
                 PathBuf::from("b.jar")
             ]
+        );
+    }
+
+    #[test]
+    fn a_wildcard_entry_takes_the_jars_of_its_folder_in_name_order() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let lib = dir.path().join("lib");
+        fs::create_dir_all(lib.join("folder.jar")).expect("a folder named like a jar");
+        for name in ["b.jar", "a.JAR", ".hidden.jar", "c.Jar", "d.zip"] {
+            write_jar(
+                &lib.join(name),
+                &[("p/Same.class", name.as_bytes())],
+                CompressionMethod::Stored,
+            );
+        }
+        fs::write(lib.join("Loose.class"), b"loose").expect("a class file");
+        std::os::unix::fs::symlink("gone", lib.join("broken.jar")).expect("a broken link");
+
+        let cp = Classpath::load(&[lib.join("*")]);
+        // A folder of such a name is searched too, as a class folder.
+        let jars = [".hidden.jar", "a.JAR", "b.jar", "folder.jar"].map(|name| lib.join(name));
+        assert_eq!(cp.wildcard_jars, jars);
+        assert_eq!(class_bytes(&cp, "p/Same"), Some(&b".hidden.jar"[..]));
+        assert_eq!(class_bytes(&cp, "Loose"), None);
+        // The three jars hold different files for `p/Same`.
+        assert_eq!(cp.problems.len(), 2);
+
+        // A file of that name is the entry itself.
+        write_jar(
+            &lib.join("*"),
+            &[("p/Star.class", b"star")],
+            CompressionMethod::Stored,
+        );
+        let cp = Classpath::load(&[lib.join("*")]);
+        assert_eq!(cp.wildcard_jars, Vec::<PathBuf>::new());
+        assert_eq!(class_bytes(&cp, "p/Star"), Some(&b"star"[..]));
+    }
+
+    /// A jar in `lib` holding `files`, each with its contents.
+    fn jar_of(lib: &Path, name: &str, files: &[(&str, &str)]) {
+        let entries: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(name, text)| (*name, text.as_bytes()))
+            .collect();
+        write_jar(&lib.join(name), &entries, CompressionMethod::Stored);
+    }
+
+    fn lines(cp: &Classpath) -> Vec<String> {
+        cp.problems.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn differing_classes_of_two_wildcard_jars_are_named_once_a_pair() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let lib = dir.path().join("lib");
+        fs::create_dir(&lib).expect("lib");
+        jar_of(
+            &lib,
+            "a.jar",
+            &[
+                ("p/Z.class", "a"),
+                ("p/Dep.class", "a"),
+                ("p/One.class", "a"),
+            ],
+        );
+        jar_of(&lib, "b.jar", &[("p/Z.class", "b"), ("p/Dep.class", "b")]);
+        jar_of(&lib, "c.jar", &[("p/One.class", "c"), ("p/Own.class", "c")]);
+        // Only `b.jar` and `d.jar` hold `Own`, which `c.jar` was first to define.
+        jar_of(&lib, "d.jar", &[("p/Own.class", "d")]);
+        let entry = lib.join("*");
+        let cp = Classpath::load(std::slice::from_ref(&entry));
+        let entry = entry.display();
+        assert_eq!(
+            lines(&cp),
+            [
+                format!(
+                    "{entry}: warning: p.Dep and 1 other class differ in a.jar and b.jar; \
+                     those of a.jar are used."
+                ),
+                format!("{entry}: warning: p.One differs in a.jar and c.jar; a.jar is used."),
+                format!("{entry}: warning: p.Own differs in c.jar and d.jar; c.jar is used."),
+            ]
+        );
+        assert!(!cp.refused());
+    }
+
+    #[test]
+    fn same_contents_descriptors_and_versions_do_not_differ() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let lib = dir.path().join("lib");
+        fs::create_dir(&lib).expect("lib");
+        for (name, text) in [("a.jar", "a"), ("b.jar", "b")] {
+            jar_of(
+                &lib,
+                name,
+                &[
+                    ("p/Same.class", "same"),
+                    ("module-info.class", text),
+                    ("p/package-info.class", text),
+                    ("META-INF/versions/11/p/Versioned.class", text),
+                    ("data.txt", text),
+                ],
+            );
+        }
+        assert_eq!(lines(&Classpath::load(&[lib.join("*")])), [""; 0]);
+    }
+
+    /// A multi-release jar supplies the class of its newest version folder, which is what is
+    /// compared.
+    #[test]
+    fn the_class_a_jar_supplies_on_this_release_is_the_one_compared() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let lib = dir.path().join("lib");
+        fs::create_dir(&lib).expect("lib");
+        let manifest = ("META-INF/MANIFEST.MF", "Multi-Release: true\r\n");
+        for (name, newest) in [("a.jar", "a"), ("b.jar", "b")] {
+            jar_of(
+                &lib,
+                name,
+                &[
+                    manifest,
+                    ("p/Dep.class", "base"),
+                    ("META-INF/versions/25/p/Dep.class", newest),
+                    // Shadowed in both, so it does not matter that these differ.
+                    ("p/Same.class", newest),
+                    ("META-INF/versions/11/p/Same.class", "same"),
+                    ("META-INF/versions/25/p/Added.class", newest),
+                ],
+            );
+        }
+        assert_eq!(
+            lines(&Classpath::load(&[lib.join("*")])),
+            [format!(
+                "{}: warning: p.Added and 1 other class differ in a.jar and b.jar; those of a.jar \
+                 are used.",
+                lib.join("*").display()
+            )]
+        );
+    }
+
+    /// Whatever a member brings along counts for it: a jar its manifest names, or the classes of
+    /// a folder that is a member itself.
+    #[test]
+    fn what_a_member_brings_along_is_compared_too() {
+        let differs = |used: &str, shadowed: &str| {
+            format!("warning: p.Dep differs in {used} and {shadowed}; {used} is used.")
+        };
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = |name: &str| {
+            let folder = dir.path().join(name);
+            fs::create_dir(&folder).expect("folder");
+            folder
+        };
+        let warned = |lib: &Path, expected: &[String]| {
+            let shown = lib.join("*").display().to_string();
+            let expected: Vec<_> = expected.iter().map(|w| format!("{shown}: {w}")).collect();
+            assert_eq!(lines(&Classpath::load(&[lib.join("*")])), expected);
+        };
+        let manifest = ("META-INF/MANIFEST.MF", "Class-Path: d.zip\r\n");
+
+        let through = folder("through");
+        jar_of(&through, "x.jar", &[manifest]);
+        jar_of(&through, "d.zip", &[("p/Dep.class", "d")]);
+        jar_of(&through, "y.jar", &[("p/Dep.class", "y")]);
+        warned(&through, &[differs("d.zip", "y.jar")]);
+
+        // A dependency two members share leaves the order within one uncertain too.
+        let shared = folder("shared");
+        jar_of(&shared, "d.zip", &[("p/Dep.class", "d")]);
+        jar_of(&shared, "a.jar", &[manifest, ("p/Dep.class", "a")]);
+        jar_of(&shared, "b.jar", &[manifest]);
+        warned(&shared, &[differs("a.jar", "d.zip")]);
+
+        // Within one member the order is `java`'s own.
+        let one = folder("one");
+        jar_of(&one, "d.zip", &[("p/Dep.class", "d")]);
+        jar_of(&one, "a.jar", &[manifest, ("p/Dep.class", "a")]);
+        warned(&one, &[]);
+
+        let member = folder("member");
+        fs::create_dir_all(member.join("d.jar/p")).expect("a folder member");
+        fs::write(member.join("d.jar/p/Dep.class"), "folder").expect("Dep");
+        jar_of(&member, "e.jar", &[("p/Dep.class", "jar")]);
+        warned(&member, &[differs("d.jar", "e.jar")]);
+    }
+
+    #[test]
+    fn only_jars_of_one_wildcard_entry_are_compared() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        fs::create_dir(&one).expect("one");
+        fs::create_dir(&two).expect("two");
+        jar_of(&one, "a.jar", &[("p/Dep.class", "a")]);
+        jar_of(&two, "b.jar", &[("p/Dep.class", "b")]);
+        // Named by the user, each in turn and in two entries.
+        for entries in [
+            [one.join("a.jar"), two.join("b.jar")],
+            [one.join("*"), two.join("*")],
+            [one.join("a.jar"), two.join("*")],
+        ] {
+            assert_eq!(lines(&Classpath::load(&entries)), [""; 0], "{entries:?}");
+        }
+        jar_of(&one, "b.jar", &[("p/Dep.class", "b")]);
+        // A jar named before the entry is the user's choice.
+        let named = [one.join("a.jar"), one.join("*")];
+        assert_eq!(lines(&Classpath::load(&named)), [""; 0]);
+    }
+
+    /// A jar whose manifest lists its neighbours loads them before the wildcard reaches them.
+    #[test]
+    fn jars_a_manifest_reaches_first_are_still_compared() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let lib = dir.path().join("lib");
+        fs::create_dir(&lib).expect("lib");
+        jar_of(
+            &lib,
+            "a.jar",
+            &[
+                ("META-INF/MANIFEST.MF", "Class-Path: b.jar\r\n\r\n"),
+                ("p/Dep.class", "a"),
+            ],
+        );
+        jar_of(&lib, "b.jar", &[("p/Dep.class", "b")]);
+        let cp = Classpath::load(&[lib.join("*")]);
+        assert_eq!(cp.problems.len(), 1, "{:?}", cp.problems);
+    }
+
+    #[test]
+    fn one_jar_behind_a_wildcard_does_not_give_the_main_class() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let manifest: &[u8] = b"Main-Class: p.Main\r\n\r\n";
+        write_jar(
+            &dir.path().join("a.jar"),
+            &[("META-INF/MANIFEST.MF", manifest)],
+            CompressionMethod::Stored,
+        );
+        assert_eq!(Classpath::load(&[dir.path().join("*")]).main_class, None);
+        assert!(
+            Classpath::load(&[dir.path().join("a.jar")])
+                .main_class
+                .is_some()
         );
     }
 
@@ -1420,6 +2548,49 @@ mod tests {
         assert!(
             matches!(only_problem(&cp), ProblemKind::TooLarge { limit } if limit.contains("entries"))
         );
+    }
+
+    #[test]
+    fn a_damaged_entry_counts_what_it_unpacked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zeros = vec![0u8; 900 << 10];
+        let limits = Limits {
+            max_entry_bytes: 1 << 20,
+            max_total_bytes: 3 << 19,
+            ..Limits::default()
+        };
+        // A wrong checksum fails the read at its end; `claimed` is the size the headers give.
+        let jar = |name: &str, entries: &[&str], claimed: u32| {
+            let path = tmp.path().join(name);
+            let entries: Vec<(&str, &[u8])> = entries.iter().map(|&e| (e, &zeros[..])).collect();
+            write_jar(&path, &entries, CompressionMethod::Deflated);
+            let mut crc = flate2::Crc::new();
+            crc.update(&zeros);
+            patch(&path, &crc.sum().to_le_bytes(), &[1, 2, 3, 4]);
+            let size = u32::try_from(zeros.len()).unwrap();
+            patch(&path, &size.to_le_bytes(), &claimed.to_le_bytes());
+            Classpath::load_with_limits(&[path], limits)
+        };
+        let honest = u32::try_from(zeros.len()).unwrap();
+
+        let cp = jar("one.jar", &["A.class"], honest);
+        assert!(cp.problems.is_empty(), "{:?}", cp.problems);
+        assert!(cp.classes.is_empty() && cp.unreadable.len() == 1);
+        assert!(cp.total_bytes >= zeros.len() as u64);
+
+        let cp = jar("many.jar", &["A.class", "B.class"], honest);
+        assert!(
+            matches!(only_problem(&cp), ProblemKind::TooLarge { limit } if limit.contains("class path"))
+        );
+
+        // An entry is stopped where it passes what its header claims, and what it unpacked is
+        // counted, not the claim.
+        for claimed in [1, 1 << 30] {
+            let cp = jar(&format!("{claimed}.jar"), &["A.class"], claimed);
+            assert!(cp.problems.is_empty(), "{claimed}: {:?}", cp.problems);
+            assert!(cp.total_bytes >= UNPACK_CHUNK as u64);
+            assert!(cp.total_bytes <= (zeros.len() + UNPACK_CHUNK) as u64);
+        }
     }
 
     #[test]
@@ -1632,7 +2803,10 @@ mod tests {
         for second in [b, jar] {
             let cp = Classpath::load_with_limits(&[a.clone(), second], limits);
             assert!(
-                matches!(only_problem(&cp), ProblemKind::TooLarge { limit } if limit.contains("entries")),
+                matches!(
+                    only_problem(&cp),
+                    ProblemKind::TooLarge { .. } | ProblemKind::TooManyEntries { limit: 5 }
+                ),
                 "{:?}",
                 cp.problems
             );

@@ -35,13 +35,15 @@ import java.text.DecimalFormatSymbols;
 // brolgac: TeaVM's constructors and life cycle are kept. The specifier parser and every
 // conversion are written for this project, because TeaVM's lacked %e, %g, %a, BigInteger and
 // BigDecimal, and checked flags in a different order from the JDK. The order of checks and the
-// messages come from probes on the JDK. Date and time conversions are refused, because there is
-// no Date, Calendar or java.time.
+// messages come from probes on the JDK. Date and time conversions are in DateConversions.
 public final class Formatter implements Closeable, Flushable {
     public enum BigDecimalLayoutForm {
         SCIENTIFIC,
         DECIMAL_FLOAT
     }
+
+    /** The date and time conversions, or null while only date-free formats have run. */
+    private static DateConversions dates;
 
     private final Locale locale;
     private Appendable out;
@@ -138,11 +140,32 @@ public final class Formatter implements Closeable, Flushable {
         return ioException;
     }
 
+    /**
+     * Installs the date and time conversions. Every JDK method that takes a format string calls it;
+     * their {@code __jrt} twins, which the compiler picks for a constant format without {@code %t},
+     * do not (frontend {@code format_calls}).
+     */
+    public static void __jrtDates() {
+        if (dates == null) {
+            dates = new CalendarConversions();
+        }
+    }
+
     public Formatter format(String format, Object... args) {
-        return format(locale, format, args);
+        __jrtDates();
+        return __jrtFormat(locale, format, args);
     }
 
     public Formatter format(Locale l, String format, Object... args) {
+        __jrtDates();
+        return __jrtFormat(l, format, args);
+    }
+
+    public Formatter __jrtFormat(String format, Object... args) {
+        return __jrtFormat(locale, format, args);
+    }
+
+    public Formatter __jrtFormat(Locale l, String format, Object... args) {
         requireOpen();
         List<Object> pieces = directives(format);
         Printer printer = new Printer(this, l, args);
@@ -294,6 +317,10 @@ public final class Formatter implements Closeable, Flushable {
                 throw pending;
             }
             if (time) {
+                // By probe, a precision is reported before an unknown suffix, and flags after it.
+                if (precision >= 0) {
+                    throw new IllegalFormatPrecisionException(precision);
+                }
                 if (TIME_FIELDS.indexOf(timeField) < 0) {
                     throw new UnknownFormatConversionException(String.valueOf(c) + timeField);
                 }
@@ -530,10 +557,11 @@ public final class Formatter implements Closeable, Flushable {
         private void writeTime(Directive d, Object arg) throws IOException {
             if (arg == null) {
                 text(d, "null");
-            } else if (arg instanceof Long) {
-                throw new UnsupportedOperationException("date and time conversions are not supported");
-            } else {
+            } else if (dates == null) {
+                // Only the library's own date-free calls get here, with arguments that are no dates.
                 throw new IllegalFormatConversionException(d.timeField, arg.getClass());
+            } else {
+                text(d, dates.convert(d.timeField, arg, locale));
             }
         }
 

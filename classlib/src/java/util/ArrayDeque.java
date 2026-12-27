@@ -40,23 +40,18 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
         array = new Object[Math.max(numElements, 0) + 1];
     }
 
+    // Through addLast(), which a subclass may override (CollectionCalls).
+    @SuppressWarnings("this-escape")
     public ArrayDeque(Collection<? extends E> c) {
-        if (c.isEmpty()) {
-            array = new Object[8];
-        } else {
-            array = new Object[c.size() + 1];
-            int index = 0;
-            for (var it = c.iterator(); it.hasNext();) {
-                array[index++] = Objects.requireNonNull(it.next());
-            }
-            tail = array.length - 1;
-        }
+        // The other constructor refuses a size that has no array (fixture ArrayDequeCopies).
+        this(c.size());
+        c.forEach(this::addLast);
     }
 
     @Override
     public void addFirst(E e) {
         Objects.requireNonNull(e);
-        ensureCapacity(size() + 1);
+        ensureCapacity(count() + 1);
         head = modDec(head, array.length);
         array[head] = e;
         ++version;
@@ -65,7 +60,7 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
     @Override
     public void addLast(E e) {
         Objects.requireNonNull(e);
-        ensureCapacity(size() + 1);
+        ensureCapacity(count() + 1);
         array[tail] = e;
         tail = modInc(tail, array.length);
         ++version;
@@ -162,7 +157,7 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
         if (o == null) {
             return false;
         }
-        for (var it = iterator(); it.hasNext();) {
+        for (var it = walk(); it.hasNext();) {
             if (o.equals(it.next())) {
                 it.remove();
                 return true;
@@ -183,6 +178,22 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
             }
         }
         return false;
+    }
+
+    // The JVM takes its own reversed view, also as a LIFO queue, whose walk here would refuse the
+    // additions (fixtures AddAllItself, BulkSelf).
+    @Override
+    public boolean addAll(Collection<? extends E> c) {
+        Collection<?> source = c instanceof LifoQueue<?> lifo ? lifo.deque : c;
+        boolean reversedSelf = source instanceof ReversedDeque<?> view && view.base == this;
+        int before = size();
+        (reversedSelf ? new ArrayList<E>(c) : c).forEach(this::addLast);
+        return size() != before;
+    }
+
+    @Override
+    public boolean remove(Object o) {
+        return removeFirstOccurrence(o);
     }
 
     @Override
@@ -243,30 +254,22 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
     private boolean removeAt(int index) {
         if (head < tail) {
             if (tail - index < index - head) {
-                for (int i = index + 1; i < tail; ++i) {
-                    array[i - 1] = array[i];
-                }
+                System.arraycopy(array, index + 1, array, index, tail - index - 1);
                 array[--tail] = null;
                 return true;
             } else {
-                for (int i = index - 1; i >= head; --i) {
-                    array[i + 1] = array[i];
-                }
+                System.arraycopy(array, head, array, head + 1, index - head);
                 array[head++] = null;
                 return false;
             }
         } else {
             if (index >= head) {
-                for (int i = index - 1; i >= head; --i) {
-                    array[i + 1] = array[i];
-                }
+                System.arraycopy(array, head, array, head + 1, index - head);
                 array[head] = null;
                 head = modInc(head, array.length);
                 return false;
             } else {
-                for (int i = index + 1; i < tail; ++i) {
-                    array[i - 1] = array[i];
-                }
+                System.arraycopy(array, index + 1, array, index, tail - index - 1);
                 tail = modDec(tail, array.length);
                 array[tail] = null;
                 return true;
@@ -408,8 +411,16 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public ArrayDeque<E> clone() {
-        return new ArrayDeque<>(this);
+        try {
+            // Of the same class, with its own array and no call to a subclass.
+            var copy = (ArrayDeque<E>) super.clone();
+            copy.array = array.clone();
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
     }
     @Override
     public Spliterator<E> spliterator() {

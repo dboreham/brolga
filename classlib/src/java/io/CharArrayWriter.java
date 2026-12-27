@@ -97,10 +97,11 @@ public class CharArrayWriter extends Writer {
 
     @Override
     public void write(String str, int offset, int len) {
-        if (str == null) {
-            throw new NullPointerException();
+        // The JVM throws the subclass for a string's range (WriterRanges).
+        if (offset < 0 || len < 0 || len > str.length() - offset) {
+            throw new StringIndexOutOfBoundsException(
+                    "Range [" + offset + ", " + (offset + len) + ") out of bounds for length " + str.length());
         }
-        java.util.Objects.checkFromIndexSize(offset, len, str.length());
         expand(len);
         str.getChars(offset, offset + len, buf, this.count);
         this.count += len;

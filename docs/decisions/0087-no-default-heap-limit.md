@@ -1,6 +1,6 @@
 # 0087: A built program has no default heap limit
 
-- Status: declined (a default limit of a quarter of physical memory, as the JVM has)
+- Status: declined (a default limit of a quarter of physical memory, as the JVM has); amended by 0234, which takes a container's limit as the maximum
 - Date: 2026-12-11
 
 ## Decision

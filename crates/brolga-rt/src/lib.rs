@@ -8,8 +8,10 @@
 #[cfg(windows)]
 extern crate brolga_winposix as libc;
 
+mod bulk;
 pub mod c_calls;
 pub mod case_locale;
+mod cgroup;
 pub mod class_init;
 pub mod class_names;
 pub mod console;
@@ -26,15 +28,18 @@ pub mod locale;
 pub mod math;
 pub mod native_libraries;
 pub mod native_memory;
+mod pauses;
 mod platform;
 pub mod privilege;
 pub mod processors;
 pub mod proof_checks;
+pub mod reflect_arrays;
 pub mod resources;
 pub mod runtime_writes;
 mod sched;
 mod search;
 pub mod shutdown;
+pub mod signatures;
 mod stack_text;
 pub mod stack_trace;
 pub mod stdio;
@@ -51,10 +56,11 @@ use crate::case_locale::CaseLocale;
 
 use std::{
     cell::RefCell,
+    cell::UnsafeCell,
     collections::HashMap,
     ffi::{CStr, c_char},
     fmt::{self, Write as _},
-    mem::{offset_of, size_of},
+    mem::{MaybeUninit, offset_of, size_of},
     ptr, slice,
     sync::{
         OnceLock,
@@ -64,18 +70,18 @@ use std::{
 
 use crate::gc::{
     ARRAY_PAYLOAD_OFFSET, CLASS_FLAG_ARRAY, CLASS_FLAG_INTERFACE, CLASS_FLAG_PRIMITIVE,
-    CLASS_FLAG_STRING, CLASS_MODIFIERS_SHIFT, ClassMeta, EMPTY_EULER_INTERVAL, EnumValues,
-    ITableEntry, JrtArrayHeader, JrtClassHeader, JrtObjectHeader, JrtStringHeader,
-    RuntimeClassMetas, THROWABLE_CAUSE_OFFSET, THROWABLE_CAUSE_SET_OFFSET,
-    THROWABLE_DETAIL_MSG_OFFSET, THROWABLE_STACK_TRACE_DISABLED_OFFSET,
-    THROWABLE_SUPPRESSED_OFFSET, THROWABLE_SUPPRESSION_DISABLED_OFFSET, alloc_string_from_utf16,
-    alloc_string_with, get_or_alloc_class_object, get_pending_exception, intern_string_utf16,
-    jrt_alloc_array, jrt_alloc_object, lookup_enum_values, register_enum_values,
-    runtime_class_meta, set_pending_exception, set_runtime_class_metas, string_utf16_slice,
-    with_gc_roots,
+    CLASS_FLAG_STRING, CLASS_MODIFIERS_SHIFT, ClassMeta, ClassRelations, EMPTY_EULER_INTERVAL,
+    EnumValues, FAULT_NONE, ITableEntry, JrtArrayHeader, JrtClassHeader, JrtObjectHeader,
+    JrtStringHeader, LoadFault, NESTING_TOP_LEVEL, RuntimeClassMetas, STRING_PAYLOAD_OFFSET,
+    THROWABLE_CAUSE_OFFSET, THROWABLE_CAUSE_SET_OFFSET, THROWABLE_DETAIL_MSG_OFFSET,
+    THROWABLE_STACK_TRACE_DISABLED_OFFSET, THROWABLE_SUPPRESSED_OFFSET,
+    THROWABLE_SUPPRESSION_DISABLED_OFFSET, alloc_string_from_utf16, alloc_string_with,
+    get_or_alloc_class_object, get_pending_exception, intern_string_utf16, jrt_alloc_array,
+    jrt_alloc_object, lookup_enum_values, register_enum_values, runtime_class_meta,
+    set_pending_exception, set_runtime_class_metas, string_utf16_slice, with_gc_roots,
 };
 use crate::runtime_writes::{debug_assert_runtime_class, write_field};
-use crate::stack_text::{NumberText, StackText, integer_text};
+use crate::stack_text::{DecimalUnits, NumberText, StackText};
 use crate::throw_guard::{debug_assert_declared_throw, enter_runtime_entry, pause_runtime_entry};
 
 /// Reports a call to a method that the compiler's reachability analysis removed, and aborts.
@@ -595,28 +601,31 @@ fn alloc_string_from_fmt(args: fmt::Arguments<'_>) -> *mut JrtObjectHeader {
             Ok(())
         }
     }
-    struct Fill<'a>(slice::IterMut<'a, u16>);
+    struct Fill<'a>(slice::IterMut<'a, MaybeUninit<u16>>);
     impl fmt::Write for Fill<'_> {
         fn write_str(&mut self, s: &str) -> fmt::Result {
             for unit in s.encode_utf16() {
-                *self
-                    .0
+                self.0
                     .next()
-                    .expect("a message formats to the same length twice") = unit;
+                    .expect("a message formats to the same length twice")
+                    .write(unit);
             }
             Ok(())
         }
     }
     let mut count = Count(0);
     fmt::write(&mut count, args).expect("message formatting does not fail");
-    alloc_string_with(count.0, |units| {
-        let mut fill = Fill(units.iter_mut());
-        fmt::write(&mut fill, args).expect("message formatting does not fail");
-        assert!(
-            fill.0.next().is_none(),
-            "a message formats to the same length twice"
-        );
-    })
+    // SAFETY: the closure panics unless the message fills every unit.
+    unsafe {
+        alloc_string_with(count.0, |units| {
+            let mut fill = Fill(units.iter_mut());
+            fmt::write(&mut fill, args).expect("message formatting does not fail");
+            assert!(
+                fill.0.next().is_none(),
+                "a message formats to the same length twice"
+            );
+        })
+    }
 }
 
 /// Throws a fresh instance of the built-in exception `meta`, with the message `msg` formats.
@@ -1986,10 +1995,26 @@ static CLASS_ITABLE: [ITableEntry; 1] = [ITableEntry {
     interface_id: SERIALIZABLE_INTERFACE_ID,
     _pad: 0,
     methods: ptr::null(),
+    first_method: ptr::null(),
 }];
 
+/// The record of `java.lang.Class`. A program that can ask a `Class` object about an interface of
+/// `java.lang.reflect` rewrites its itable once, with [`jrt_set_class_itable`].
+#[repr(transparent)]
+pub struct ClassRecord(UnsafeCell<ClassMeta>);
+
+// SAFETY: The one write happens in C `main` before any Java code runs, and in tests and the JIT
+// under the lock that lets one program run at a time.
+unsafe impl Sync for ClassRecord {}
+
+impl ClassRecord {
+    pub const fn get(&self) -> *const ClassMeta {
+        self.0.get()
+    }
+}
+
 #[unsafe(export_name = "jmeta_java_lang_Class")]
-pub static CLASS_CLASS_META: ClassMeta = ClassMeta {
+pub static CLASS_CLASS_META: ClassRecord = ClassRecord(UnsafeCell::new(ClassMeta {
     name_ptr: b"java/lang/Class".as_ptr(),
     name_len: 15,
     instance_size: size_of::<JrtClassHeader>() as u32,
@@ -2007,7 +2032,33 @@ pub static CLASS_CLASS_META: ClassMeta = ClassMeta {
     component_meta: ptr::null(),
     elem_euler_in: 0,
     elem_euler_out: 0,
-};
+}));
+
+/// Makes `itable` the itable of `java.lang.Class`. It names every interface `Class` implements,
+/// each at the slot the program's own itables give it.
+///
+/// # Safety
+/// `itable` must point to `len` static entries, and no Java code may be running.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_set_class_itable(itable: *const ITableEntry, len: u32) {
+    let record = CLASS_CLASS_META.0.get();
+    // SAFETY: The caller guarantees that nothing reads the record meanwhile.
+    unsafe {
+        (&raw mut (*record).itable).write(itable);
+        (&raw mut (*record).itable_len).write(len);
+    }
+}
+
+/// Gives `java.lang.Class` its own itable again, for the next program a test or the JIT runs.
+fn reset_class_itable() {
+    // SAFETY: A read of the record, under the caller's lock.
+    let current = unsafe { (*CLASS_CLASS_META.get()).itable };
+    if current != CLASS_ITABLE.as_ptr() {
+        let len = u32::try_from(CLASS_ITABLE.len()).expect("the itable is short");
+        // SAFETY: The table is static, and no program is running.
+        unsafe { jrt_set_class_itable(CLASS_ITABLE.as_ptr(), len) };
+    }
+}
 
 /// The record of a primitive type. Its empty Euler interval makes no object an instance of it.
 const fn primitive_meta(name: &'static [u8]) -> ClassMeta {
@@ -2058,7 +2109,7 @@ pub extern "C" fn jrt_primitive_class(descriptor: i32) -> *mut JrtObjectHeader {
         Ok('V') => &VOID_META,
         _ => panic!("no primitive type has descriptor {descriptor}"),
     };
-    get_or_alloc_class_object(&CLASS_CLASS_META, meta)
+    get_or_alloc_class_object(CLASS_CLASS_META.get(), meta)
 }
 
 /// Implements `Class.isArray()`.
@@ -2211,7 +2262,7 @@ pub unsafe extern "C" fn jrt_class_desired_assertion_status(cls: *const JrtObjec
 /// `target_meta` must point to a valid static `ClassMeta` descriptor.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn jrt_class_for_meta(target_meta: *const ClassMeta) -> *mut JrtObjectHeader {
-    get_or_alloc_class_object(&CLASS_CLASS_META, target_meta)
+    get_or_alloc_class_object(CLASS_CLASS_META.get(), target_meta)
 }
 
 /// Registers an enum class's static `values()` function pointer for `Class.getEnumConstants()`,
@@ -2237,7 +2288,7 @@ pub unsafe extern "C" fn jrt_object_get_class(obj: *const JrtObjectHeader) -> *m
     }
     // SAFETY: Caller guarantees non-null `obj` has a valid `class_meta` pointer.
     let meta = unsafe { (*obj).class_meta };
-    get_or_alloc_class_object(&CLASS_CLASS_META, meta)
+    get_or_alloc_class_object(CLASS_CLASS_META.get(), meta)
 }
 
 /// Implements `Class.isInstance(Object)`.
@@ -2291,6 +2342,160 @@ unsafe fn meta_component(meta: *const ClassMeta) -> *const ClassMeta {
     }
 }
 
+/// The relations of the class `meta` describes, or null for an array or a class with none.
+///
+/// # Safety
+/// `meta` must point to a valid static `ClassMeta`.
+unsafe fn meta_relations(meta: *const ClassMeta) -> *const ClassRelations {
+    // SAFETY: Caller guarantees a valid record.
+    unsafe {
+        if (*meta).flags & CLASS_FLAG_ARRAY != 0 {
+            ptr::null()
+        } else {
+            (*meta).component_meta.cast()
+        }
+    }
+}
+
+/// The relations of the class a `Class` object stands for.
+///
+/// # Safety
+/// `cls` must point to a valid `JrtClassHeader`.
+unsafe fn relations_of(cls: *const JrtObjectHeader) -> Option<&'static ClassRelations> {
+    // SAFETY: Caller guarantees a valid `JrtClassHeader`, whose record is static, and so are the
+    // relations a record points to.
+    unsafe { meta_relations((*(cls as *const JrtClassHeader)).target_meta).as_ref() }
+}
+
+/// How the class is declared, as one of the `NESTING_` values.
+///
+/// # Safety
+/// If non-null, `cls` must point to a valid `JrtClassHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_class_nesting(cls: *const JrtObjectHeader) -> i32 {
+    let _entry = enter_runtime_entry!(jrt_class_nesting);
+    if check_call_receiver(cls) == 0 {
+        return 0;
+    }
+    // SAFETY: `cls` is a valid `JrtClassHeader`.
+    let nesting = unsafe { relations_of(cls) }.map_or(NESTING_TOP_LEVEL, |r| r.nesting);
+    nesting as i32
+}
+
+/// The immediately enclosing class, or null.
+///
+/// # Safety
+/// If non-null, `cls` must point to a valid `JrtClassHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_class_enclosing(cls: *const JrtObjectHeader) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_class_enclosing);
+    if check_call_receiver(cls) == 0 {
+        return ptr::null_mut();
+    }
+    // SAFETY: `cls` is a valid `JrtClassHeader`.
+    match unsafe { relations_of(cls) } {
+        Some(relations) if !relations.enclosing.is_null() => {
+            get_or_alloc_class_object(CLASS_CLASS_META.get(), relations.enclosing)
+        }
+        _ => ptr::null_mut(),
+    }
+}
+
+/// The fault of the enclosing class of `cls`, or with `canonical` of the chain its canonical
+/// name walks.
+///
+/// # Safety
+/// `cls` must point to a valid `JrtClassHeader`.
+unsafe fn fault_of(cls: *const JrtObjectHeader, canonical: i32) -> Option<&'static LoadFault> {
+    // SAFETY: The caller guarantees `cls`, and a record's faults are static.
+    unsafe {
+        let relations = relations_of(cls)?;
+        if canonical != 0 {
+            relations.canonical_fault.as_ref()
+        } else {
+            relations.enclosing_fault.as_ref()
+        }
+    }
+}
+
+/// Whether a nesting question about `cls` fails, as one of the `FAULT_` values.
+///
+/// # Safety
+/// If non-null, `cls` must point to a valid `JrtClassHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_class_outer_fault(cls: *const JrtObjectHeader, canonical: i32) -> i32 {
+    let _entry = enter_runtime_entry!(jrt_class_outer_fault);
+    if check_call_receiver(cls) == 0 {
+        return FAULT_NONE as i32;
+    }
+    // SAFETY: `cls` is a valid `JrtClassHeader`.
+    unsafe { fault_of(cls, canonical) }.map_or(FAULT_NONE, |fault| fault.kind) as i32
+}
+
+/// The text of the fault [`jrt_class_outer_fault`] reports.
+///
+/// # Safety
+/// `cls` must point to a valid `JrtClassHeader` for which that function reports one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_class_outer_fault_text(
+    cls: *const JrtObjectHeader,
+    canonical: i32,
+) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_class_outer_fault_text);
+    // SAFETY: `cls` is a valid `JrtClassHeader`.
+    let fault = unsafe { fault_of(cls, canonical) }.expect("the class has a fault");
+    // SAFETY: `len` bytes of UTF-8 follow the fields.
+    let text = unsafe {
+        std::slice::from_raw_parts(ptr::from_ref(fault).add(1).cast::<u8>(), fault.len as usize)
+    };
+    alloc_string_from_str(std::str::from_utf8(text).expect("class names are UTF-8"))
+}
+
+/// The number of direct superinterfaces of a class that is not an array.
+///
+/// # Safety
+/// If non-null, `cls` must point to a valid `JrtClassHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_class_interface_count(cls: *const JrtObjectHeader) -> i32 {
+    let _entry = enter_runtime_entry!(jrt_class_interface_count);
+    if check_call_receiver(cls) == 0 {
+        return 0;
+    }
+    // SAFETY: `cls` is a valid `JrtClassHeader`.
+    let count = unsafe { relations_of(cls) }.map_or(0, |r| r.interface_count);
+    i32::try_from(count).expect("a class file counts its interfaces in 16 bits")
+}
+
+/// The direct superinterface at `index`, which is below [`jrt_class_interface_count`].
+///
+/// # Safety
+/// If non-null, `cls` must point to a valid `JrtClassHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_class_interface(
+    cls: *const JrtObjectHeader,
+    index: i32,
+) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_class_interface);
+    if check_call_receiver(cls) == 0 {
+        return ptr::null_mut();
+    }
+    // SAFETY: `cls` is a valid `JrtClassHeader`.
+    let relations = unsafe { relations_of(cls) }.expect("the class has interfaces");
+    let index = u32::try_from(index).expect("an index is not negative");
+    assert!(
+        index < relations.interface_count,
+        "an index is below the count"
+    );
+    // SAFETY: `interface_count` record pointers follow the fields, and `index` is below it.
+    let interface = unsafe {
+        *ptr::from_ref(relations)
+            .add(1)
+            .cast::<*const ClassMeta>()
+            .add(index as usize)
+    };
+    get_or_alloc_class_object(CLASS_CLASS_META.get(), interface)
+}
+
 /// Implements `Class.getComponentType()`.
 ///
 /// # Safety
@@ -2308,7 +2513,7 @@ pub unsafe extern "C" fn jrt_class_get_component_type(
     if component.is_null() {
         return ptr::null_mut();
     }
-    get_or_alloc_class_object(&CLASS_CLASS_META, component)
+    get_or_alloc_class_object(CLASS_CLASS_META.get(), component)
 }
 
 /// What `obj.getClass().getSimpleName()` gives, for the message of an exception: the element
@@ -2763,7 +2968,7 @@ pub unsafe extern "C" fn jrt_class_get_superclass(
     if super_meta.is_null() {
         return ptr::null_mut();
     }
-    get_or_alloc_class_object(&CLASS_CLASS_META, super_meta)
+    get_or_alloc_class_object(CLASS_CLASS_META.get(), super_meta)
 }
 
 /// Implements `Class.getEnumConstants()`. Listed in `ENUM_VALUES_CALLERS`.
@@ -2815,7 +3020,7 @@ pub unsafe extern "C" fn jrt_enum_label(
         lookup_enum_values(meta).is_some(),
         "a switch label on an enum whose values() is not registered"
     );
-    let class = get_or_alloc_class_object(&CLASS_CLASS_META, meta) as *mut JrtClassHeader;
+    let class = get_or_alloc_class_object(CLASS_CLASS_META.get(), meta) as *mut JrtClassHeader;
     // SAFETY: `get_or_alloc_class_object` returns a live `JrtClassHeader`.
     if unsafe { enum_constants_table(class) }.is_null() {
         return ptr::null_mut();
@@ -2937,12 +3142,250 @@ pub unsafe extern "C" fn jrt_string_compare_to(
     }
     // SAFETY: Both are valid `String`s; nothing allocates while the slices are alive.
     let (a, b) = unsafe { (string_utf16_slice(this), string_utf16_slice(other)) };
-    a.iter()
-        .zip(b)
-        .find(|(x, y)| x != y)
-        .map_or(a.len() as i32 - b.len() as i32, |(&x, &y)| {
-            i32::from(x) - i32::from(y)
+    let shared = a.len().min(b.len());
+    // Strings mostly differ early, and short ones are done here sooner than a call returns.
+    let head = if shared < 2 * COMPARED_IN_PLACE {
+        shared
+    } else {
+        COMPARED_IN_PLACE
+    };
+    for (&x, &y) in a[..head].iter().zip(&b[..head]) {
+        if x != y {
+            return i32::from(x) - i32::from(y);
+        }
+    }
+    if shared > head {
+        compare_tails(a, b, head)
+    } else {
+        a.len() as i32 - b.len() as i32
+    }
+}
+
+/// The units `compareTo` looks at one by one before it compares a block at a time. A string
+/// shorter than twice this is compared that way whole.
+const COMPARED_IN_PLACE: usize = 4;
+
+/// `compareTo` of two strings that agree before `from`. Out of line, so that the caller saves no
+/// registers for a string that differs early.
+#[inline(never)]
+fn compare_tails(a: &[u16], b: &[u16], from: usize) -> i32 {
+    let shared = a.len().min(b.len());
+    bulk::first_difference(unit_bytes(&a[from..shared]), unit_bytes(&b[from..shared]))
+        .map_or(a.len() as i32 - b.len() as i32, |byte| {
+            i32::from(a[from + byte / 2]) - i32::from(b[from + byte / 2])
         })
+}
+
+/// The bytes that `units` holds.
+fn unit_bytes(units: &[u16]) -> &[u8] {
+    // SAFETY: A `u16` is two bytes with no padding, and the result covers exactly `units`.
+    unsafe { slice::from_raw_parts(units.as_ptr().cast::<u8>(), size_of_val(units)) }
+}
+
+/// The index, from `a_from` and `b_from`, of the first of `length` elements that differ in their
+/// bits, or -1. `Arrays` calls this for two arrays of one primitive type, with checked ranges.
+///
+/// # Safety
+/// `a` and `b` must point to valid primitive arrays of one element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_array_mismatch(
+    a: *const JrtObjectHeader,
+    a_from: i32,
+    b: *const JrtObjectHeader,
+    b_from: i32,
+    length: i32,
+) -> i32 {
+    // SAFETY: Both are valid arrays, whose headers and class records can be read.
+    let (a_length, b_length, size) = unsafe {
+        let (a, b) = (a as *const JrtArrayHeader, b as *const JrtArrayHeader);
+        ((*a).length, (*b).length, (*(*a).class_meta).elem_size)
+    };
+    // A range outside an array is a defect of the caller, and must not be read.
+    assert!(0 <= length && 0 <= a_from && a_from <= a_length - length);
+    assert!(0 <= b_from && b_from <= b_length - length);
+    let size = size as usize;
+    let bytes = |array: *const JrtObjectHeader, from: i32| {
+        // SAFETY: The range lies inside the array's payload, which nothing writes during the
+        // call, and any byte of a primitive element is a `u8`.
+        unsafe {
+            let payload = (array as *const u8).add(ARRAY_PAYLOAD_OFFSET);
+            slice::from_raw_parts(payload.add(from as usize * size), length as usize * size)
+        }
+    };
+    bulk::first_difference(bytes(a, a_from), bytes(b, b_from))
+        .map_or(-1, |byte| (byte / size) as i32)
+}
+
+/// Writes the leading chars of `this` below `limit`, which is 0x80 or 0x100, into the `byte[]`
+/// `out` as one byte each, and returns how many there are. `String` encodes the rest.
+///
+/// # Safety
+/// `this` must be a valid `String` and `out` a valid `byte[]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_string_encode_single(
+    this: *const JrtObjectHeader,
+    out: *mut JrtObjectHeader,
+    limit: i32,
+) -> i32 {
+    // SAFETY: Both are valid, a string never shares storage with an array, and nothing
+    // allocates while the slices are alive.
+    let (units, bytes) = unsafe {
+        let length = (*(out as *const JrtArrayHeader)).length as usize;
+        let payload = (out as *mut u8).add(ARRAY_PAYLOAD_OFFSET);
+        (
+            string_utf16_slice(this),
+            slice::from_raw_parts_mut(payload, length),
+        )
+    };
+    bulk::narrow_prefix(units, bytes, limit as u16) as i32
+}
+
+/// The `count` elements from `from` of the primitive array `src` and the `room` from `to` of
+/// `dst`, for the charset coders' steps. One check for all of them: a program that prints links
+/// these, and each place that can panic adds its source location to the binary.
+///
+/// # Safety
+/// `src` must be a valid array of `S` and `dst` of `D`, two objects, and nothing may allocate
+/// while the slices are alive.
+unsafe fn coder_ranges<'a, S, D>(
+    src: *const JrtObjectHeader,
+    from: i32,
+    count: i32,
+    dst: *mut JrtObjectHeader,
+    to: i32,
+    room: i32,
+) -> (&'a [S], &'a mut [D]) {
+    // SAFETY: The caller passes valid arrays, whose headers can be read, and the ranges are
+    // checked before the slices are made.
+    unsafe {
+        let src_length = (*(src as *const JrtArrayHeader)).length;
+        let dst_length = (*(dst as *const JrtArrayHeader)).length;
+        assert!(
+            0 <= count
+                && 0 <= from
+                && from <= src_length - count
+                && 0 <= room
+                && 0 <= to
+                && to <= dst_length - room
+        );
+        let src = (src as *const u8).add(ARRAY_PAYLOAD_OFFSET).cast::<S>();
+        let dst = (dst as *mut u8).add(ARRAY_PAYLOAD_OFFSET).cast::<D>();
+        (
+            slice::from_raw_parts(src.add(from as usize), count as usize),
+            slice::from_raw_parts_mut(dst.add(to as usize), room as usize),
+        )
+    }
+}
+
+/// Writes the leading bytes below `limit`, 0x80 or 0x100, among the `count` of the `byte[]` `src`
+/// from `from` into the `char[]` `dst` from `to`, and returns how many there are.
+///
+/// # Safety
+/// `src` must be a valid `byte[]` and `dst` a valid `char[]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_bytes_widen_prefix(
+    src: *const JrtObjectHeader,
+    from: i32,
+    dst: *mut JrtObjectHeader,
+    to: i32,
+    count: i32,
+    limit: i32,
+) -> i32 {
+    // SAFETY: Arrays of two element types are two objects, and nothing here allocates.
+    let (bytes, units) = unsafe { coder_ranges(src, from, count, dst, to, count) };
+    bulk::widen_prefix(bytes, units, limit as u16) as i32
+}
+
+/// Writes the leading chars below `limit`, 0x80 or 0x100, among the `count` of the `char[]` `src`
+/// from `from`, which `dst` has room for, into the `byte[]` `dst` from `to` as one byte each, and
+/// returns how many there are.
+///
+/// # Safety
+/// `src` must be a valid `char[]` and `dst` a valid `byte[]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_chars_narrow_prefix(
+    src: *const JrtObjectHeader,
+    from: i32,
+    count: i32,
+    dst: *mut JrtObjectHeader,
+    to: i32,
+    limit: i32,
+) -> i32 {
+    // SAFETY: As in `jrt_bytes_widen_prefix`.
+    let (units, bytes) = unsafe { coder_ranges(src, from, count, dst, to, count) };
+    bulk::narrow_prefix(units, bytes, limit as u16) as i32
+}
+
+/// [`bulk::decode_utf8_prefix`] of the `count` bytes of the `byte[]` `src` from `from`, into the
+/// `room` chars of the `char[]` `dst` from `to`. The bytes read are the upper half of the result
+/// and the chars written the lower.
+///
+/// # Safety
+/// `src` must be a valid `byte[]` and `dst` a valid `char[]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_utf8_decode_prefix(
+    src: *const JrtObjectHeader,
+    from: i32,
+    count: i32,
+    dst: *mut JrtObjectHeader,
+    to: i32,
+    room: i32,
+) -> i64 {
+    // SAFETY: As in `jrt_bytes_widen_prefix`.
+    let (bytes, units) = unsafe { coder_ranges(src, from, count, dst, to, room) };
+    let (read, written) = bulk::decode_utf8_prefix(bytes, units);
+    (read as i64) << 32 | written as i64
+}
+
+/// [`bulk::encode_utf8_prefix`], with the arguments and result of [`jrt_utf8_decode_prefix`].
+///
+/// # Safety
+/// `src` must be a valid `char[]` and `dst` a valid `byte[]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_utf8_encode_prefix(
+    src: *const JrtObjectHeader,
+    from: i32,
+    count: i32,
+    dst: *mut JrtObjectHeader,
+    to: i32,
+    room: i32,
+) -> i64 {
+    // SAFETY: As in `jrt_bytes_widen_prefix`.
+    let (units, bytes) = unsafe { coder_ranges(src, from, count, dst, to, room) };
+    let (read, written) = bulk::encode_utf8_prefix(units, bytes);
+    (read as i64) << 32 | written as i64
+}
+
+/// A new string of the `count` bytes of the `byte[]` `value` from `offset`, each the char of its
+/// value, or null without an exception when a byte is `limit` or more, and `String` decodes them
+/// itself. `limit` is 0x80 or 0x100, and `String` checks the range before calling.
+///
+/// # Safety
+/// `value` must point to a valid `byte[]` that holds the range.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_string_decode_single(
+    value: *const JrtObjectHeader,
+    offset: i32,
+    count: i32,
+    limit: i32,
+) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_string_decode_single);
+    // SAFETY: `value` is a valid array, whose header can be read.
+    let length = unsafe { (*(value as *const JrtArrayHeader)).length };
+    assert!(0 <= offset && 0 <= count && offset <= length - count);
+    let (begin, count) = (offset as usize, count as usize);
+    if limit < 0x100 {
+        // SAFETY: The range lies inside the payload.
+        let bytes = unsafe {
+            let payload = (value as *const u8).add(ARRAY_PAYLOAD_OFFSET);
+            slice::from_raw_parts(payload.add(begin), count)
+        };
+        if !bytes.is_ascii() {
+            return ptr::null_mut();
+        }
+    }
+    // SAFETY: The range was checked, and `alloc_widened` roots the array while it allocates.
+    unsafe { gc::alloc_widened(value.cast_mut(), begin, count) }
 }
 
 /// A new string holding `count` units of the `char[]` `value` from `offset`. `String` checks
@@ -2961,6 +3404,72 @@ pub unsafe extern "C" fn jrt_string_from_chars(
     // SAFETY: `String` checked the range, and `alloc_substring` roots the array while it
     // allocates.
     unsafe { gc::alloc_substring(value.cast_mut(), begin, begin + count as usize) }
+}
+
+/// A new `char[]` of `this`'s units, for `String.toCharArray` of a long string.
+///
+/// # Safety
+/// `this` must be a valid `String`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_string_to_char_array(
+    this: *mut JrtObjectHeader,
+) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_string_to_char_array);
+    const { assert!(STRING_PAYLOAD_OFFSET == ARRAY_PAYLOAD_OFFSET) }
+    let meta = runtime_class_meta(|m| m.char_array);
+    // SAFETY: A string holds `length` code units where a `char[]` holds its elements, and its
+    // length is where an array has its own, so it is copied as an array of them.
+    unsafe {
+        let length = (*(this as *const JrtStringHeader)).length;
+        gc::alloc_array_copy(meta, this, 0, length)
+    }
+}
+
+/// `String.repeat`: `count` copies of `this`. `String` handles the counts and lengths that need
+/// no new string, and refuses a result longer than an `int` can say.
+///
+/// # Safety
+/// `this` must be a valid `String`, not empty, and `count` at least 2.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_string_repeated(
+    this: *mut JrtObjectHeader,
+    count: i32,
+) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_string_repeated);
+    // SAFETY: `this` is a valid string.
+    let units = unsafe { string_utf16_slice(this) };
+    let length = units.len() * count as usize;
+    // The longest result is that of the longest `char[]`, as for the JDK's other long strings.
+    if length > gc::MAX_ARRAY_LENGTH as usize {
+        gc::throw_array_size_limit();
+        return ptr::null_mut();
+    }
+    // `this` is rooted while the result allocates; the collector does not move it.
+    with_gc_roots([this], |_| {
+        // SAFETY: the first copy and the ones after it reach the end of `out`.
+        unsafe {
+            alloc_string_with(length, |out| {
+                if let [unit] = units {
+                    out.fill(MaybeUninit::new(*unit));
+                    return;
+                }
+                out[..units.len()].write_copy_of_slice(units);
+                // Doubling a short block, then copying that block, which stays in the cache.
+                let mut done = units.len();
+                while done < out.len() && done < 2048 {
+                    let more = done.min(out.len() - done);
+                    out.copy_within(..more, done);
+                    done += more;
+                }
+                let block = done;
+                while done < out.len() {
+                    let more = block.min(out.len() - done);
+                    out.copy_within(..more, done);
+                    done += more;
+                }
+            })
+        }
+    })
 }
 
 /// Copies `length` units of `this` from `begin` into the `char[]` `dst` at `dst_begin`.
@@ -3947,11 +4456,14 @@ pub unsafe extern "C" fn jrt_string_replace_char(
     }
     // `this` is rooted while the result allocates; the collector does not move it.
     with_gc_roots([this], |_| {
-        alloc_string_with(units.len(), |replaced| {
-            for (out, &unit) in replaced.iter_mut().zip(units) {
-                *out = if unit == old_u { new_u } else { unit };
-            }
-        })
+        // SAFETY: `replaced` is as long as `units`, so the loop writes all of it.
+        unsafe {
+            alloc_string_with(units.len(), |replaced| {
+                for (out, &unit) in replaced.iter_mut().zip(units) {
+                    out.write(if unit == old_u { new_u } else { unit });
+                }
+            })
+        }
     })
 }
 
@@ -3966,34 +4478,35 @@ pub unsafe extern "C" fn jrt_array_clone(arr: *mut JrtObjectHeader) -> *mut JrtO
         return ptr::null_mut();
     }
     // SAFETY: `arr` is a non-null `JrtArrayHeader` with a valid static array `ClassMeta`.
-    let (meta, len, byte_len) = unsafe {
+    let (meta, len) = unsafe {
         let hdr = arr as *const JrtArrayHeader;
-        let meta = (*hdr).class_meta;
-        assert!(
-            !meta.is_null(),
-            "jrt_array_clone called on array with null ClassMeta"
-        );
-        let len = (*hdr).length;
-        let byte_len = (len as usize) * ((*meta).elem_size as usize);
-        (meta, len, byte_len)
+        ((*hdr).class_meta, (*hdr).length)
     };
+    assert!(
+        !meta.is_null(),
+        "jrt_array_clone called on array with null ClassMeta"
+    );
+    // SAFETY: A copy of the whole array, with the array's own class.
+    unsafe { gc::alloc_array_copy(meta, arr, 0, len) }
+}
 
-    with_gc_roots([arr], |_| {
-        // SAFETY: `meta` is the source array's valid static `ClassMeta`.
-        let cloned = unsafe { jrt_alloc_array(meta, len) };
-        if !cloned.is_null() && byte_len > 0 {
-            // SAFETY: Both arrays hold `byte_len` element bytes starting at `ARRAY_PAYLOAD_OFFSET`
-            // and do not overlap.
-            unsafe {
-                ptr::copy_nonoverlapping(
-                    (arr as *const u8).add(ARRAY_PAYLOAD_OFFSET),
-                    (cloned as *mut u8).add(ARRAY_PAYLOAD_OFFSET),
-                    byte_len,
-                );
-            }
-        }
-        cloned
-    })
+/// A new array of `src`'s class with `length` elements: those of `src` from `from` on, as many as
+/// there are, and zeros after them. `Arrays.copyOf` and `copyOfRange` check their arguments
+/// before they call this.
+///
+/// # Safety
+/// `src` must be a valid array with `0 <= from <= src.length`, and `length` not negative.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_arrays_copy(
+    src: *mut JrtObjectHeader,
+    from: i32,
+    length: i32,
+) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_arrays_copy);
+    // SAFETY: `src` is a valid array, per the caller.
+    let meta = unsafe { (*src).class_meta };
+    // SAFETY: The copy has the source's own class, and the caller checked the range.
+    unsafe { gc::alloc_array_copy(meta, src, from, length) }
 }
 
 /// Allocates a multidimensional array for `multianewarray`. `counts` holds `dims` lengths,
@@ -4164,33 +4677,36 @@ impl Piece<'_> {
 /// does not move objects. Null with `OutOfMemoryError` pending when the string cannot be
 /// allocated.
 pub(crate) fn alloc_string_joined(pieces: &[Piece<'_>]) -> *mut JrtObjectHeader {
-    alloc_string_with(pieces.iter().map(Piece::len).sum(), |units| {
-        let mut at = 0;
-        for piece in pieces {
-            match piece {
-                Piece::Text(text) => {
-                    for unit in text.encode_utf16() {
-                        units[at] = unit;
-                        at += 1;
-                    }
-                }
-                Piece::ClassName(name) => {
-                    let mut pair = [0u16; 2];
-                    for ch in name.chars() {
-                        let ch = if ch == '/' { '.' } else { ch };
-                        for &unit in ch.encode_utf16(&mut pair).iter() {
-                            units[at] = unit;
+    // SAFETY: the pieces are as long together as `units`, and each is written after the one before.
+    unsafe {
+        alloc_string_with(pieces.iter().map(Piece::len).sum(), |units| {
+            let mut at = 0;
+            for piece in pieces {
+                match piece {
+                    Piece::Text(text) => {
+                        for unit in text.encode_utf16() {
+                            units[at].write(unit);
                             at += 1;
                         }
                     }
-                }
-                Piece::Units(copied) => {
-                    units[at..at + copied.len()].copy_from_slice(copied);
-                    at += copied.len();
+                    Piece::ClassName(name) => {
+                        let mut pair = [0u16; 2];
+                        for ch in name.chars() {
+                            let ch = if ch == '/' { '.' } else { ch };
+                            for &unit in ch.encode_utf16(&mut pair).iter() {
+                                units[at].write(unit);
+                                at += 1;
+                            }
+                        }
+                    }
+                    Piece::Units(copied) => {
+                        units[at..at + copied.len()].write_copy_of_slice(copied);
+                        at += copied.len();
+                    }
                 }
             }
-        }
-    })
+        })
+    }
 }
 
 /// The interned string for a class's name with dots, or null with `OutOfMemoryError` pending
@@ -4230,23 +4746,26 @@ fn intern_ascii(text: &str) -> *mut JrtObjectHeader {
 /// A Java string holding `text`, made without the Rust heap. Null with `OutOfMemoryError`
 /// pending when the string cannot be allocated.
 fn alloc_string_from_str(text: &str) -> *mut JrtObjectHeader {
-    alloc_string_with(text.encode_utf16().count(), |units| {
-        for (unit, encoded) in units.iter_mut().zip(text.encode_utf16()) {
-            *unit = encoded;
-        }
-    })
+    // SAFETY: `units` is as long as the encoded text, so the loop writes all of it.
+    unsafe {
+        alloc_string_with(text.encode_utf16().count(), |units| {
+            for (unit, encoded) in units.iter_mut().zip(text.encode_utf16()) {
+                unit.write(encoded);
+            }
+        })
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_string_value_of_i32(value: i32) -> *mut JrtObjectHeader {
     let _entry = enter_runtime_entry!(jrt_string_value_of_i32);
-    alloc_string_from_str(integer_text(i64::from(value)).as_str())
+    alloc_string_from_utf16(DecimalUnits::new(i64::from(value)).as_slice())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_string_value_of_i64(value: i64) -> *mut JrtObjectHeader {
     let _entry = enter_runtime_entry!(jrt_string_value_of_i64);
-    alloc_string_from_str(integer_text(value).as_str())
+    alloc_string_from_utf16(DecimalUnits::new(value).as_slice())
 }
 
 #[unsafe(no_mangle)]
@@ -4544,7 +5063,7 @@ pub unsafe extern "C" fn jrt_sb_append_str(sb: i64, s: *const JrtObjectHeader) {
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_sb_append_i32(sb: i64, value: i32) {
     with_builder(sb, |builder| {
-        builder.append_ascii(integer_text(i64::from(value)).as_str());
+        builder.append_units(DecimalUnits::new(i64::from(value)).as_slice());
     });
 }
 
@@ -4552,7 +5071,7 @@ pub extern "C" fn jrt_sb_append_i32(sb: i64, value: i32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_sb_append_i64(sb: i64, value: i64) {
     with_builder(sb, |builder| {
-        builder.append_ascii(integer_text(value).as_str());
+        builder.append_units(DecimalUnits::new(value).as_slice());
     });
 }
 
@@ -4630,13 +5149,16 @@ pub fn reset_runtime() {
     class_init::reset();
     ASSERTIONS_ENABLED.store(false, Ordering::Relaxed);
     resources::reset();
+    signatures::reset();
     case_locale::reset();
     shutdown::reset();
     tasks::reset();
     net::reset();
     proof_checks::forget_no_switch();
     stack_trace::reset_frame_table();
+    reset_class_itable();
     gc::reset_runtime();
+    reflect_arrays::reset();
 }
 
 /// C-ABI scalar category for a parameter or return value of an exported `brolga-rt` function.
@@ -4832,7 +5354,7 @@ define_rt_spec_builders!(
 /// Returns the complete table of exported `brolga-rt` functions with signatures derived directly
 /// from their Rust `extern "C" fn` definitions.
 pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
-    static SPECS: OnceLock<[RuntimeFnSpec; if cfg!(target_os = "macos") { 413 } else { 412 }]> =
+    static SPECS: OnceLock<[RuntimeFnSpec; if cfg!(target_os = "macos") { 440 } else { 439 }]> =
         OnceLock::new();
     SPECS.get_or_init(|| {
         [
@@ -5134,6 +5656,17 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
             rt1("jrt_names_host", net::jrt_names_host, MayThrow::No),
             rt2("jrt_names_error", net::jrt_names_error, MayThrow::No),
             rt1("jrt_task_sleep", tasks::jrt_task_sleep, MayThrow::No).switching(),
+            rt2(
+                "jrt_reference_queue_wait",
+                tasks::jrt_reference_queue_wait,
+                MayThrow::No,
+            )
+            .switching(),
+            rt1(
+                "jrt_reference_queue_filled",
+                tasks::jrt_reference_queue_filled,
+                MayThrow::No,
+            ),
             rt2("jrt_task_join", tasks::jrt_task_join, MayThrow::No).switching(),
             rt1("jrt_task_park", tasks::jrt_task_park, MayThrow::No).switching(),
             rt1("jrt_task_unpark", tasks::jrt_task_unpark, MayThrow::No),
@@ -5186,6 +5719,7 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
                 jrt_init_runtime_class_metas,
                 MayThrow::No,
             ),
+            rt2("jrt_set_class_itable", jrt_set_class_itable, MayThrow::No),
             rt1("jrt_throw", jrt_throw, MayThrow::Yes).with_throws(RuntimeThrows::ARG_NPE),
             rt0(
                 "jrt_has_pending_exception",
@@ -5400,6 +5934,26 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
             ),
             rt1("jrt_class_get_name", jrt_class_get_name, MayThrow::Yes)
                 .with_throws(RuntimeThrows::RECV_NPE),
+            rt1(
+                "jrt_register_signatures",
+                signatures::jrt_register_signatures,
+                MayThrow::No,
+            ),
+            rt1(
+                "jrt_signature_record",
+                signatures::jrt_signature_record,
+                MayThrow::No,
+            ),
+            rt1(
+                "jrt_signature_byte",
+                signatures::jrt_signature_byte,
+                MayThrow::No,
+            ),
+            rt1(
+                "jrt_signature_class",
+                signatures::jrt_signature_class,
+                MayThrow::Yes,
+            ),
             rt1("jrt_class_to_string", jrt_class_to_string, MayThrow::Yes)
                 .with_throws(RuntimeThrows::RECV_NPE),
             rt1(
@@ -5408,6 +5962,34 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
                 MayThrow::Yes,
             )
             .with_throws(RuntimeThrows::RECV_NPE),
+            rt1("jrt_class_nesting", jrt_class_nesting, MayThrow::Yes)
+                .with_throws(RuntimeThrows::RECV_NPE),
+            rt2(
+                "jrt_class_outer_fault",
+                jrt_class_outer_fault,
+                MayThrow::Yes,
+            )
+            .with_throws(RuntimeThrows::RECV_NPE),
+            rt2(
+                "jrt_class_outer_fault_text",
+                jrt_class_outer_fault_text,
+                MayThrow::Yes,
+            ),
+            rt1("jrt_class_enclosing", jrt_class_enclosing, MayThrow::Yes)
+                .with_throws(RuntimeThrows::RECV_NPE),
+            rt1(
+                "jrt_class_interface_count",
+                jrt_class_interface_count,
+                MayThrow::Yes,
+            )
+            .with_throws(RuntimeThrows::RECV_NPE),
+            rt2("jrt_class_interface", jrt_class_interface, MayThrow::Yes)
+                .with_throws(RuntimeThrows::RECV_NPE),
+            rt3(
+                "jrt_reflect_new_array",
+                reflect_arrays::jrt_reflect_new_array,
+                MayThrow::Yes,
+            ),
             rt1(
                 "jrt_class_get_superclass",
                 jrt_class_get_superclass,
@@ -5436,6 +6018,37 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
                 RuntimeThrows::exact(&["java/lang/NegativeArraySizeException"]).with_arg_npe(),
             ),
             rt4("jrt_array_fill", jrt_array_fill, MayThrow::No),
+            rt5("jrt_array_mismatch", jrt_array_mismatch, MayThrow::No),
+            rt6(
+                "jrt_bytes_widen_prefix",
+                jrt_bytes_widen_prefix,
+                MayThrow::No,
+            ),
+            rt6(
+                "jrt_chars_narrow_prefix",
+                jrt_chars_narrow_prefix,
+                MayThrow::No,
+            ),
+            rt6(
+                "jrt_utf8_decode_prefix",
+                jrt_utf8_decode_prefix,
+                MayThrow::No,
+            ),
+            rt6(
+                "jrt_utf8_encode_prefix",
+                jrt_utf8_encode_prefix,
+                MayThrow::No,
+            ),
+            rt3(
+                "jrt_string_encode_single",
+                jrt_string_encode_single,
+                MayThrow::No,
+            ),
+            rt4(
+                "jrt_string_decode_single",
+                jrt_string_decode_single,
+                MayThrow::Yes,
+            ),
             rt4(
                 "jrt_string_search_code_point",
                 jrt_string_search_code_point,
@@ -5734,6 +6347,13 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
             .with_throws(RuntimeThrows::RECV_NPE),
             rt1("jrt_array_clone", jrt_array_clone, MayThrow::Yes)
                 .with_throws(RuntimeThrows::RECV_NPE),
+            rt3("jrt_arrays_copy", jrt_arrays_copy, MayThrow::Yes),
+            rt1(
+                "jrt_string_to_char_array",
+                jrt_string_to_char_array,
+                MayThrow::Yes,
+            ),
+            rt2("jrt_string_repeated", jrt_string_repeated, MayThrow::Yes),
             rt3("jrt_multianewarray", jrt_multianewarray, MayThrow::Yes).with_throws(
                 RuntimeThrows::exact(&["java/lang/NegativeArraySizeException"]),
             ),
@@ -5943,6 +6563,8 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
             rt2("jrt_sb_append_bool", jrt_sb_append_bool, MayThrow::No),
             rt2("jrt_sb_append_char", jrt_sb_append_char, MayThrow::No),
             rt1("jrt_sb_finish", jrt_sb_finish, MayThrow::Yes),
+            rt2("jrt_concat", jrt_concat, MayThrow::Yes),
+            rt2("jrt_concat_fp", jrt_concat_fp, MayThrow::Yes),
             rt2("jrt_frem", jrt_frem, MayThrow::No),
             rt2("jrt_drem", jrt_drem, MayThrow::No),
             rt1("jrt_gc_push_frame", gc::jrt_gc_push_frame, MayThrow::No),
@@ -6074,6 +6696,7 @@ pub fn runtime_fn_specs() -> &'static [RuntimeFnSpec] {
             ),
             rt3("jrt_reference_init", gc::jrt_reference_init, MayThrow::Yes),
             rt1("jrt_reference_get", gc::jrt_reference_get, MayThrow::No),
+            rt1("jrt_arm_stack_check", gc::jrt_arm_stack_check, MayThrow::No),
             rt2(
                 "jrt_reference_refers_to",
                 gc::jrt_reference_refers_to,
@@ -6275,10 +6898,7 @@ pub fn for_each_runtime_symbol(mut f: impl FnMut(&'static str, *const u8)) {
             "jmeta_java_lang_Object",
             std::ptr::addr_of!(OBJECT_CLASS_META).cast(),
         ),
-        (
-            "jmeta_java_lang_Class",
-            std::ptr::addr_of!(CLASS_CLASS_META).cast(),
-        ),
+        ("jmeta_java_lang_Class", CLASS_CLASS_META.get().cast()),
         (
             "JRT_PENDING_EXCEPTION",
             std::ptr::addr_of!(gc::JRT_PENDING_EXCEPTION).cast(),
@@ -6304,6 +6924,14 @@ pub fn for_each_runtime_symbol(mut f: impl FnMut(&'static str, *const u8)) {
             std::ptr::addr_of!(gc::JRT_REFERENCE_PATHS).cast(),
         ),
         (
+            "JRT_STACK_CHECK",
+            std::ptr::addr_of!(gc::JRT_STACK_CHECK).cast(),
+        ),
+        (
+            "JRT_TASK_STACK_CHECK",
+            std::ptr::addr_of!(gc::JRT_TASK_STACK_CHECK).cast(),
+        ),
+        (
             "JRT_TASK_PATHS",
             std::ptr::addr_of!(tasks::JRT_TASK_PATHS).cast(),
         ),
@@ -6311,7 +6939,7 @@ pub fn for_each_runtime_symbol(mut f: impl FnMut(&'static str, *const u8)) {
             "JRT_HOOK_TASK_PATHS",
             std::ptr::addr_of!(tasks::JRT_HOOK_TASK_PATHS).cast(),
         ),
-        #[cfg(target_os = "linux")]
+        #[cfg(not(windows))]
         (
             "JRT_IO_PATHS",
             std::ptr::addr_of!(poller::paths::JRT_IO_PATHS).cast(),
@@ -6413,10 +7041,284 @@ pub fn hook_entries() -> &'static [HookEntry] {
 /// infallible allocation calls `handle_alloc_error`, which aborts the test binary.
 pub mod net;
 #[cfg_attr(
-    not(target_os = "linux"),
+    windows,
     allow(dead_code, reason = "no backend waits for I/O on this system")
 )]
 mod poller;
+
+/// The most pieces one concatenation passes on the stack, shared with code generation.
+pub const MAX_CONCAT_PIECES: usize = 32;
+
+/// The representation of one stack-written concatenation piece.
+#[repr(u64)]
+#[derive(Clone, Copy)]
+pub enum ConcatKind {
+    String,
+    Int,
+    Long,
+    Float,
+    Double,
+    Boolean,
+    Char,
+}
+
+/// A piece's bits, or a string pointer retaining its provenance.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union ConcatValue {
+    pub integer: i64,
+    pub bits: u64,
+    pub string: *mut JrtObjectHeader,
+}
+
+/// Layout written by the compiler and read by `jrt_concat`.
+#[repr(C)]
+pub struct ConcatPiece {
+    pub kind: ConcatKind,
+    pub value: ConcatValue,
+}
+
+fn concat_decimal_len(value: i64) -> usize {
+    usize::try_from(value.unsigned_abs().max(1).ilog10()).expect("at most nineteen digits")
+        + 1
+        + usize::from(value < 0)
+}
+
+fn write_concat_decimal(value: i64, out: &mut [std::mem::MaybeUninit<u16>]) {
+    let mut rest = value.unsigned_abs();
+    let mut end = out.len();
+    while rest >= 100 {
+        let pair = rest % 100;
+        rest /= 100;
+        end -= 2;
+        out[end].write(u16::from(b'0') + u16::try_from(pair / 10).expect("a digit"));
+        out[end + 1].write(u16::from(b'0') + u16::try_from(pair % 10).expect("a digit"));
+    }
+    end -= 1;
+    out[end].write(u16::from(b'0') + u16::try_from(rest % 10).expect("a digit"));
+    if rest >= 10 {
+        end -= 1;
+        out[end].write(u16::from(b'0') + u16::try_from(rest / 10).expect("a digit"));
+    }
+    if value < 0 {
+        out[0].write(u16::from(b'-'));
+    }
+}
+
+enum ConcatText<'a> {
+    Units(&'a [u16]),
+    Integer(i64, usize),
+    Ascii(&'a [u8]),
+    Char([u16; 1]),
+}
+
+impl ConcatText<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Units(s) => s.len(),
+            Self::Integer(_, len) => *len,
+            Self::Ascii(s) => s.len(),
+            Self::Char(_) => 1,
+        }
+    }
+
+    fn write(&self, out: &mut [std::mem::MaybeUninit<u16>]) {
+        match self {
+            Self::Units(s) => {
+                for (dst, &src) in out.iter_mut().zip(*s) {
+                    dst.write(src);
+                }
+            }
+            Self::Integer(value, _) => write_concat_decimal(*value, out),
+            Self::Ascii(s) => {
+                for (dst, &src) in out.iter_mut().zip(*s) {
+                    dst.write(u16::from(src));
+                }
+            }
+            Self::Char(s) => {
+                out[0].write(s[0]);
+            }
+        }
+    }
+}
+
+/// Allocates and fills a concatenation after every reference conversion has completed.
+///
+/// # Safety
+/// `pieces` points to `count` initialized pieces, at most `MAX_CONCAT_PIECES`.
+/// Each value matches its non-floating kind; strings are null or live strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_concat(
+    pieces: *const ConcatPiece,
+    count: i32,
+) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_concat);
+    if count == 2 {
+        // SAFETY: Two initialized pieces are available when the count is two.
+        let pair = unsafe { std::slice::from_raw_parts(pieces, 2) };
+        if matches!(pair[0].kind, ConcatKind::String)
+            && matches!(pair[1].kind, ConcatKind::Int | ConcatKind::Long)
+        {
+            // SAFETY: Both tags match the fields used by this short path.
+            return unsafe { concat_string_integer(pair[0].value.string, pair[1].value.integer) };
+        }
+    }
+    // SAFETY: The caller supplies initialized, matching non-floating pieces.
+    unsafe {
+        match count {
+            2 => concat_pieces::<2, 0>(pieces, 2),
+            3 => concat_pieces::<3, 0>(pieces, 3),
+            _ => concat_many::<MAX_CONCAT_PIECES, 0>(pieces, count),
+        }
+    }
+}
+
+unsafe fn concat_string_integer(prefix: *mut JrtObjectHeader, value: i64) -> *mut JrtObjectHeader {
+    let units = if prefix.is_null() {
+        &[110, 117, 108, 108]
+    } else {
+        // SAFETY: The short path is called only with a string piece.
+        unsafe { string_utf16_slice(prefix) }
+    };
+    let width = concat_decimal_len(value);
+    with_gc_roots([prefix], |_| {
+        // SAFETY: The prefix copy and decimal writer fill the whole allocation.
+        unsafe {
+            gc::alloc_string_with(units.len().saturating_add(width), |out| {
+                let (text, number) = out.split_at_mut(units.len());
+                for (dst, &unit) in text.iter_mut().zip(units) {
+                    dst.write(unit);
+                }
+                write_concat_decimal(value, number);
+            })
+        }
+    })
+}
+
+/// Concatenates pieces including floats, formatting each floating value once.
+///
+/// # Safety
+/// `pieces` points to `count` valid, matching pieces within `MAX_CONCAT_PIECES`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_concat_fp(
+    pieces: *const ConcatPiece,
+    count: i32,
+) -> *mut JrtObjectHeader {
+    let _entry = enter_runtime_entry!(jrt_concat_fp);
+    // SAFETY: The caller supplies initialized pieces with matching kinds.
+    unsafe {
+        if count <= 8 {
+            concat_many::<8, 8>(pieces, count)
+        } else {
+            concat_many::<MAX_CONCAT_PIECES, MAX_CONCAT_PIECES>(pieces, count)
+        }
+    }
+}
+
+/// `concat_pieces` with a frame of its own, so that a short concatenation holds only a small one
+/// while it collects.
+///
+/// # Safety
+/// As for `concat_pieces`.
+#[inline(never)]
+unsafe fn concat_many<const CAP: usize, const NUMBERS: usize>(
+    pieces: *const ConcatPiece,
+    count: i32,
+) -> *mut JrtObjectHeader {
+    // SAFETY: The caller keeps the same promise.
+    unsafe { concat_pieces::<CAP, NUMBERS>(pieces, count) }
+}
+
+/// Concatenates up to `CAP` pieces, of which up to `NUMBERS` may be floating.
+///
+/// # Safety
+/// `pieces` points to `count` initialized pieces whose values match their kinds. Strings are null
+/// or live.
+unsafe fn concat_pieces<const CAP: usize, const NUMBERS: usize>(
+    pieces: *const ConcatPiece,
+    count: i32,
+) -> *mut JrtObjectHeader {
+    let count = usize::try_from(count).expect("a nonnegative piece count");
+    assert!(count <= CAP);
+    let count = if CAP <= 3 {
+        assert_eq!(count, CAP, "a short concatenation has its fixed arity");
+        CAP
+    } else {
+        count
+    };
+    // SAFETY: The caller provides exactly this many initialized records.
+    let pieces = unsafe { std::slice::from_raw_parts(pieces, count) };
+    let mut texts = [const { std::mem::MaybeUninit::<ConcatText<'_>>::uninit() }; CAP];
+    let mut roots = [const { std::mem::MaybeUninit::<*mut JrtObjectHeader>::uninit() }; CAP];
+    let mut numbers = [const { std::mem::MaybeUninit::<NumberText>::uninit() }; NUMBERS];
+    let mut unused_numbers = numbers.iter_mut();
+    let mut root_count = 0;
+    let mut len = 0usize;
+    for (piece, text) in pieces.iter().zip(&mut texts) {
+        // SAFETY: Each union field matches its tag; string pointers are live or null.
+        let prepared = unsafe {
+            match piece.kind {
+                ConcatKind::String => {
+                    let s = piece.value.string;
+                    if s.is_null() {
+                        ConcatText::Units(&[110, 117, 108, 108])
+                    } else {
+                        roots[root_count].write(s);
+                        root_count += 1;
+                        ConcatText::Units(string_utf16_slice(s))
+                    }
+                }
+                ConcatKind::Int | ConcatKind::Long => ConcatText::Integer(
+                    piece.value.integer,
+                    concat_decimal_len(piece.value.integer),
+                ),
+                ConcatKind::Float => {
+                    assert!(NUMBERS > 0, "floating piece needs the floating entry");
+                    let text = unused_numbers.next().expect("a place for each piece");
+                    let bits = u32::try_from(piece.value.bits).expect("float bits fit");
+                    ConcatText::Ascii(text.write(format_java_f32(f32::from_bits(bits))).as_bytes())
+                }
+                ConcatKind::Double => {
+                    assert!(NUMBERS > 0, "floating piece needs the floating entry");
+                    let text = unused_numbers.next().expect("a place for each piece");
+                    let value = f64::from_bits(piece.value.bits);
+                    ConcatText::Ascii(text.write(format_java_f64(value)).as_bytes())
+                }
+                ConcatKind::Boolean => ConcatText::Units(if piece.value.integer == 0 {
+                    &[102, 97, 108, 115, 101]
+                } else {
+                    &[116, 114, 117, 101]
+                }),
+                ConcatKind::Char => ConcatText::Char([piece.value.integer as u16]),
+            }
+        };
+        len = len.saturating_add(prepared.len());
+        text.write(prepared);
+    }
+    let mut frame = gc::GcRootFrame {
+        prev: ptr::null_mut(),
+        count: u32::try_from(root_count).expect("bounded roots"),
+        _pad: 0,
+        slots: roots.as_mut_ptr().cast(),
+    };
+    // SAFETY: Frame and its initialized root slots stay pinned until the matching pop.
+    unsafe { gc::jrt_gc_push_frame(&raw mut frame) };
+    // SAFETY: Every text in the prefix is initialized, and together they fill exactly `len` units.
+    let result = unsafe {
+        gc::alloc_string_with(len, |out| {
+            let mut offset = 0;
+            for text in &texts[..count] {
+                let text = text.assume_init_ref();
+                let end = offset + text.len();
+                text.write(&mut out[offset..end]);
+                offset = end;
+            }
+        })
+    };
+    // SAFETY: This is the active frame, still pinned above.
+    unsafe { gc::jrt_gc_pop_frame(&raw mut frame) };
+    result
+}
 
 #[cfg(test)]
 mod rust_heap {
@@ -6527,6 +7429,35 @@ mod tests {
 
     use super::*;
     use crate::gc::{CLASS_FLAG_REF_ARRAY, ITableEntry, TEST_LOCK};
+
+    #[test]
+    fn concat_integer_writes_match_decimal_text_at_every_width() {
+        let mut values = vec![i64::MIN, i64::MAX, 0, -1, 1];
+        let mut power = 1i64;
+        for _ in 0..19 {
+            for delta in [-1, 0, 1] {
+                let value = power + delta;
+                values.push(value);
+                values.push(-value);
+            }
+            if let Some(next) = power.checked_mul(10) {
+                power = next;
+            }
+        }
+        for value in values {
+            let len = concat_decimal_len(value);
+            let mut units = [std::mem::MaybeUninit::<u16>::uninit(); 20];
+            write_concat_decimal(value, &mut units[..len]);
+            let actual: Vec<u16> = units[..len]
+                .iter()
+                .map(|unit| {
+                    // SAFETY: The writer initialized every unit in the counted range.
+                    unsafe { unit.assume_init() }
+                })
+                .collect();
+            assert_eq!(actual, value.to_string().encode_utf16().collect::<Vec<_>>());
+        }
+    }
 
     /// Every Throwable field the runtime writes lies below this.
     const EXC_INSTANCE_SIZE: u32 = (THROWABLE_CAUSE_SET_OFFSET + 8) as u32;
@@ -6807,6 +7738,58 @@ mod tests {
     }
 
     #[test]
+    fn mismatch_counts_elements_from_each_range_start() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_test_runtime();
+        static SHORT_ARRAY_META: ClassMeta = ClassMeta {
+            name_ptr: b"[S".as_ptr(),
+            elem_size: 2,
+            ..LONG_ARRAY_META
+        };
+        // SAFETY: Each array holds 40 units, and the ranges passed lie inside them.
+        unsafe {
+            let a = jrt_alloc_array(&SHORT_ARRAY_META, 40);
+            let b = jrt_alloc_array(&SHORT_ARRAY_META, 40);
+            assert_eq!(jrt_array_mismatch(a, 3, b, 7, 33), -1);
+            *b.cast::<u8>().add(ARRAY_PAYLOAD_OFFSET + 39 * 2 + 1) = 1;
+            assert_eq!(jrt_array_mismatch(a, 3, b, 7, 33), 32);
+            assert_eq!(jrt_array_mismatch(a, 0, b, 0, 39), -1);
+            assert_eq!(jrt_array_mismatch(a, 40, b, 40, 0), -1);
+        }
+        reset_runtime();
+    }
+
+    #[test]
+    fn coding_writes_and_reads_only_the_range() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_test_runtime();
+        crate::gc::set_stress_interval(1);
+        static BYTE_ARRAY_META: ClassMeta = ClassMeta {
+            name_ptr: b"[B".as_ptr(),
+            elem_size: 1,
+            ..LONG_ARRAY_META
+        };
+        // SAFETY: The array holds 19 bytes, as many as the string's chars, and only the call
+        // roots it across the collection of its allocation.
+        unsafe {
+            let text = lit("nineteen chars, one");
+            let out = jrt_alloc_array(&BYTE_ARRAY_META, 19);
+            assert_eq!(jrt_string_encode_single(text, out, 0x80), 19);
+            let decoded = jrt_string_decode_single(out, 9, 10, 0x80);
+            assert_eq!(str_to_rust(decoded), "chars, one");
+        }
+        // SAFETY: The array holds three bytes.
+        unsafe {
+            let high = jrt_alloc_array(&BYTE_ARRAY_META, 3);
+            *high.cast::<u8>().add(ARRAY_PAYLOAD_OFFSET + 2) = 0xE9;
+            assert!(jrt_string_decode_single(high, 0, 3, 0x80).is_null());
+            let latin = jrt_string_decode_single(high, 2, 1, 0x100);
+            assert_eq!(str_to_rust(latin), "\u{e9}");
+        }
+        reset_runtime();
+    }
+
+    #[test]
     fn string_from_chars_roots_the_array_and_copies_the_range() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_test_runtime();
@@ -6966,6 +7949,7 @@ mod tests {
             interface_id: 42,
             _pad: 0,
             methods: iface_methods.as_ptr(),
+            first_method: iface_methods[0],
         }];
         let impl_meta = ClassMeta {
             name_ptr: b"Impl".as_ptr(),
@@ -7138,6 +8122,7 @@ mod tests {
         assert!(seen.contains("JRT_SIZE_CLASS_TABLE"));
         assert!(seen.contains("JRT_MONITOR_TAG"));
         assert!(seen.contains("JRT_THIN_LOCKS"));
+        assert!(seen.contains("JRT_IO_PATHS"));
         assert!(seen.contains("jrt_throw_npe"));
         assert!(seen.contains("jrt_throw_aioobe"));
         assert!(seen.contains("jmeta_java_lang_Class"));
@@ -7778,7 +8763,7 @@ mod tests {
         let object = alloc_string_from_utf16(&[0x61]);
         // SAFETY: `NPE_META` is a plain record with a name.
         let plain = unsafe { jrt_alloc_object(&NPE_META) };
-        let class = get_or_alloc_class_object(&CLASS_CLASS_META, &NPE_META);
+        let class = get_or_alloc_class_object(CLASS_CLASS_META.get(), &NPE_META);
         with_gc_roots([object, plain, class], |_| {
             // Each check makes one string and names the text it should hold.
             type Check = (String, Box<dyn Fn() -> *mut JrtObjectHeader>, String);
@@ -7996,7 +8981,10 @@ mod tests {
         crate::gc::throw_out_of_memory();
         take_pending();
 
-        let made = crate::gc::alloc_string_with(past, |_| panic!("an oversized string is filled"));
+        // SAFETY: the closure never returns.
+        let made = unsafe {
+            crate::gc::alloc_string_with(past, |_| panic!("an oversized string is filled"))
+        };
         assert!(made.is_null());
         assert_eq!(take_pending(), overflow);
 
@@ -8068,6 +9056,166 @@ mod tests {
         reset_runtime();
     }
 
+    static AE_ARRAY_META: ClassMeta = ClassMeta {
+        name_ptr: b"[Ljava/lang/ArithmeticException;".as_ptr(),
+        name_len: 32,
+        flags: crate::gc::CLASS_FLAG_ARRAY | CLASS_FLAG_REF_ARRAY,
+        component_meta: &AE_META,
+        euler_in: 40,
+        euler_out: 40,
+        ..LONG_ARRAY_META
+    };
+
+    /// A program's table of array records, with its one entry.
+    #[repr(C)]
+    struct OneArrayRecord {
+        head: reflect_arrays::ArrayRecords,
+        entry: *const ClassMeta,
+    }
+
+    /// Calls `jrt_reflect_new_array` as a program whose only array record is `AE_ARRAY_META`.
+    fn new_array_of(component: *const ClassMeta) -> *mut JrtObjectHeader {
+        let table = OneArrayRecord {
+            head: reflect_arrays::ArrayRecords { count: 1 },
+            entry: &AE_ARRAY_META,
+        };
+        let cls = get_or_alloc_class_object(CLASS_CLASS_META.get(), component);
+        // SAFETY: `cls` is a `Class` object of a static or built record, and the table holds one
+        // static array record.
+        unsafe { reflect_arrays::jrt_reflect_new_array(cls, 1, (&raw const table).cast()) }
+    }
+
+    fn meta_of(array: *mut JrtObjectHeader) -> *const ClassMeta {
+        assert!(!array.is_null());
+        // SAFETY: A new array is a live object.
+        unsafe { (*array).class_meta }
+    }
+
+    /// The class id of a record, which lives until the runtime is reset.
+    fn id_of(record: *const ClassMeta) -> u32 {
+        // SAFETY: The callers pass records of the running test, static or built.
+        unsafe { (*record).euler_in }
+    }
+
+    fn init_reflect_runtime() {
+        init_test_runtime();
+        set_runtime_class_metas(RuntimeClassMetas {
+            oom: &OOM_META,
+            string: &crate::gc::TEST_STRING_META,
+            ..RuntimeClassMetas::new_const()
+        });
+        crate::gc::set_stress_interval(0);
+        jrt_reserve_class_objects(4);
+    }
+
+    /// An emitted array record is the one handed out, and a built one is made once and can be
+    /// read, also as the component of another.
+    #[test]
+    fn reflective_arrays_use_the_emitted_record_or_build_one() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_reflect_runtime();
+        assert_eq!(meta_of(new_array_of(&AE_META)), &raw const AE_ARRAY_META);
+        let built = meta_of(new_array_of(&NPE_META));
+        assert_eq!(meta_of(new_array_of(&NPE_META)), built);
+        let nested = meta_of(new_array_of(built));
+        // SAFETY: Built records live until the reset below.
+        let (outer, inner) = unsafe { (&*nested, &*built) };
+        assert_eq!(outer.component_meta, built);
+        assert_eq!(inner.component_meta, &raw const NPE_META);
+        assert_ne!(outer.euler_in, inner.euler_in);
+        // SAFETY: As above.
+        let name = unsafe { std::slice::from_raw_parts(outer.name_ptr, outer.name_len) };
+        assert_eq!(name, b"[[Ljava/lang/NullPointerException;");
+        reset_runtime();
+        assert!(
+            !reflect_arrays::holds_records(),
+            "a program's records go with it"
+        );
+    }
+
+    /// Nothing asked of the class of a built array grows the cache of `Class` objects.
+    #[test]
+    fn the_class_of_a_built_array_is_cached_without_the_allocator() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_reflect_runtime();
+        let mut component: *const ClassMeta = &NPE_META;
+        let mut growth = Vec::new();
+        // Under Miri a few ranks do: the reservation made above is for four records.
+        let ranks = if cfg!(miri) { 40 } else { 255 };
+        for rank in 1..=ranks {
+            let array = new_array_of(component);
+            let mut class = ptr::null_mut();
+            let allocations = crate::rust_heap::allocations_in(|| {
+                // SAFETY: A new array is a live object.
+                class = unsafe { jrt_object_get_class(array) };
+            });
+            if allocations > 0 {
+                growth.push((rank, allocations));
+            }
+            assert!(!class.is_null());
+            component = meta_of(array);
+        }
+        reset_runtime();
+        assert!(growth.is_empty(), "allocations by rank: {growth:?}");
+    }
+
+    /// Refused record storage is not published; already owned slab room remains usable at a cap.
+    #[test]
+    fn a_refused_array_record_is_not_published() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_reflect_runtime();
+        crate::gc::arm_cushion();
+        // The error's slab and the arrays' exist, so only the record's memory is refused.
+        crate::gc::throw_out_of_memory();
+        take_pending();
+        let first = meta_of(new_array_of(&NPE_META));
+        let first_id = id_of(first);
+        let refused = |array: *mut JrtObjectHeader| {
+            assert!(array.is_null());
+            assert_eq!(take_pending().0, &raw const OOM_META);
+        };
+        let mut refusals = 0;
+        for allowed in 0.. {
+            let array = crate::rust_heap::refusing_after(allowed, || new_array_of(&CCE_META));
+            if !array.is_null() {
+                break;
+            }
+            refused(array);
+            refusals += 1;
+        }
+        assert!(refusals > 0, "the record takes memory");
+        assert_eq!(id_of(meta_of(new_array_of(&CCE_META))), first_id + 1);
+
+        let component = get_or_alloc_class_object(CLASS_CLASS_META.get(), &AE_ARRAY_META);
+        assert!(!component.is_null());
+        crate::gc::set_heap_max(0);
+        let made = new_array_of(&AE_ARRAY_META);
+        assert!(!made.is_null(), "owned slots need no backing acquisition");
+        crate::gc::set_heap_max(usize::MAX);
+        let next = id_of(meta_of(made));
+        assert_eq!(next, first_id + 2);
+        reset_runtime();
+    }
+
+    /// The last id of the range is handed out, and the values past it never are.
+    #[test]
+    fn array_record_ids_stop_below_the_sentinels() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_reflect_runtime();
+        meta_of(new_array_of(&NPE_META));
+        // The values from `ITABLE_HOLE` up each mean something other than a class.
+        reflect_arrays::set_next_id(crate::gc::ITABLE_HOLE - 1);
+        let last = meta_of(new_array_of(&CCE_META));
+        assert_eq!(id_of(last), crate::gc::ITABLE_HOLE - 1);
+        for _ in 0..2 {
+            assert!(new_array_of(last).is_null());
+            assert_eq!(take_pending().0, &raw const OOM_META);
+        }
+        // A record that exists is still found.
+        assert_eq!(meta_of(new_array_of(&CCE_META)), last);
+        reset_runtime();
+    }
+
     /// With the table sized at start-up, caching a `Class` object takes no memory from the Rust
     /// heap, so `getClass().getName()` cannot abort when a failed class initializer is recorded.
     #[test]
@@ -8083,12 +9231,12 @@ mod tests {
         crate::gc::arm_cushion();
         jrt_reserve_class_objects(4);
         // A warm-up object of the same size, so its slab exists.
-        let warm = get_or_alloc_class_object(&CLASS_CLASS_META, &AE_META);
+        let warm = get_or_alloc_class_object(CLASS_CLASS_META.get(), &AE_META);
         let (first, again, other) = crate::rust_heap::refusing(|| {
             (
-                get_or_alloc_class_object(&CLASS_CLASS_META, &NPE_META),
-                get_or_alloc_class_object(&CLASS_CLASS_META, &NPE_META),
-                get_or_alloc_class_object(&CLASS_CLASS_META, &CCE_META),
+                get_or_alloc_class_object(CLASS_CLASS_META.get(), &NPE_META),
+                get_or_alloc_class_object(CLASS_CLASS_META.get(), &NPE_META),
+                get_or_alloc_class_object(CLASS_CLASS_META.get(), &CCE_META),
             )
         });
         assert!(!first.is_null() && !other.is_null());
@@ -8336,6 +9484,8 @@ mod tests {
             "jrt_string_value_of_char",
             "jrt_string_value_of_obj",
             "jrt_sb_finish",
+            "jrt_concat",
+            "jrt_concat_fp",
             "jrt_stack_trace_frames",
             "jrt_stack_trace_frame_class",
             "jrt_stack_trace_frame_method",
@@ -8349,9 +9499,16 @@ mod tests {
             "jrt_object_simple_name",
             "jrt_class_declared_simple_name",
             "jrt_class_declared_canonical_name",
+            "jrt_class_outer_fault_text",
+            "jrt_signature_class",
             "jrt_fd_write",
             "jrt_fs_write",
             "jrt_reference_init",
+            "jrt_arrays_copy",
+            "jrt_reflect_new_array",
+            "jrt_string_decode_single",
+            "jrt_string_repeated",
+            "jrt_string_to_char_array",
         ];
 
         for spec in runtime_fn_specs() {
@@ -8704,13 +9861,16 @@ mod tests {
         for len in [4usize, 4096] {
             // The earlier round's string is garbage now.
             crate::gc::jrt_gc_collect();
-            let made = gc::alloc_string_with(len, |units| {
-                let before = crate::gc::JRT_GC_ALLOC.bytes_live.load(Ordering::Relaxed);
-                crate::gc::jrt_gc_collect();
-                let after = crate::gc::JRT_GC_ALLOC.bytes_live.load(Ordering::Relaxed);
-                assert_eq!(after, before, "{len} units");
-                units.fill(0x41);
-            });
+            // SAFETY: the closure ends by filling all of `units`.
+            let made = unsafe {
+                gc::alloc_string_with(len, |units| {
+                    let before = crate::gc::JRT_GC_ALLOC.bytes_live.load(Ordering::Relaxed);
+                    crate::gc::jrt_gc_collect();
+                    let after = crate::gc::JRT_GC_ALLOC.bytes_live.load(Ordering::Relaxed);
+                    assert_eq!(after, before, "{len} units");
+                    units.fill(MaybeUninit::new(0x41));
+                })
+            };
             // SAFETY: `made` is a valid string.
             let units = unsafe { string_utf16_slice(made) };
             assert!(units.len() == len && units.iter().all(|&unit| unit == 0x41));

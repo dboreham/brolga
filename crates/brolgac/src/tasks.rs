@@ -25,11 +25,12 @@ const LOCK_SUPPORT_CLASS: &str = "java/util/concurrent/locks/LockSupport";
 
 /// The methods that reach the task runner: every start, every park and unpark, every way to
 /// observe who holds a monitor, which only a program that tracks monitors can answer as the JVM
-/// does, and every registration of a shutdown hook. A program with a hook runs its hooks as tasks
+/// does, and every registration of a shutdown hook, logging's included. A program with a hook runs its hooks as tasks
 /// beside its threads, so its monitors must be real even when it starts no thread.
-pub(crate) static RUNNER_CALLERS: LazyLock<[String; 10]> = LazyLock::new(|| {
+pub(crate) static RUNNER_CALLERS: LazyLock<[String; 11]> = LazyLock::new(|| {
     [
         crate::shutdown::ADD_SYMBOL.clone(),
+        crate::shutdown::AT_END_SYMBOL.clone(),
         START_SYMBOL.clone(),
         mangle_method_symbol(LOCK_SUPPORT_CLASS, "parkFor", "(Ljava/lang/Object;J)V"),
         mangle_method_symbol(LOCK_SUPPORT_CLASS, "unpark", "(Ljava/lang/Thread;)V"),

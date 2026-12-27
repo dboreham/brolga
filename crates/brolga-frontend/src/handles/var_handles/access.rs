@@ -4,7 +4,7 @@
 
 use ristretto_classfile::attributes::Instruction;
 
-use super::{Field, Target};
+use super::{Field, Target, arrays::ARRAY_HANDLES, views::BUFFER_VIEWS};
 use crate::{
     FrontendError,
     handles::{
@@ -17,11 +17,12 @@ use crate::{
 };
 
 const VAR_HANDLES: &str = "brolga/internal/VarHandles";
+const VAR_HANDLE: &str = "java/lang/invoke/VarHandle";
 const OBJECT_DESCRIPTOR: &str = "Ljava/lang/Object;";
 
 /// What an access does with its field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(in crate::handles) enum Kind {
     Get,
     Set,
     CompareAndSet,
@@ -63,13 +64,18 @@ pub(super) fn kind(name: &str) -> Option<Kind> {
     })
 }
 
+/// Whether `mode` is one of the two that order nothing and that any position of a buffer has.
+pub(super) fn is_plain(mode: &str) -> bool {
+    matches!(mode, "get" | "set")
+}
+
 pub(crate) fn is_access_mode(name: &str) -> bool {
     kind(name).is_some()
 }
 
 impl Kind {
     /// The name of the method that holds this kind of access.
-    pub(super) fn method_name(self) -> &'static str {
+    pub(in crate::handles) fn method_name(self) -> &'static str {
         match self {
             Self::Get => "get",
             Self::Set => "set",
@@ -88,12 +94,26 @@ impl Kind {
         let field = match target {
             Target::Field { field, .. } => field,
             // A view has the plain modes alone.
-            Target::View(_) => return matches!(mode, "get" | "set"),
+            Target::View(_) => return is_plain(mode),
+            // Numbers of two bytes have the reads and writes alone, and no floating-point
+            // number is updated by arithmetic.
+            Target::BufferView(_) => {
+                return match target.value() {
+                    "S" | "C" => matches!(self, Self::Get | Self::Set),
+                    "F" | "D" => self.supported_on("Ljava/lang/Object;", false),
+                    letter => self.supported_on(letter, false),
+                };
+            }
+            Target::Element(_) => return self.supported_on(target.value(), false),
         };
-        let letter = field.descriptor.as_str();
+        self.supported_on(&field.descriptor, field.is_final)
+    }
+
+    /// Whether a variable of the type `letter` has the modes of this kind.
+    fn supported_on(self, letter: &str, is_final: bool) -> bool {
         match self {
             Self::Get => true,
-            _ if field.is_final => false,
+            _ if is_final => false,
             Self::GetAndAdd => matches!(letter, "B" | "C" | "S" | "I" | "J" | "F" | "D"),
             Self::GetAndOr | Self::GetAndAnd | Self::GetAndXor => {
                 matches!(letter, "Z" | "B" | "C" | "S" | "I" | "J")
@@ -135,15 +155,18 @@ pub(super) fn access_type(kind: Kind, target: &Target) -> String {
 fn target_core_type(kind: Kind, target: &Target) -> String {
     match target {
         Target::Field { field, .. } => core_type(kind, field),
-        Target::View(_) => access_type(kind, target),
+        Target::View(_) | Target::BufferView(_) | Target::Element(_) => access_type(kind, target),
     }
 }
 
-/// The name of that method.
-pub(super) fn core_name(kind: Kind, target: &Target) -> String {
+/// The name of that method for the access mode `mode`.
+pub(super) fn core_name(mode: &str, target: &Target) -> String {
+    let kind = kind(mode).expect("the site is an access");
     match target {
-        Target::Field { .. } => kind.method_name().to_owned(),
+        Target::Field { .. } | Target::Element(_) => kind.method_name().to_owned(),
         Target::View(view) => view.method(kind.method_name()),
+        Target::BufferView(view) if is_plain(mode) => view.method(kind.method_name()),
+        Target::BufferView(_) => format!("{}Ordered", kind.method_name()),
     }
 }
 
@@ -224,6 +247,9 @@ fn assignable(classes: &Classes<'_>, sub: &str, sup: &str) -> bool {
     if sub == sup || sup == OBJECT_DESCRIPTOR {
         return true;
     }
+    if sup == "[Ljava/lang/Object;" {
+        return sub.starts_with("[[") || sub.starts_with("[L");
+    }
     if sub.starts_with('[') || sup.starts_with('[') {
         return false;
     }
@@ -296,7 +322,7 @@ fn primitive_name(primitive: &str) -> &'static str {
 }
 
 /// Throws a new `class`, made with `message` when it has one.
-fn throw_new(
+pub(in crate::handles) fn throw_new(
     builder: &mut Builder,
     code: &mut Code,
     class: &str,
@@ -327,7 +353,7 @@ fn require(builder: &mut Builder, code: &mut Code, slot: u16) -> Result<(), Fron
 
 /// The method of `builder`'s class that reads or writes `field` for `kind`: its descriptor, code
 /// and local count. [`Kind::method_name`] names it.
-pub(super) fn core(
+pub(in crate::handles) fn core(
     builder: &mut Builder,
     field: &Field,
     kind: Kind,
@@ -409,6 +435,126 @@ pub(super) fn core(
         }
     }
     code.push(returns(kind.result(&field.descriptor)));
+    Ok((descriptor, code, locals))
+}
+
+/// The method that reads or writes an element of an array of `value` for `kind`, as [`core`]
+/// does a field. An access of a reference array that reads first makes the store check itself,
+/// whether or not it then stores, with the exception a JVM throws there.
+pub(super) fn element_core(
+    builder: &mut Builder,
+    target: &Target,
+    kind: Kind,
+) -> Result<(String, Code, u16), FrontendError> {
+    use Instruction as I;
+    let descriptor = access_type(kind, target);
+    let value = target.value();
+    let (load_element, store_element) = match value {
+        "Z" | "B" => (I::Baload, I::Bastore),
+        "C" => (I::Caload, I::Castore),
+        "S" => (I::Saload, I::Sastore),
+        "I" => (I::Iaload, I::Iastore),
+        "J" => (I::Laload, I::Lastore),
+        "F" => (I::Faload, I::Fastore),
+        "D" => (I::Daload, I::Dastore),
+        _ => (I::Aaload, I::Aastore),
+    };
+    let first = 2;
+    let second = first + words(value);
+    let old = first + words(value) * u16::try_from(kind.values()).expect("at most two values");
+    let locals = old + words(value);
+    let element = |code: &mut Code| {
+        code.push(load(OBJECT_DESCRIPTOR, 0));
+        code.push(load("I", 1));
+    };
+    let read = |code: &mut Code| {
+        element(code);
+        code.push(load_element.clone());
+    };
+    // Stores what `push` leaves on the stack.
+    let write = |code: &mut Code, push: &dyn Fn(&mut Code)| {
+        element(code);
+        push(code);
+        code.push(store_element.clone());
+    };
+
+    let mut code = Code::default();
+    if !matches!(kind, Kind::Get | Kind::Set) {
+        // The array and the index are checked before the value that is to be stored.
+        if !is_primitive(value) {
+            read(&mut code);
+            code.push(I::Pop);
+            code.push(load(OBJECT_DESCRIPTOR, 0));
+            let new = if kind == Kind::GetAndSet {
+                first
+            } else {
+                second
+            };
+            code.push(load(value, new));
+            builder.call_static(
+                &mut code,
+                ARRAY_HANDLES,
+                "checkStore",
+                "([Ljava/lang/Object;Ljava/lang/Object;)V",
+            )?;
+        }
+        // Nothing calls between this read and the write.
+        read(&mut code);
+        code.push(store(value, old));
+    }
+    match kind {
+        Kind::Get => read(&mut code),
+        Kind::Set => write(&mut code, &|code| code.push(load(value, first))),
+        Kind::CompareAndSet | Kind::CompareAndExchange => {
+            let mut swap = Code::default();
+            write(&mut swap, &|code| code.push(load(value, second)));
+            if kind == Kind::CompareAndSet {
+                swap.push(I::Iconst_1);
+                swap.push(I::Ireturn);
+            }
+            code.push(load(value, old));
+            when_equal(builder, &mut code, value, first, swap)?;
+            code.push(if kind == Kind::CompareAndSet {
+                I::Iconst_0
+            } else {
+                load(value, old)
+            });
+        }
+        Kind::GetAndSet => {
+            write(&mut code, &|code| code.push(load(value, first)));
+            code.push(load(value, old));
+        }
+        Kind::GetAndAdd | Kind::GetAndOr | Kind::GetAndAnd | Kind::GetAndXor => {
+            write(&mut code, &|code| {
+                code.push(load(value, old));
+                code.push(load(value, first));
+                combine(code, kind, value);
+            });
+            code.push(load(value, old));
+        }
+    }
+    code.push(returns(kind.result(value)));
+    Ok((descriptor, code, locals))
+}
+
+/// The method of an access mode of a buffer that orders something. Only a direct buffer has
+/// these, and the class library makes none, so it throws what a heap buffer does.
+pub(super) fn ordered_core(
+    builder: &mut Builder,
+    target: &Target,
+    kind: Kind,
+) -> Result<(String, Code, u16), FrontendError> {
+    let descriptor = access_type(kind, target);
+    let locals = split(&descriptor).0.iter().map(|p| words(p)).sum();
+    let mut code = Code::default();
+    code.push(Instruction::Aload_0);
+    builder.call_static(
+        &mut code,
+        BUFFER_VIEWS,
+        "refusedOrdered",
+        "(Ljava/nio/ByteBuffer;)Ljava/lang/Throwable;",
+    )?;
+    code.push(Instruction::Athrow);
     Ok((descriptor, code, locals))
 }
 
@@ -567,19 +713,27 @@ pub(super) fn adapter(
     // Where each argument of the site is after its conversion.
     let mut converted = slots.clone();
     let primitive = is_primitive(value);
-    // A JVM converts the arguments of a view from the last to the first. For a field it takes
-    // the object first and then unboxes the values from the last to the first.
+    // A JVM converts the arguments of a view or of a primitive array from the last to the
+    // first, and of a reference array the index and then the array. For a field it takes the
+    // object first and then unboxes the values from the last to the first.
     let order: Vec<usize> = match target {
         Target::Field { .. } => (0..receivers)
             .chain((receivers..parameters.len()).rev().filter(|_| primitive))
             .collect(),
-        Target::View(_) => (0..parameters.len()).rev().collect(),
+        Target::View(_) | Target::BufferView(_) => (0..parameters.len()).rev().collect(),
+        Target::Element(_) if primitive => (0..parameters.len()).rev().collect(),
+        Target::Element(_) => vec![1, 0],
+    };
+    // These two cast their array as `checkcast` words it, and not as `Class.cast` does.
+    let checkcast = match target {
+        Target::View(_) | Target::BufferView(_) => true,
+        Target::Element(_) => primitive,
+        Target::Field { .. } => false,
     };
     for i in order {
         let to = coordinates.get(i).map_or(value, String::as_str);
         code.push(load(&parameters[i], slots[i]));
-        if matches!(target, Target::View(_)) && i == 0 && !assignable(classes, &parameters[i], to) {
-            // The JVM words this failure as `checkcast` does, and not as `Class.cast`.
+        if checkcast && i == 0 && !assignable(classes, &parameters[i], to) {
             let class = builder.class(constant_name(to))?;
             code.push(Instruction::Checkcast(class));
         } else {
@@ -595,6 +749,13 @@ pub(super) fn adapter(
         && parameters[receivers..]
             .iter()
             .any(|p| is_primitive(p) || !assignable(classes, p, value));
+    // An atomic update of a reference array checks the array and the index before the values.
+    if matches!(target, Target::Element(_)) && checks && !matches!(kind, Kind::Get | Kind::Set) {
+        code.push(load(&coordinates[0], converted[0]));
+        code.push(load("I", converted[1]));
+        code.push(Instruction::Aaload);
+        code.push(Instruction::Pop);
+    }
     if let Target::Field { field, .. } = target
         && checks
     {
@@ -620,12 +781,157 @@ pub(super) fn adapter(
     builder.call_static(
         &mut code,
         core_owner,
-        &core_name(kind, target),
+        &core_name(mode, target),
         &target_core_type(kind, target),
     )?;
-    if core_result == "V" {
+    convert_result(builder, &mut code, classes, core_result, &result)?;
+    code.push(returns(&result));
+    Ok((Adapter::Converts(name), Some((code, locals))))
+}
+
+/// The method that a handle of a reference array runs for a site with `site` as its descriptor,
+/// with the handle before the site's arguments: its code and local count. The element type is
+/// the handle's, so the casts and the refusals that depend on it are made as it runs.
+pub(super) fn any_element_adapter(
+    builder: &mut Builder,
+    classes: &Classes<'_>,
+    target: &Target,
+    core_owner: &str,
+    mode: &str,
+    site: &str,
+) -> Result<(Code, u16), FrontendError> {
+    use Instruction as I;
+    let kind = kind(mode).expect("the site is an access");
+    let (parameters, result) = split(site);
+    let mut slots = Vec::new();
+    let mut locals = 1;
+    for parameter in &parameters {
+        slots.push(locals);
+        locals += words(parameter);
+    }
+    let mut code = Code::default();
+    let handle = |code: &mut Code| code.push(load(OBJECT_DESCRIPTOR, 0));
+
+    // The site's type is made only where it is needed: for an exact handle and to refuse.
+    let refusal = |builder: &mut Builder, method: &str| -> Result<Code, FrontendError> {
+        let mut code = Code::default();
+        handle(&mut code);
+        code.push(builder.text(mode)?);
+        builder.method_type(&mut code, site)?;
+        builder.call_static(
+            &mut code,
+            ARRAY_HANDLES,
+            method,
+            "(Ljava/lang/invoke/VarHandle;Ljava/lang/String;Ljava/lang/invoke/MethodType;)V",
+        )?;
+        Ok(code)
+    };
+    let exact = refusal(builder, "checkExact")?;
+    handle(&mut code);
+    let method = builder.method_ref(VAR_HANDLE, "hasInvokeExactBehavior", "()Z", false)?;
+    code.push(I::Invokevirtual(method));
+    code.when(exact);
+    // Whether the element type takes each primitive argument and gives the primitive result.
+    let element_result = !matches!(kind, Kind::Set | Kind::CompareAndSet);
+    let primitives = parameters
+        .iter()
+        .skip(2)
+        .map(|p| (p.as_str(), "takes"))
+        .chain(element_result.then_some((result.as_str(), "gives")))
+        .filter(|(of, _)| is_primitive(of) && *of != "V");
+    for (primitive, method) in primitives {
+        let refused = refusal(builder, "refuse")?;
+        handle(&mut code);
+        builder.class_object(&mut code, &descriptor_of(box_of(primitive)))?;
+        builder.call_static(
+            &mut code,
+            ARRAY_HANDLES,
+            method,
+            "(Ljava/lang/invoke/VarHandle;Ljava/lang/Class;)Z",
+        )?;
+        code.guarded(I::Ifne, refused);
+    }
+
+    code.push(load(&parameters[1], slots[1]));
+    if is_primitive(&parameters[1]) {
+        code.0.extend(widening(&parameters[1], "I"));
+    } else {
+        builder.call_static(&mut code, VAR_HANDLES, "toInt", "(Ljava/lang/Object;)I")?;
+    }
+    let index = locals;
+    code.push(store("I", index));
+    handle(&mut code);
+    code.push(load(&parameters[0], slots[0]));
+    builder.call_static(
+        &mut code,
+        ARRAY_HANDLES,
+        "array",
+        "(Ljava/lang/invoke/VarHandle;Ljava/lang/Object;)[Ljava/lang/Object;",
+    )?;
+    let array = locals + 1;
+    code.push(store(OBJECT_DESCRIPTOR, array));
+    locals += 2;
+
+    let values = parameters.len() - 2;
+    if values > 0 && !matches!(kind, Kind::Set) {
+        code.push(load(OBJECT_DESCRIPTOR, array));
+        code.push(load("I", index));
+        code.push(I::Aaload);
+        code.push(I::Pop);
+    }
+    let mut converted = Vec::new();
+    for i in 2..parameters.len() {
+        handle(&mut code);
+        code.push(load(&parameters[i], slots[i]));
+        if is_primitive(&parameters[i]) {
+            let boxed = box_of(&parameters[i]);
+            let descriptor = format!("({})L{boxed};", parameters[i]);
+            builder.call_static(&mut code, boxed, "valueOf", &descriptor)?;
+        }
+        builder.call_static(
+            &mut code,
+            ARRAY_HANDLES,
+            "value",
+            "(Ljava/lang/invoke/VarHandle;Ljava/lang/Object;)Ljava/lang/Object;",
+        )?;
+        code.push(store(OBJECT_DESCRIPTOR, locals));
+        converted.push(locals);
+        locals += 1;
+    }
+    code.push(load(OBJECT_DESCRIPTOR, array));
+    code.push(load("I", index));
+    for slot in converted {
+        code.push(load(OBJECT_DESCRIPTOR, slot));
+    }
+    builder.call_static(
+        &mut code,
+        core_owner,
+        &core_name(mode, target),
+        &target_core_type(kind, target),
+    )?;
+    // The result is an `Object`, which converts without the program's hierarchy.
+    convert_result(
+        builder,
+        &mut code,
+        classes,
+        kind.result(target.value()),
+        &result,
+    )?;
+    code.push(returns(&result));
+    Ok((code, locals))
+}
+
+/// Converts what the core method leaves, of the type `from`, to the site's result.
+fn convert_result(
+    builder: &mut Builder,
+    code: &mut Code,
+    classes: &Classes<'_>,
+    from: &str,
+    to: &str,
+) -> Result<(), FrontendError> {
+    if from == "V" {
         // Only a set has no result, and no `javac` site wants one of it.
-        match result.as_bytes()[0] {
+        match to.as_bytes()[0] {
             b'V' => {}
             b'J' => code.push(Instruction::Lconst_0),
             b'F' => code.push(Instruction::Fconst_0),
@@ -633,17 +939,16 @@ pub(super) fn adapter(
             b'L' | b'[' => code.push(Instruction::Aconst_null),
             _ => code.push(push_small(0)),
         }
-    } else if result == "V" {
-        code.push(if words(core_result) == 2 {
+    } else if to == "V" {
+        code.push(if words(from) == 2 {
             Instruction::Pop2
         } else {
             Instruction::Pop
         });
     } else {
-        convert(builder, &mut code, classes, core_result, &result)?;
+        convert(builder, code, classes, from, to)?;
     }
-    code.push(returns(&result));
-    Ok((Adapter::Converts(name), Some((code, locals))))
+    Ok(())
 }
 
 /// Throws what the glue method `method` returns for the two method types on the stack.

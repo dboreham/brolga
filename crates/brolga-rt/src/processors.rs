@@ -4,10 +4,8 @@
 //! quota allows less time than that. A quota counts rounded up, and the tightest one on the
 //! process's cgroup or any above it applies.
 
-use std::{fs, path::Path, sync::OnceLock};
-
-/// Where the cgroup v2 hierarchy is mounted.
-const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+use crate::cgroup;
+use std::{ffi::CStr, sync::OnceLock};
 
 /// At least 1. Read at the first call.
 #[unsafe(no_mangle)]
@@ -19,12 +17,7 @@ pub extern "C" fn jrt_available_processors() -> i32 {
 #[cfg(not(miri))]
 fn count() -> i32 {
     let allowed = affinity();
-    let quota = fs::read_to_string("/proc/self/cgroup")
-        .ok()
-        .and_then(|groups| {
-            let group = groups.lines().find_map(|line| line.strip_prefix("0::"))?;
-            cgroup_quota(group, |file| fs::read_to_string(file).ok())
-        });
+    let quota = cgroup_quota(cgroup::read_start);
     let count = quota.map_or(allowed, |quota| allowed.min(quota)).max(1);
     i32::try_from(count).expect("a processor count fits in an int")
 }
@@ -41,14 +34,9 @@ fn affinity() -> u64 {
     crate::platform::available_processors()
 }
 
-/// The tightest quota on the cgroup `group` and those above it, in processors.
-fn cgroup_quota(group: &str, read: impl Fn(&Path) -> Option<String>) -> Option<u64> {
-    Path::new(CGROUP_ROOT)
-        .join(group.trim_start_matches('/'))
-        .ancestors()
-        .take_while(|folder| folder.starts_with(CGROUP_ROOT))
-        .filter_map(|folder| quota(&read(&folder.join("cpu.max"))?))
-        .min()
+/// The tightest quota on this process's cgroup and those above it, in processors.
+fn cgroup_quota(read: impl Fn(&CStr, &mut [u8]) -> Result<usize, cgroup::Unread>) -> Option<u64> {
+    cgroup::tightest("cpu.max", quota, read).ok().flatten()
 }
 
 /// The processors a `cpu.max` file allows, or `None` when it sets no quota. The file holds the
@@ -85,14 +73,25 @@ mod tests {
             // Above the mount, so never read.
             ("/sys/fs/cpu.max", "100000 100000"),
         ];
-        let read = |file: &Path| {
-            let found = files.iter().find(|(path, _)| Path::new(path) == file)?;
-            Some(found.1.to_string())
+        let read = |group: &'static str| {
+            move |file: &CStr, into: &mut [u8]| {
+                let text = if file == c"/proc/self/cgroup" {
+                    format!("0::{group}\n")
+                } else {
+                    let found = files
+                        .iter()
+                        .find(|(path, _)| path.as_bytes() == file.to_bytes())
+                        .ok_or(cgroup::Unread::Absent)?;
+                    found.1.to_string()
+                };
+                into[..text.len()].copy_from_slice(text.as_bytes());
+                Ok(text.len())
+            }
         };
-        assert_eq!(cgroup_quota("/a/b/c", read), Some(2));
-        assert_eq!(cgroup_quota("/", read), Some(8));
+        assert_eq!(cgroup_quota(read("/a/b/c")), Some(2));
+        assert_eq!(cgroup_quota(read("/")), Some(8));
         // A folder without the file, as when the cpu controller is not enabled there.
-        assert_eq!(cgroup_quota("/missing/child", read), Some(8));
-        assert_eq!(cgroup_quota("/a", |_| None), None);
+        assert_eq!(cgroup_quota(read("/missing/child")), Some(8));
+        assert_eq!(cgroup_quota(|_, _| Err(cgroup::Unread::Absent)), None);
     }
 }

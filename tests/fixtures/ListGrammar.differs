@@ -1,0 +1,204 @@
+< 0 [{0} {2} {1}] | refused by getInstance
+> 0 [{0} {2} {1}] | 1 | 1 & 2 | 1, 2 + 3 | 1 3 2; 3 and 4 | 1 3 2; 3; 4 and 5
+< 0 [{0} {3} {1}] | refused by getInstance
+> 0 [{0} {3} {1}] | 1 | 1 & 2 | 1, 2 + 3 | 1 4 2; 3 and 4 | 1 4 2; 3; 4 and 5
+< 0 [{3} {0} {1}] | refused by getInstance
+> 0 [{3} {0} {1}] | 1 | 1 & 2 | 1, 2 + 3 | 4 1 2; 3 and 4 | 4 1 2; 3; 4 and 5
+< 1 [{0} {2} {1}] | refused by getInstance
+> 1 [{0} {2} {1}] | 1 | 1 & 2 | 1, 2 + 3 | 1, 2 3 3 and 4 | 1, 2 3 3 3 4 and 5
+< 1 [{0} {3} {1}] | refused by getInstance
+> 1 [{0} {3} {1}] | 1 | 1 & 2 | 1, 2 + 3 | 1, 2 4 3 and 4 | 1, 2 4 3 4 4 and 5
+< 1 [{0} { 0} {1}] | refused by getInstance
+> 1 [{0} { 0} {1}] | 1 | 1 & 2 | 1, 2 + 3 |  | IllegalArgumentException |  | IllegalArgumentException
+< 1 [{0} { {1}] | 1 | 1 & 2 | 1, 2 + 3 |  | IllegalArgumentException |  | IllegalArgumentException
+> 1 [{0} { {1}] | 1 | 1 & 2 | 1, 2 + 3 |  | IllegalArgumentException | 1, 2 
+< 1 [{0} {} {1}] | refused by getInstance
+> 1 [{0} {} {1}] | 1 | 1 & 2 | 1, 2 + 3 |  | IllegalArgumentException |  | IllegalArgumentException
+< 1 [{0} {x} {1}] | refused by getInstance
+> 1 [{0} {x} {1}] | 1 | 1 & 2 | 1, 2 + 3 |  | IllegalArgumentException |  | IllegalArgumentException
+< 1 [{0} {1,number} {0} {1}] | refused by getInstance
+> 1 [{0} {1,number} {0} {1}] | 1 | 1 & 2 | 1, 2 + 3 | 1, 2 2 1 3 and 4 | 1, 2 2 1 3 2 1 4 and 5
+< 1 [{0} ${ {1}] | 1 | 1 & 2 | 1, 2 + 3 |  | IllegalArgumentException |  | IllegalArgumentException
+> 1 [{0} ${ {1}] | 1 | 1 & 2 | 1, 2 + 3 |  | IllegalArgumentException | 1, 2 $
+< 2 [{0} {1} {2}] | refused by getInstance
+> 2 [{0} {1} {2}] | 1 | 1 & 2 | 1, 2 + 3 | 1, 2; 3 4 3 | 1, 2; 3; 4 5 3
+< 2 [{0} {2} {1}] | refused by getInstance
+> 2 [{0} {2} {1}] | 1 | 1 & 2 | 1, 2 + 3 | 1, 2; 3 3 4 | 1, 2; 3; 4 3 5
+< 2 [{0} {3} {1}] | refused by getInstance
+> 2 [{0} {3} {1}] | 1 | 1 & 2 | 1, 2 + 3 | 1, 2; 3 4 4 | 1, 2; 3; 4 4 5
+< 2 [{0} {1} {3}] | refused by getInstance
+> 2 [{0} {1} {3}] | 1 | 1 & 2 | 1, 2 + 3 | 1, 2; 3 4 4 | 1, 2; 3; 4 5 4
+< 3 [{0} {1} {2}] | refused by getInstance
+> 3 [{0} {1} {2}] | 1 | 1 2 {2} | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 3 [{0} {2} {1}] | refused by getInstance
+> 3 [{0} {2} {1}] | 1 | 1 {2} 2 | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 3 [{0} {3} {1}] | refused by getInstance
+> 3 [{0} {3} {1}] | 1 | 1 {3} 2 | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 3 [{3} {0} {1}] | refused by getInstance
+> 3 [{3} {0} {1}] | 1 | {3} 1 2 | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 3 [{0} {1} {3}] | refused by getInstance
+> 3 [{0} {1} {3}] | 1 | 1 2 {3} | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 3 [{0} { 0} {1}] | refused by getInstance
+> 3 [{0} { 0} {1}] | 1 |  | IllegalArgumentException | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 3 [{0} {} {1}] | refused by getInstance
+> 3 [{0} {} {1}] | 1 |  | IllegalArgumentException | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 3 [{0} {x} {1}] | refused by getInstance
+> 3 [{0} {x} {1}] | 1 |  | IllegalArgumentException | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 3 [{0} {1,number} {0} {1}] | refused by getInstance
+> 3 [{0} {1,number} {0} {1}] | 1 | 1 2 1 2 | 1, 2 + 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 4 [{0} {3} {1} {2}] | refused by getInstance
+> 4 [{0} {3} {1} {2}] | 1 | 1 & 2 | 1 {3} 2 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 4 [{3} {0} {1} {2}] | refused by getInstance
+> 4 [{3} {0} {1} {2}] | 1 | 1 & 2 | {3} 1 2 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 4 [{0} {1} {3} {2}] | refused by getInstance
+> 4 [{0} {1} {3} {2}] | 1 | 1 & 2 | 1 2 {3} 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 4 [{0} { 0} {1} {2}] | refused by getInstance
+> 4 [{0} { 0} {1} {2}] | 1 | 1 & 2 |  | IllegalArgumentException | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 4 [{0} {} {1} {2}] | refused by getInstance
+> 4 [{0} {} {1} {2}] | 1 | 1 & 2 |  | IllegalArgumentException | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 4 [{0} {x} {1} {2}] | refused by getInstance
+> 4 [{0} {x} {1} {2}] | 1 | 1 & 2 |  | IllegalArgumentException | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< 4 [{0} {1,number} {0} {1} {2}] | refused by getInstance
+> 4 [{0} {1,number} {0} {1} {2}] | 1 | 1 & 2 | 1 2 1 2 3 | 1, 2; 3 and 4 | 1, 2; 3; 4 and 5
+< quoted across patterns | refused by getInstance
+>  {0}, {1}  1 3 and 4
+< hidden in the end, one middle | refused by getInstance
+> hidden in the end, one middle | e0 | e0te1 | e0ue1ve2 | e0se1m{2}e3ee3 | e0se1m{2}me3{3}e{4} | e0se1m{2}me3m{4}e3ee5
+< hidden in the middle, one middle | refused by getInstance
+> hidden in the middle, one middle | e0 | e0te1 | e0ue1ve2 | e0s{1}{3}me2ee3 | e0s{1}{3}me2e3m{3}e{4} | e0s{1}{3}me2e3m{3}{3}me4ee5
+< hidden 1 opened by 0 false 0 {2} | refused by getInstance
+> hidden 1 opened by 0 false 0 {2} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}  e2 e2 and e3 | e0  {1}  e2 e2  {2} {3} and {4} | e0  {1}  e2 e2  {2} {3}  e2 e4 and e5
+< hidden 1 opened by 0 true 0 {2} | refused by getInstance
+> hidden 1 opened by 0 true 0 {2} | e0 | e0 and e1 | e0  {1} and {2} | e0  {1}  e2 e2 and e3 | e0  {1}  e2 e2  {2} {3} and {4} | e0  {1}  e2 e2  {2} {3}  e2 e4 and e5
+< hidden 1 opened by 1 false 0 {2} | refused by getInstance
+> hidden 1 opened by 1 false 0 {2} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2} {2} and {3} | e0, e1  {2} {2}  e2 e3 and e4 | e0, e1  {2} {2}  e2 e3  {2} {4} and {5}
+< hidden 1 opened by 1 true 0 {2} | refused by getInstance
+> hidden 1 opened by 1 true 0 {2} | e0 | e0 and e1 | e0, e1 and e2 | e0, e1  {2} {2} and {3} | e0, e1  {2} {2}  e2 e3 and e4 | e0, e1  {2} {2}  e2 e3  {2} {4} and {5}
+< hidden 1 opened by 2 false 0 {2} | refused by getInstance
+> hidden 1 opened by 2 false 0 {2} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2} {2}  e3 | e0, e1  {2} {2}  e2 e3  {4} | e0, e1  {2} {2}  e2 e3  {2} {4}  e5
+< hidden 1 opened by 2 true 0 {2} | refused by getInstance
+> hidden 1 opened by 2 true 0 {2} | e0 | e0  {1} | e0, e1  {2} | e0, e1  {2} {2}  e3 | e0, e1  {2} {2}  e2 e3  {4} | e0, e1  {2} {2}  e2 e3  {2} {4}  e5
+< hidden 2 opened by 0 false 0 {2} | refused by getInstance
+> hidden 2 opened by 0 false 0 {2} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}; {2}  e2 e3 | e0  {1}; {2}; {3}  e2 e4 | e0  {1}; {2}; {3}; {4}  e2 e5
+< hidden 2 opened by 0 false 1 {2} | refused by getInstance
+> hidden 2 opened by 0 false 1 {2} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}; {2} {3}  e2 | e0  {1}; {2}; {3} {4}  e2 | e0  {1}; {2}; {3}; {4} {5}  e2
+< hidden 2 opened by 0 true 0 {2} | refused by getInstance
+> hidden 2 opened by 0 true 0 {2} | e0 | e0  {2} {1} | e0  {1}  e2 e2 | e0  {1}; {2}  e2 e3 | e0  {1}; {2}; {3}  e2 e4 | e0  {1}; {2}; {3}; {4}  e2 e5
+< hidden 2 opened by 0 true 1 {2} | refused by getInstance
+> hidden 2 opened by 0 true 1 {2} | e0 | e0 e1  {2} | e0  {1} {2}  e2 | e0  {1}; {2} {3}  e2 | e0  {1}; {2}; {3} {4}  e2 | e0  {1}; {2}; {3}; {4} {5}  e2
+< hidden 2 opened by 1 false 0 {2} | refused by getInstance
+> hidden 2 opened by 1 false 0 {2} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2}  e2 e3 | e0, e1  {2}  e3  {2} {4} | e0, e1  {2}  e3  {4}  e2 e5
+< hidden 2 opened by 1 false 1 {2} | refused by getInstance
+> hidden 2 opened by 1 false 1 {2} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2} {3}  e2 | e0, e1  {2}  e3 e4  {2} | e0, e1  {2}  e3  {4} {5}  e2
+< hidden 2 opened by 1 true 0 {2} | refused by getInstance
+> hidden 2 opened by 1 true 0 {2} | e0 | e0  {2} {1} | e0, e1  {2} {2} | e0, e1  {2}  e2 e3 | e0, e1  {2}  e3  {2} {4} | e0, e1  {2}  e3  {4}  e2 e5
+< hidden 2 opened by 1 true 1 {2} | refused by getInstance
+> hidden 2 opened by 1 true 1 {2} | e0 | e0 e1  {2} | e0, e1 e2  {2} | e0, e1  {2} {3}  e2 | e0, e1  {2}  e3 e4  {2} | e0, e1  {2}  e3  {4} {5}  e2
+< hidden 1 opened by 0 false 0 {3} | refused by getInstance
+> hidden 1 opened by 0 false 0 {3} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}  e3 e2 and e3 | e0  {1}  e3 e2  {3} {3} and {4} | e0  {1}  e3 e2  {3} {3}  e3 e4 and e5
+< hidden 1 opened by 0 true 0 {3} | refused by getInstance
+> hidden 1 opened by 0 true 0 {3} | e0 | e0 and e1 | e0  {1} and {2} | e0  {1}  e3 e2 and e3 | e0  {1}  e3 e2  {3} {3} and {4} | e0  {1}  e3 e2  {3} {3}  e3 e4 and e5
+< hidden 1 opened by 1 false 0 {3} | refused by getInstance
+> hidden 1 opened by 1 false 0 {3} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {3} {2} and {3} | e0, e1  {3} {2}  e3 e3 and e4 | e0, e1  {3} {2}  e3 e3  {3} {4} and {5}
+< hidden 1 opened by 1 true 0 {3} | refused by getInstance
+> hidden 1 opened by 1 true 0 {3} | e0 | e0 and e1 | e0, e1 and e2 | e0, e1  {3} {2} and {3} | e0, e1  {3} {2}  e3 e3 and e4 | e0, e1  {3} {2}  e3 e3  {3} {4} and {5}
+< hidden 1 opened by 2 false 0 {3} | refused by getInstance
+> hidden 1 opened by 2 false 0 {3} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {3} {2}  e3 | e0, e1  {3} {2}  e3 e3  {4} | e0, e1  {3} {2}  e3 e3  {3} {4}  e5
+< hidden 1 opened by 2 true 0 {3} | refused by getInstance
+> hidden 1 opened by 2 true 0 {3} | e0 | e0  {1} | e0, e1  {2} | e0, e1  {3} {2}  e3 | e0, e1  {3} {2}  e3 e3  {4} | e0, e1  {3} {2}  e3 e3  {3} {4}  e5
+< hidden 2 opened by 0 false 0 {3} | refused by getInstance
+> hidden 2 opened by 0 false 0 {3} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}; {2}  e3 e3 | e0  {1}; {2}; {3}  e3 e4 | e0  {1}; {2}; {3}; {4}  e3 e5
+< hidden 2 opened by 0 false 1 {3} | refused by getInstance
+> hidden 2 opened by 0 false 1 {3} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}; {2} {3}  e3 | e0  {1}; {2}; {3} {4}  e3 | e0  {1}; {2}; {3}; {4} {5}  e3
+< hidden 2 opened by 0 true 0 {3} | refused by getInstance
+> hidden 2 opened by 0 true 0 {3} | e0 | e0  {3} {1} | e0  {1}  {3} e2 | e0  {1}; {2}  e3 e3 | e0  {1}; {2}; {3}  e3 e4 | e0  {1}; {2}; {3}; {4}  e3 e5
+< hidden 2 opened by 0 true 1 {3} | refused by getInstance
+> hidden 2 opened by 0 true 1 {3} | e0 | e0 e1  {3} | e0  {1} {2}  {3} | e0  {1}; {2} {3}  e3 | e0  {1}; {2}; {3} {4}  e3 | e0  {1}; {2}; {3}; {4} {5}  e3
+< hidden 2 opened by 1 false 0 {3} | refused by getInstance
+> hidden 2 opened by 1 false 0 {3} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2}  e3 e3 | e0, e1  {2}  e3  {3} {4} | e0, e1  {2}  e3  {4}  e3 e5
+< hidden 2 opened by 1 false 1 {3} | refused by getInstance
+> hidden 2 opened by 1 false 1 {3} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2} {3}  e3 | e0, e1  {2}  e3 e4  {3} | e0, e1  {2}  e3  {4} {5}  e3
+< hidden 2 opened by 1 true 0 {3} | refused by getInstance
+> hidden 2 opened by 1 true 0 {3} | e0 | e0  {3} {1} | e0, e1  {3} {2} | e0, e1  {2}  e3 e3 | e0, e1  {2}  e3  {3} {4} | e0, e1  {2}  e3  {4}  e3 e5
+< hidden 2 opened by 1 true 1 {3} | refused by getInstance
+> hidden 2 opened by 1 true 1 {3} | e0 | e0 e1  {3} | e0, e1 e2  {3} | e0, e1  {2} {3}  e3 | e0, e1  {2}  e3 e4  {3} | e0, e1  {2}  e3  {4} {5}  e3
+< hidden 1 opened by 0 false 0 {9} | refused by getInstance
+> hidden 1 opened by 0 false 0 {9} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}  {9} e2 and e3 | e0  {1}  {9} e2  {9} {3} and {4} | e0  {1}  {9} e2  {9} {3}  {9} e4 and e5
+< hidden 1 opened by 0 true 0 {9} | refused by getInstance
+> hidden 1 opened by 0 true 0 {9} | e0 | e0 and e1 | e0  {1} and {2} | e0  {1}  {9} e2 and e3 | e0  {1}  {9} e2  {9} {3} and {4} | e0  {1}  {9} e2  {9} {3}  {9} e4 and e5
+< hidden 1 opened by 1 false 0 {9} | refused by getInstance
+> hidden 1 opened by 1 false 0 {9} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {9} {2} and {3} | e0, e1  {9} {2}  {9} e3 and e4 | e0, e1  {9} {2}  {9} e3  {9} {4} and {5}
+< hidden 1 opened by 1 true 0 {9} | refused by getInstance
+> hidden 1 opened by 1 true 0 {9} | e0 | e0 and e1 | e0, e1 and e2 | e0, e1  {9} {2} and {3} | e0, e1  {9} {2}  {9} e3 and e4 | e0, e1  {9} {2}  {9} e3  {9} {4} and {5}
+< hidden 1 opened by 2 false 0 {9} | refused by getInstance
+> hidden 1 opened by 2 false 0 {9} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {9} {2}  e3 | e0, e1  {9} {2}  {9} e3  {4} | e0, e1  {9} {2}  {9} e3  {9} {4}  e5
+< hidden 1 opened by 2 true 0 {9} | refused by getInstance
+> hidden 1 opened by 2 true 0 {9} | e0 | e0  {1} | e0, e1  {2} | e0, e1  {9} {2}  e3 | e0, e1  {9} {2}  {9} e3  {4} | e0, e1  {9} {2}  {9} e3  {9} {4}  e5
+< hidden 2 opened by 0 false 0 {9} | refused by getInstance
+> hidden 2 opened by 0 false 0 {9} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}; {2}  {9} e3 | e0  {1}; {2}; {3}  {9} e4 | e0  {1}; {2}; {3}; {4}  {9} e5
+< hidden 2 opened by 0 false 1 {9} | refused by getInstance
+> hidden 2 opened by 0 false 1 {9} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}; {2} {3}  {9} | e0  {1}; {2}; {3} {4}  {9} | e0  {1}; {2}; {3}; {4} {5}  {9}
+< hidden 2 opened by 0 true 0 {9} | refused by getInstance
+> hidden 2 opened by 0 true 0 {9} | e0 | e0  {9} {1} | e0  {1}  {9} e2 | e0  {1}; {2}  {9} e3 | e0  {1}; {2}; {3}  {9} e4 | e0  {1}; {2}; {3}; {4}  {9} e5
+< hidden 2 opened by 0 true 1 {9} | refused by getInstance
+> hidden 2 opened by 0 true 1 {9} | e0 | e0 e1  {9} | e0  {1} {2}  {9} | e0  {1}; {2} {3}  {9} | e0  {1}; {2}; {3} {4}  {9} | e0  {1}; {2}; {3}; {4} {5}  {9}
+< hidden 2 opened by 1 false 0 {9} | refused by getInstance
+> hidden 2 opened by 1 false 0 {9} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2}  {9} e3 | e0, e1  {2}  e3  {9} {4} | e0, e1  {2}  e3  {4}  {9} e5
+< hidden 2 opened by 1 false 1 {9} | refused by getInstance
+> hidden 2 opened by 1 false 1 {9} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2} {3}  {9} | e0, e1  {2}  e3 e4  {9} | e0, e1  {2}  e3  {4} {5}  {9}
+< hidden 2 opened by 1 true 0 {9} | refused by getInstance
+> hidden 2 opened by 1 true 0 {9} | e0 | e0  {9} {1} | e0, e1  {9} {2} | e0, e1  {2}  {9} e3 | e0, e1  {2}  e3  {9} {4} | e0, e1  {2}  e3  {4}  {9} e5
+< hidden 2 opened by 1 true 1 {9} | refused by getInstance
+> hidden 2 opened by 1 true 1 {9} | e0 | e0 e1  {9} | e0, e1 e2  {9} | e0, e1  {2} {3}  {9} | e0, e1  {2}  e3 e4  {9} | e0, e1  {2}  e3  {4} {5}  {9}
+< hidden 1 opened by 0 false 0 {10} | refused by getInstance
+> hidden 1 opened by 0 false 0 {10} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}  {10} e2 and e3 | e0  {1}  {10} e2  {10} {3} and {4} | e0  {1}  {10} e2  {10} {3}  {10} e4 and e5
+< hidden 1 opened by 0 true 0 {10} | refused by getInstance
+> hidden 1 opened by 0 true 0 {10} | e0 | e0 and e1 | e0  {1} and {2} | e0  {1}  {10} e2 and e3 | e0  {1}  {10} e2  {10} {3} and {4} | e0  {1}  {10} e2  {10} {3}  {10} e4 and e5
+< hidden 1 opened by 1 false 0 {10} | refused by getInstance
+> hidden 1 opened by 1 false 0 {10} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {10} {2} and {3} | e0, e1  {10} {2}  {10} e3 and e4 | e0, e1  {10} {2}  {10} e3  {10} {4} and {5}
+< hidden 1 opened by 1 true 0 {10} | refused by getInstance
+> hidden 1 opened by 1 true 0 {10} | e0 | e0 and e1 | e0, e1 and e2 | e0, e1  {10} {2} and {3} | e0, e1  {10} {2}  {10} e3 and e4 | e0, e1  {10} {2}  {10} e3  {10} {4} and {5}
+< hidden 1 opened by 2 false 0 {10} | refused by getInstance
+> hidden 1 opened by 2 false 0 {10} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {10} {2}  e3 | e0, e1  {10} {2}  {10} e3  {4} | e0, e1  {10} {2}  {10} e3  {10} {4}  e5
+< hidden 1 opened by 2 true 0 {10} | refused by getInstance
+> hidden 1 opened by 2 true 0 {10} | e0 | e0  {1} | e0, e1  {2} | e0, e1  {10} {2}  e3 | e0, e1  {10} {2}  {10} e3  {4} | e0, e1  {10} {2}  {10} e3  {10} {4}  e5
+< hidden 2 opened by 0 false 0 {10} | refused by getInstance
+> hidden 2 opened by 0 false 0 {10} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}; {2}  {10} e3 | e0  {1}; {2}; {3}  {10} e4 | e0  {1}; {2}; {3}; {4}  {10} e5
+< hidden 2 opened by 0 false 1 {10} | refused by getInstance
+> hidden 2 opened by 0 false 1 {10} | e0 | e0 & e1 | e0, e1 + e2 | e0  {1}; {2} {3}  {10} | e0  {1}; {2}; {3} {4}  {10} | e0  {1}; {2}; {3}; {4} {5}  {10}
+< hidden 2 opened by 0 true 0 {10} | refused by getInstance
+> hidden 2 opened by 0 true 0 {10} | e0 | e0  {10} {1} | e0  {1}  {10} e2 | e0  {1}; {2}  {10} e3 | e0  {1}; {2}; {3}  {10} e4 | e0  {1}; {2}; {3}; {4}  {10} e5
+< hidden 2 opened by 0 true 1 {10} | refused by getInstance
+> hidden 2 opened by 0 true 1 {10} | e0 | e0 e1  {10} | e0  {1} {2}  {10} | e0  {1}; {2} {3}  {10} | e0  {1}; {2}; {3} {4}  {10} | e0  {1}; {2}; {3}; {4} {5}  {10}
+< hidden 2 opened by 1 false 0 {10} | refused by getInstance
+> hidden 2 opened by 1 false 0 {10} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2}  {10} e3 | e0, e1  {2}  e3  {10} {4} | e0, e1  {2}  e3  {4}  {10} e5
+< hidden 2 opened by 1 false 1 {10} | refused by getInstance
+> hidden 2 opened by 1 false 1 {10} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {2} {3}  {10} | e0, e1  {2}  e3 e4  {10} | e0, e1  {2}  e3  {4} {5}  {10}
+< hidden 2 opened by 1 true 0 {10} | refused by getInstance
+> hidden 2 opened by 1 true 0 {10} | e0 | e0  {10} {1} | e0, e1  {10} {2} | e0, e1  {2}  {10} e3 | e0, e1  {2}  e3  {10} {4} | e0, e1  {2}  e3  {4}  {10} e5
+< hidden 2 opened by 1 true 1 {10} | refused by getInstance
+> hidden 2 opened by 1 true 1 {10} | e0 | e0 e1  {10} | e0, e1 e2  {10} | e0, e1  {2} {3}  {10} | e0, e1  {2}  e3 e4  {10} | e0, e1  {2}  e3  {4} {5}  {10}
+< hidden 1 opened by 0 false 0 {0,number} | refused by getInstance
+> hidden 1 opened by 0 false 0 {0,number} | e0 | e0 & e1 | e0, e1 + e2 |  | IllegalArgumentException |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 0 true 0 {0,number} | refused by getInstance
+> hidden 1 opened by 0 true 0 {0,number} | e0 | e0 and e1 | e0  {1} and {2} |  | IllegalArgumentException |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 1 false 0 {0,number} | refused by getInstance
+> hidden 1 opened by 1 false 0 {0,number} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {0,number} {2} and {3} |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 1 true 0 {0,number} | refused by getInstance
+> hidden 1 opened by 1 true 0 {0,number} | e0 | e0 and e1 | e0, e1 and e2 | e0, e1  {0,number} {2} and {3} |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 2 false 0 {0,number} | refused by getInstance
+> hidden 1 opened by 2 false 0 {0,number} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {0,number} {2}  e3 |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 2 true 0 {0,number} | refused by getInstance
+> hidden 1 opened by 2 true 0 {0,number} | e0 | e0  {1} | e0, e1  {2} | e0, e1  {0,number} {2}  e3 |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 0 false 0 {x} | refused by getInstance
+> hidden 1 opened by 0 false 0 {x} | e0 | e0 & e1 | e0, e1 + e2 |  | IllegalArgumentException |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 0 true 0 {x} | refused by getInstance
+> hidden 1 opened by 0 true 0 {x} | e0 | e0 and e1 | e0  {1} and {2} |  | IllegalArgumentException |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 1 false 0 {x} | refused by getInstance
+> hidden 1 opened by 1 false 0 {x} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {x} {2} and {3} |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 1 true 0 {x} | refused by getInstance
+> hidden 1 opened by 1 true 0 {x} | e0 | e0 and e1 | e0, e1 and e2 | e0, e1  {x} {2} and {3} |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 2 false 0 {x} | refused by getInstance
+> hidden 1 opened by 2 false 0 {x} | e0 | e0 & e1 | e0, e1 + e2 | e0, e1  {x} {2}  e3 |  | IllegalArgumentException |  | IllegalArgumentException
+< hidden 1 opened by 2 true 0 {x} | refused by getInstance
+> hidden 1 opened by 2 true 0 {x} | e0 | e0  {1} | e0, e1  {2} | e0, e1  {x} {2}  e3 |  | IllegalArgumentException |  | IllegalArgumentException

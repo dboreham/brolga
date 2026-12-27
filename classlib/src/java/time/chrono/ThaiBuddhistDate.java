@@ -82,7 +82,7 @@ import java.time.temporal.ValueRange;
  */
 public final class ThaiBuddhistDate
         extends ChronoDateImpl<ThaiBuddhistDate>
-        implements Serializable {
+        implements ChronoLocalDate, Serializable {
 
     /**
      * The underlying date.

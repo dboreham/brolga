@@ -372,7 +372,7 @@ public class FilesWalkGone {
     }
 
     private static long open() throws IOException {
-        try (Stream<Path> descriptors = Files.list(Path.of("/proc/self/fd"))) {
+        try (Stream<Path> descriptors = Files.list(Path.of("/dev/fd"))) {
             return descriptors.count();
         }
     }

@@ -226,6 +226,16 @@ public abstract class AbstractMap<K, V> extends Object implements Map<K, V> {
         return cachedKeySet;
     }
 
+    /** Whether removeIf on the key and value views refuses even a filter that removes nothing. */
+    boolean __jrtRefusesRemoveIf() {
+        return false;
+    }
+
+    /** Whether removing from keySet() looks the key up instead of walking entrySet(). */
+    boolean __jrtRemovesByKey() {
+        return false;
+    }
+
     /** Like __jrtKeySource, for values(). */
     Collection<V> __jrtValueSource() {
         return null;
@@ -310,6 +320,14 @@ public abstract class AbstractMap<K, V> extends Object implements Map<K, V> {
 
     private class KeySet extends AbstractSet<K> {
         @Override
+        public boolean removeIf(java.util.function.Predicate<? super K> filter) {
+            if (__jrtRefusesRemoveIf()) {
+                throw new UnsupportedOperationException();
+            }
+            return super.removeIf(filter);
+        }
+
+        @Override
         public Spliterator<K> spliterator() {
             Set<K> keys = __jrtKeySource();
             return keys == null ? super.spliterator() : keys.spliterator();
@@ -356,6 +374,9 @@ public abstract class AbstractMap<K, V> extends Object implements Map<K, V> {
         /** A key mapped to null is still present, so presence decides the result, not the old value. */
         @Override
         public boolean remove(Object o) {
+            if (!__jrtRemovesByKey()) {
+                return super.remove(o);
+            }
             if (!containsKey(o)) {
                 return false;
             }
@@ -371,6 +392,14 @@ public abstract class AbstractMap<K, V> extends Object implements Map<K, V> {
 
     private class Values extends AbstractCollection<V> {
         @Override
+        public boolean removeIf(java.util.function.Predicate<? super V> filter) {
+            if (__jrtRefusesRemoveIf()) {
+                throw new UnsupportedOperationException();
+            }
+            return super.removeIf(filter);
+        }
+
+        @Override
         public Spliterator<V> spliterator() {
             Collection<V> values = __jrtValueSource();
             return values == null ? super.spliterator() : values.spliterator();
@@ -385,6 +414,16 @@ public abstract class AbstractMap<K, V> extends Object implements Map<K, V> {
         @Override
         public int size() {
             return AbstractMap.this.size();
+        }
+
+        @Override
+        public boolean contains(Object o) {
+            return AbstractMap.this.containsValue(o);
+        }
+
+        @Override
+        public void clear() {
+            AbstractMap.this.clear();
         }
 
         @Override

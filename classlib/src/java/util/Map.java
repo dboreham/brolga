@@ -24,12 +24,12 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 
 public interface Map<K, V> {
-    interface Entry<K1, V1> {
-        K1 getKey();
+    interface Entry<K, V> {
+        K getKey();
 
-        V1 getValue();
+        V getValue();
 
-        V1 setValue(V1 value);
+        V setValue(V value);
 
         static <K extends Comparable<? super K>, V> Comparator<Map.Entry<K, V>> comparingByKey() {
             return (a, b) -> a.getKey().compareTo(b.getKey());

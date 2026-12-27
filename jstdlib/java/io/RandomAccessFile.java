@@ -123,10 +123,11 @@ public class RandomAccessFile implements DataOutput, DataInput, Closeable {
     }
 
     public void seek(long pos) throws IOException {
-        ensureOpen();
+        // By probe, a negative position is refused before a closed file (fixture FileStreamSkipClosed).
         if (pos < 0) {
             throw new IOException("Negative seek offset");
         }
+        ensureOpen();
         long moved = NativeFiles.seek(fd, pos, 0);
         if (moved < 0) {
             throw failure(moved);

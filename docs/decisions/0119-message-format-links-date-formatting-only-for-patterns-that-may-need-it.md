@@ -28,7 +28,7 @@ Release compilers, stripped output, one machine, from the pull request (239) and
 - A program with only constant date-free patterns grows by 4,096 bytes, one page. A program that uses `MessageFormat` without patterns of its own is identical to the byte.
 - A program whose pattern comes from a resource bundle, a file, an argument or string building grows by 2.38 MB, whether it uses dates or not. So does a constant first stored in a local, and a constant the classifier flags without a date element, such as `{0,number,date}`.
 - With logging on the date-free entry, a logging program is the size it has on `main` (2,955,552 and 2,951,456 bytes for the two measured).
-- Fixtures `MessageDates`, `MessageDateFree`, `MessageDateArgument`, `MessageDatesMixed`, `MessageLogging` and `MessageLoggingDate`, and run probes `LoggingMessageDate`, `MessageDateLocale` and `MessageDateFreeEquals`.
+- Fixtures `MessageDates`, `MessageLeaks`, `MessageDateFree`, `MessageDateArgument`, `MessageDatesMixed`, `MessageLogging` and `MessageLoggingDate`, and run probes `LoggingMessageDate` and `MessageDateLocale`.
 
 The change is the work of an outside contributor, vedantjk, reviewed in two rounds.
 

@@ -76,6 +76,52 @@ public final class Console implements Flushable {
         return format(locale, format, args);
     }
 
+    public Console __jrtFormat(String format, Object... args) {
+        synchronized (writer.lock) {
+            writer.__jrtFormat(format, args);
+            writer.flush();
+        }
+        return this;
+    }
+
+    public Console __jrtFormat(Locale locale, String format, Object... args) {
+        synchronized (writer.lock) {
+            writer.__jrtFormat(locale, format, args);
+            writer.flush();
+        }
+        return this;
+    }
+
+    public Console __jrtPrintf(String format, Object... args) {
+        return __jrtFormat(format, args);
+    }
+
+    public Console __jrtPrintf(Locale locale, String format, Object... args) {
+        return __jrtFormat(locale, format, args);
+    }
+
+    public String __jrtReadLine(String format, Object... args) {
+        synchronized (writer.lock) {
+            __jrtFormat(format, args);
+            return readLine();
+        }
+    }
+
+    public String __jrtReadLine(Locale locale, String format, Object... args) {
+        synchronized (writer.lock) {
+            __jrtFormat(locale, format, args);
+            return readLine();
+        }
+    }
+
+    public char[] __jrtReadPassword(String format, Object... args) {
+        return readHidden(String.__jrtFormat(format, args));
+    }
+
+    public char[] __jrtReadPassword(Locale locale, String format, Object... args) {
+        return readHidden(String.__jrtFormat(locale, format, args));
+    }
+
     /** The next line without its terminator, or null at the end of input. */
     public String readLine() {
         synchronized (writer.lock) {

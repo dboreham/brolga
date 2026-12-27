@@ -666,6 +666,9 @@ impl LowerToJrt for JavaNewOp {
         let instance_size = cls.instance_size;
         let src_res = self.get_result(cx.ctx);
         let alloc = JrtAllocObjectOp::new(cx.ctx, meta_sym, instance_size);
+        if self.in_frame(cx.ctx) {
+            alloc.set_in_frame(cx.ctx);
+        }
         cx.emit_and_bind(src_res, alloc);
         Ok(())
     }
@@ -751,7 +754,7 @@ impl LowerToJrt for JavaInstanceOfOp {
         cx.assert_loadable(&target);
         let obj = cx.operand(self, 0);
         let src_res = self.get_result(cx.ctx);
-        if let Some(iface) = cx.layout.interfaces.get(&target) {
+        if let Some(iface) = cx.layout.asked_interface(&target) {
             let check = JrtInstanceOfInterfaceOp::new(cx.ctx, obj, iface.interface_id);
             cx.emit_and_bind(src_res, check);
         } else if let Some(arr) = cx.layout.array(&target) {
@@ -779,7 +782,7 @@ impl LowerToJrt for JavaCheckReceiverOp {
             return Ok(());
         }
         let obj = cx.operand(self, 0);
-        let Some(iface) = cx.layout.interfaces.get(&interface) else {
+        let Some(iface) = cx.layout.asked_interface(&interface) else {
             // Lifting does not report this as it does a type test. The call after the check
             // names the same interface, and lowering that call reports it.
             assert!(
@@ -1064,6 +1067,23 @@ impl LowerCx<'_> {
                     self.emit(check);
                 }
             }
+            CallTarget::Runtime("jrt_concat") => {
+                let source = Operation::get_op::<JavaInvokeStaticOp>(src_op, self.ctx)
+                    .expect("concat is static");
+                let call = crate::jrt_dialect::JrtConcatOp::new(
+                    self.ctx,
+                    source.descriptor(self.ctx),
+                    args,
+                );
+                let call_ptr = call.get_operation();
+                self.emit_call_result(src_op, call, true);
+                let method = self
+                    .native_nonnull_method(src_op)
+                    .expect("a concatenation returns non-null");
+                let result = call_ptr.deref(self.ctx).get_result(0);
+                let check = JrtNonnullResultCheckOp::new(self.ctx, result, method);
+                self.emit(check);
+            }
             CallTarget::Runtime(sym) => {
                 let call = JrtCallRuntimeOp::new(self.ctx, sym, args, res_ty);
                 let call_ptr = call.get_operation();
@@ -1272,7 +1292,7 @@ impl LowerToJrt for JavaNonnullFoldCheckOp {
 fn lower_type_test_target(cx: &LowerCx<'_>, target: &str) -> TypeTestTarget {
     cx.assert_loadable(target);
     let layout = cx.layout;
-    if let Some(iface) = layout.interfaces.get(target) {
+    if let Some(iface) = layout.asked_interface(target) {
         TypeTestTarget::Interface {
             interface_id: iface.interface_id,
         }

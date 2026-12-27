@@ -32,6 +32,16 @@ The fixture `StreamConcatPulled` compares the elements, their order, the close h
 
 A half that failed to open is opened again when the program reads on. Its supplier, or the `iterator()` of a program's own stream class, then runs more than once, and each read throws. A read that reported the end instead would hide the failure. A supplier stream without `concat` also asks again on the JVM. Asking only once was built and measured: it added about 1,400 bytes to every program with a `concat`, and was taken out.
 
+**Binding at the call was built and dropped (2026-12-24, issue 610).** `concat` took the iterator and the size of each input's collection at once, so that a later change threw as on the JVM. An `ArrayDeque`, a concurrent queue, an emptied `Vector` and a program's own list each needed a rule of its own. After three rounds a review still found three defects:
+
+| Program | OpenJDK 25 | With binding |
+| --- | --- | --- |
+| Reversed `ArrayDeque`, element removed after `concat` | `ConcurrentModificationException` | an extra `null` |
+| `ArrayBlockingQueue`, element added, then `count()` | 4 | 3 |
+| `AbstractList` of two elements | 2 calls of `get` | 3 calls of `get` |
+
+It also ran a supplier whose half is never read. The documentation of `Stream.concat` says that later changes to a source "may not be reflected in the concatenated stream result", which leaves both behaviours open.
+
 ## What is given up
 
 The JVM's order of opening, its exception for a second source that changes while the first is read, and its early failure for a second source that cannot be opened.

@@ -34,6 +34,10 @@ public class ThreadLocalsDropped {
             supplied.remove();
             removed += supplied.get()[i % BYTES];
             COUNTED.get()[0]++;
+
+            ThreadLocal<byte[]> inherited = new InheritableThreadLocal<>();
+            inherited.set(value(i));
+            removed += inherited.get()[i % BYTES];
         }
         System.out.println("set " + set + " initial " + initial + " after remove " + removed);
         System.out.println(KEPT.get() + " " + COUNTED.get()[0] + " " + INHERITABLE.get());

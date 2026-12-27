@@ -26,8 +26,8 @@ import java.util.function.IntConsumer;
 import java.util.function.LongConsumer;
 
 @SuppressWarnings("overloads")
-public interface PrimitiveIterator<T, S> extends Iterator<T> {
-    void forEachRemaining(S action);
+public interface PrimitiveIterator<T, T_CONS> extends Iterator<T> {
+    void forEachRemaining(T_CONS action);
 
     interface OfInt extends PrimitiveIterator<Integer, IntConsumer> {
         @Override

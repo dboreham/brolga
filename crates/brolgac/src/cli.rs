@@ -23,6 +23,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CliOption {
     Classpath,
+    Jar,
     Main,
     Stdlib,
     Resources,
@@ -112,8 +113,9 @@ impl ValueKind {
 }
 
 impl CliOption {
-    pub const ALL: [CliOption; 39] = [
+    pub const ALL: [CliOption; 40] = [
         CliOption::Classpath,
+        CliOption::Jar,
         CliOption::Main,
         CliOption::Stdlib,
         CliOption::Resources,
@@ -158,6 +160,7 @@ impl CliOption {
     pub fn spellings(self) -> &'static [&'static str] {
         match self {
             CliOption::Classpath => &["-cp", "--classpath", "--class-path"],
+            CliOption::Jar => &["-jar"],
             CliOption::Main => &["--main"],
             CliOption::Stdlib => &["--stdlib"],
             CliOption::Resources => &["--resources"],
@@ -210,6 +213,7 @@ impl CliOption {
             | CliOption::Jobs => ValueKind::Free,
             CliOption::SizeDrivers => ValueKind::InlineCount,
             CliOption::Classpath
+            | CliOption::Jar
             | CliOption::Stdlib
             | CliOption::Output
             | CliOption::Runtime
@@ -447,7 +451,7 @@ impl<'a> ArgParser<'a> {
 
     fn read(&mut self, arg: &'a OsStr) -> Result<Arg, ArgError> {
         let bytes = arg.as_bytes();
-        // Only `--name=value` and `-j<value>`, as `make` takes it, have an inline value; `=` in
+        // Only `--name=value` and `-j<number>`, as `make` takes it, have an inline value; `=` in
         // another single-dash option or an input belongs to the text.
         let split = bytes
             .starts_with(b"--")
@@ -455,7 +459,12 @@ impl<'a> ArgParser<'a> {
             .flatten();
         let (name, inline) = match split {
             Some(at) => (&bytes[..at], Some(&bytes[at + 1..])),
-            None if bytes.starts_with(b"-j") && bytes.get(2).is_some_and(|b| *b != b'=') => {
+            // A sign is let through so that the count's own message refuses it.
+            None if bytes.starts_with(b"-j")
+                && bytes
+                    .get(2)
+                    .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+')) =>
+            {
                 (&bytes[..2], Some(&bytes[2..]))
             }
             None => (bytes, None),
@@ -605,6 +614,12 @@ mod tests {
         assert_eq!(read(&["--jobs", "4"]).unwrap(), [jobs("--jobs")]);
         assert!(read(&["-j4", "--jobs=2"]).is_err(), "given twice");
         assert!(read(&["-j"]).is_err(), "no value");
+        for other in ["-jobs", "-jarapp.jar"] {
+            assert_eq!(
+                read(&[other]),
+                Err(ArgError::UnknownOption(other.to_owned()))
+            );
+        }
     }
 
     fn arg(option: CliOption, spelling: &str, value: Value) -> Arg {

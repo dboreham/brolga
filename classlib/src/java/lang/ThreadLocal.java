@@ -33,20 +33,13 @@ import brolga.internal.Threads;
  * drops the entries of ended threads when it fills, so a long-lived instance used by many
  * short-lived threads stays small.
  *
- * <p>An inheritable instance keeps its values in an array on each thread, which a new thread
- * copies, at the index the instance takes when it first stores, and answers the thread that used
- * it last from the same cache. A stored {@code null} is a marker, so a value never set or removed
- * and a stored {@code null} stay apart. Indices are never reused, because nothing tells the
- * library that an instance is gone, so an inheritable instance's values stay until its thread ends.
+ * <p>An inheritable instance holds its values in the table too, also in a program without threads.
+ * Each thread lists, weakly, the inheritable instances it has stored a value in, which is where a
+ * new thread finds what to copy. So a dropped instance is collected with its values.
  */
 public class ThreadLocal<T> extends Object {
     /** What a slot holds for a stored {@code null}. */
     private static final Object NULL = new Object();
-
-    private static int nextIndex;
-
-    /** The index in each thread's array, taken on the first inheritable store; -1 before. */
-    private int index = -1;
 
     /**
      * In a program without threads, this instance's value for the running thread, valid while
@@ -65,9 +58,9 @@ public class ThreadLocal<T> extends Object {
     private Thread lastThread;
 
     /**
-     * In a program with threads, the plain values by thread: a key and its slot side by side, in
-     * a power of two of cells found by thread id with linear probing. A key's slot is null after
-     * {@link #remove}. Null until the first store.
+     * The values by thread: a key and its slot side by side, in a power of two of cells found by
+     * thread id with linear probing. A key's slot is null after {@link #remove}. Null until the
+     * first store, and always for a plain instance in a program without threads.
      */
     private Object[] table;
 
@@ -88,7 +81,7 @@ public class ThreadLocal<T> extends Object {
             if (cachedFor == thread) {
                 return cached;
             }
-            T found = inheritable() ? lookUp(Thread.currentThread()) : initialValue();
+            T found = inheritable() ? fetch(Thread.currentThread()) : initialValue();
             cached = found;
             cachedFor = thread;
             return found;
@@ -97,7 +90,7 @@ public class ThreadLocal<T> extends Object {
         if (current == lastThread) {
             return cached;
         }
-        return inheritable() ? lookUp(current) : fetch(current);
+        return fetch(current);
     }
 
     /** The value of {@code current} from the table, else a new initial value, which it keeps. */
@@ -114,46 +107,23 @@ public class ThreadLocal<T> extends Object {
         return initial;
     }
 
-    private T lookUp(Thread current) {
-        Object[] values = current.locals;
-        if (values != null && index >= 0 && index < values.length) {
-            Object slot = values[index];
-            if (slot != null) {
-                T found = value(slot);
-                if (Threads.cooperative()) {
-                    lastThread = current;
-                    cached = found;
-                }
-                return found;
-            }
-        }
-        T initial = initialValue();
-        store(current, initial);
-        return initial;
-    }
-
     public void set(T value) {
         if (!Threads.cooperative()) {
             if (inheritable()) {
-                store(Thread.currentThread(), value);
+                keep(Thread.currentThread(), value);
             }
             cached = value;
             cachedFor = ShutdownHooks.startedCount() + 1;
             return;
         }
-        Thread current = Thread.currentThread();
-        if (inheritable()) {
-            store(current, value);
-        } else {
-            keep(current, value);
-        }
+        keep(Thread.currentThread(), value);
     }
 
     public void remove() {
-        if (index >= 0) {
-            Object[] values = Thread.currentThread().locals;
-            if (values != null && index < values.length) {
-                values[index] = null;
+        if (table != null) {
+            int at = find(Thread.currentThread());
+            if (at >= 0) {
+                table[at + 1] = null;
             }
         }
         if (!Threads.cooperative()) {
@@ -161,35 +131,29 @@ public class ThreadLocal<T> extends Object {
             cachedFor = 0;
             return;
         }
-        Thread current = Thread.currentThread();
-        int at = find(current);
-        if (at >= 0) {
-            table[at + 1] = null;
-        }
-        if (current == lastThread) {
+        if (Thread.currentThread() == lastThread) {
             lastThread = null;
             cached = null;
         }
     }
 
-    /** Whether a new thread may copy this instance's value, which the thread's array lets it do. */
+    /** Whether a new thread may copy this instance's value. */
     boolean inheritable() {
         return false;
     }
 
-    /** What {@code slot} holds as a value of this instance. */
-    @SuppressWarnings("unchecked")
-    T value(Object slot) {
-        return slot == NULL ? null : (T) slot;
+    /** Records that {@code thread} has a value here, before the table first gets its key. */
+    void list(Thread thread) {
     }
 
     /** The slot for {@code value}. */
-    Object slot(T value) {
+    static Object slot(Object value) {
         return value == null ? NULL : value;
     }
 
+    /** The value {@code slot} holds. */
     @SuppressWarnings("unchecked")
-    private static <S> S unwrap(Object slot) {
+    static <S> S unwrap(Object slot) {
         return slot == NULL ? null : (S) slot;
     }
 
@@ -217,34 +181,58 @@ public class ThreadLocal<T> extends Object {
     }
 
     /** The slot {@code thread} holds in the table, or null when it holds no value. */
-    private Object held(Thread thread) {
+    Object held(Thread thread) {
         int at = find(thread);
         return at < 0 ? null : table[at + 1];
     }
 
-    /**
-     * Stores {@code value} for {@code thread} in the table and makes it the cached one. A full
-     * table is rebuilt first, without the entries of ended threads and removed values.
-     */
+    /** Stores {@code value} for {@code thread} in the table and makes it the cached one. */
     private void keep(Thread thread, T value) {
         int at = find(thread);
         if (at < 0) {
-            if (table == null || (used + 1) * 4 > table.length / 2 * 3) {
-                rebuild();
-            }
-            Object[] cells = table;
-            int mask = cells.length / 2 - 1;
-            int cell = (int) thread.threadId() & mask;
-            while (cells[2 * cell] != null) {
-                cell = (cell + 1) & mask;
-            }
-            cells[2 * cell] = thread;
-            used++;
-            at = 2 * cell;
+            grow();
+            list(thread);
+            at = add(thread);
         }
-        table[at + 1] = value == null ? NULL : value;
+        table[at + 1] = slot(value);
         lastThread = thread;
         cached = value;
+    }
+
+    /** Stores the slot a new thread inherited, which the thread has listed already. */
+    void adopt(Thread thread, Object slot) {
+        grow();
+        int at = add(thread);
+        table[at + 1] = slot;
+    }
+
+    /**
+     * Makes room for one more key. A full table is rebuilt, without the entries of ended threads
+     * and, for a plain instance, of removed values.
+     */
+    private void grow() {
+        if (table == null || (used + 1) * 4 > table.length / 2 * 3) {
+            rebuild();
+        }
+    }
+
+    /** Adds the key {@code thread}, which the table lacks and has room for, and returns its index. */
+    private int add(Thread thread) {
+        Object[] cells = table;
+        int mask = cells.length / 2 - 1;
+        int cell = (int) thread.threadId() & mask;
+        while (cells[2 * cell] != null) {
+            cell = (cell + 1) & mask;
+        }
+        cells[2 * cell] = thread;
+        used++;
+        return 2 * cell;
+    }
+
+    /** Whether a rebuild keeps the entry at {@code i}; an inheritable key stays listed once. */
+    private boolean live(Object[] cells, int i) {
+        return cells[i] != null && (cells[i + 1] != null || inheritable())
+                && ((Thread) cells[i]).isAlive();
     }
 
     /** Moves the live entries into a table at most half full once the next key is added. */
@@ -253,7 +241,7 @@ public class ThreadLocal<T> extends Object {
         int live = 0;
         if (old != null) {
             for (int i = 0; i < old.length; i += 2) {
-                if (old[i] != null && old[i + 1] != null && ((Thread) old[i]).isAlive()) {
+                if (live(old, i)) {
                     live++;
                 }
             }
@@ -267,7 +255,7 @@ public class ThreadLocal<T> extends Object {
         int kept = 0;
         if (old != null) {
             for (int i = 0; i < old.length; i += 2) {
-                if (old[i] != null && old[i + 1] != null && ((Thread) old[i]).isAlive()) {
+                if (live(old, i)) {
                     int cell = (int) ((Thread) old[i]).threadId() & mask;
                     while (fresh[2 * cell] != null) {
                         cell = (cell + 1) & mask;
@@ -282,48 +270,6 @@ public class ThreadLocal<T> extends Object {
         used = kept;
     }
 
-    /**
-     * Stores {@code value} for {@code thread} in its array. It reads the array again, because an
-     * {@link #initialValue} that ran first may have grown it.
-     */
-    private void store(Thread thread, T value) {
-        if (index < 0) {
-            index = nextIndex++;
-        }
-        Object[] values = thread.locals;
-        if (values == null || index >= values.length) {
-            int length = values == null ? 8 : values.length;
-            while (length <= index) {
-                length *= 2;
-            }
-            Object[] grown = new Object[length];
-            if (values != null) {
-                System.arraycopy(values, 0, grown, 0, values.length);
-            }
-            thread.locals = grown;
-            values = grown;
-        }
-        values[index] = slot(value);
-        if (Threads.cooperative()) {
-            lastThread = thread;
-            cached = value;
-        }
-    }
-
-    /**
-     * The values a new thread starts with: the inheritable ones of {@code parent}, each through
-     * its {@code childValue}.
-     */
-    static Object[] inherited(Object[] parent) {
-        Object[] child = parent.clone();
-        for (int i = 0; i < child.length; i++) {
-            if (child[i] != null) {
-                child[i] = ((InheritableThreadLocal.Inherited<?>) child[i]).child();
-            }
-        }
-        return child;
-    }
-
     public static <S> ThreadLocal<S> withInitial(Supplier<? extends S> supplier) {
         Objects.requireNonNull(supplier);
         return new ThreadLocal<>() {
@@ -332,5 +278,17 @@ public class ThreadLocal<T> extends Object {
                 return supplier.get();
             }
         };
+    }
+
+    /**
+     * The inheritable instances a thread lists. {@link InheritableThreadLocal} has the only
+     * implementation, so a program without it links none of this, nor any weak reference.
+     */
+    abstract static class Inheritance {
+        /** What a thread made by {@code parent}, whose list this is, starts with, or null. */
+        abstract Inheritance child(Thread parent);
+
+        /** Gives the instances the values {@code thread} inherited, on its first run. */
+        abstract void start(Thread thread);
     }
 }

@@ -118,7 +118,8 @@ public abstract class TimeZone implements Serializable, Cloneable {
     /** {@code GMT}, a sign, hours and minutes, and seconds when there are any. */
     private static String gmtName(int offsetMillis) {
         int seconds = Math.abs(offsetMillis / 1000);
-        StringBuilder name = new StringBuilder("GMT").append(offsetMillis < 0 ? '-' : '+');
+        // Under a second west of Greenwich is "+" (ZoneSignLimits).
+        StringBuilder name = new StringBuilder("GMT").append(offsetMillis / 1000 < 0 ? '-' : '+');
         twoDigits(name, seconds / 3600).append(':');
         twoDigits(name, seconds / 60 % 60);
         if (seconds % 60 != 0) {

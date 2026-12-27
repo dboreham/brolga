@@ -4,6 +4,8 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Random;
 
+import brolga.internal.SecuritySettings;
+
 /**
  * Random numbers from the kernel's random source. This class buffers nothing and keeps no state from
  * a seed: each call of {@link #nextBytes} and {@link #generateSeed} calls {@code getrandom}, which
@@ -20,12 +22,16 @@ public class SecureRandom extends Random {
     /** The default algorithm's name upper-cased, which decides {@code toString} and reseeding. */
     private final String kind;
 
+    /** What {@code toString} gives for a {@code DRBG} the program configured, or null. */
+    private final String configured;
+
     // Random's constructor passes 0 to setSeed, which overrides see (fixture SecureRandoms).
     @SuppressWarnings("this-escape")
     public SecureRandom() {
         super(0L);
         algorithm = getClass() == SecureRandom.class ? DEFAULT : "unknown";
         kind = "NATIVEPRNG";
+        configured = null;
     }
 
     public SecureRandom(byte[] seed) {
@@ -34,10 +40,11 @@ public class SecureRandom extends Random {
         Objects.requireNonNull(seed);
     }
 
-    private SecureRandom(String algorithm, String kind) {
+    private SecureRandom(String algorithm, String kind, String configured) {
         super(0L);
         this.algorithm = algorithm;
         this.kind = kind;
+        this.configured = configured;
     }
 
     public static SecureRandom getInstance(String algorithm) throws NoSuchAlgorithmException {
@@ -70,7 +77,9 @@ public class SecureRandom extends Random {
     }
 
     public static SecureRandom getInstanceStrong() throws NoSuchAlgorithmException {
-        return getInstance("NativePRNGBlocking");
+        SecuritySettings set = SecuritySettings.current;
+        SecureRandom chosen = set == null ? null : set.strongRandom();
+        return chosen != null ? chosen : getInstance("NativePRNGBlocking");
     }
 
     private static String requireAlgorithm(String algorithm) {
@@ -84,11 +93,15 @@ public class SecureRandom extends Random {
      * The generator of a name, or null. {@code SHA1PRNG} is refused: seeded before its first use it
      * repeats its stream on the JVM, and kernel bytes cannot.
      */
-    private static SecureRandom named(String algorithm) {
+    private static SecureRandom named(String algorithm) throws NoSuchAlgorithmException {
         String kind = algorithm.toUpperCase(Locale.ROOT);
         return switch (kind) {
-            case "NATIVEPRNG", "NATIVEPRNGBLOCKING", "NATIVEPRNGNONBLOCKING", "DRBG" ->
-                    new SecureRandom(algorithm, kind);
+            case "NATIVEPRNG", "NATIVEPRNGBLOCKING", "NATIVEPRNGNONBLOCKING" ->
+                    new SecureRandom(algorithm, kind, null);
+            case "DRBG" -> {
+                SecuritySettings set = SecuritySettings.current;
+                yield new SecureRandom(algorithm, kind, set == null ? null : set.drbg());
+            }
             default -> null;
         };
     }
@@ -102,7 +115,7 @@ public class SecureRandom extends Random {
         return switch (kind) {
             case "NATIVEPRNGBLOCKING" -> "Blocking";
             case "NATIVEPRNGNONBLOCKING" -> "NonBlocking";
-            case "DRBG" -> "Hash_DRBG,SHA-256,128,reseed_only";
+            case "DRBG" -> configured != null ? configured : "Hash_DRBG,SHA-256,128,reseed_only";
             default -> DEFAULT;
         };
     }

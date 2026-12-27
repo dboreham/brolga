@@ -433,8 +433,39 @@ def class_member_names(data):
     return names
 
 
+DECISION_STATUSES = ("Adopted", "Declined", "Dropped", "Superseded")
+
+
+def index_problems(index, records):
+    """What is wrong with the decision index: `index` is its text, `records` the names of the record files."""
+    problems, listed = [], Counter()
+    for line in index.splitlines():
+        link = re.match(r"\| \[(\d{4})\]\(([^)]+)\) \| ", line)
+        if not link:
+            continue
+        listed[link[2]] += 1
+        if link[2] not in records:
+            problems.append(f"decision index: {link[1]} names no record")
+        cells = line.strip("| ").split(" | ")
+        if len(cells) != 3 or not cells[2].startswith(DECISION_STATUSES):
+            problems.append(f"decision index: the row of {link[1]} needs three cells, the last a status")
+    problems += [f"decision index: `{name}` is listed {count} times" for name, count in listed.items() if count > 1]
+    problems += [f"decision index: `{name}` is not listed" for name in sorted(set(records) - set(listed))]
+    return problems
+
+
+def upstream_problems(page):
+    """Rows of `docs/upstream-bugs.md` about an open bug whose "Upstream" cell does not start with a link to a report."""
+    rows = [re.split(r"(?<!\\) \| ", line.strip("| ")) for line in page.partition("## Open")[2].partition("## Fixed")[0].splitlines()
+            if line.startswith("| ")]
+    return [f"upstream bugs: `{row[1][:60]}` has no public report, so it goes to the owner privately" for row in rows[2:]
+            if len(row) != 6 or not re.match(r"\[[^\]]+\]\(https://", row[3])]
+
+
 def check_static_evidence(features):
-    problems = []
+    problems = upstream_problems((REPO / "docs/upstream-bugs.md").read_text())
+    problems += index_problems((DECISIONS / "README.md").read_text(),
+                              {path.name for path in DECISIONS.glob("[0-9]*.md")})
     exported = set((REPO / "tests/status/jdk-packages.txt").read_text().splitlines()[1:])
     if not exported or any(not re.fullmatch(r"[A-Za-z0-9_/]+", package) for package in exported):
         problems.append("JDK package list is empty or malformed")
@@ -1686,6 +1717,16 @@ def selftest():
     changed_fixture = fixture.replace("        exampleFinalization();\n", "", 1)
     found = replacement_example_problems(replacement_rows, page_text, changed_fixture)
     assert any("Finalization: main does not call" in problem for problem in found), found
+    row = "| [0001](0001-a.md) | A sentence | Adopted |"
+    assert index_problems(row, {"0001-a.md"}) == []
+    page = "## Open\n\n| Project | What | Here | Upstream | Status | Checked |\n| --- | --- | --- | --- | --- | --- |\n| X | `a \\| b` | c | {} | Known | d |\n\n## Fixed\n"
+    assert upstream_problems(page.format("[X-1](https://example.org/1), closed")) == []
+    for cell in ("None found", "None found; [X-1](https://example.org/1) is related", ""):
+        assert len(upstream_problems(page.format(cell))) == 1, cell
+    for text, records in [(row, set()), (row, {"0001-a.md", "0002-b.md"}), (f"{row}\n{row}", {"0001-a.md"}),
+                          ("| [0001](0001-a.md) | A sentence |", {"0001-a.md"}),
+                          ("| [0001](0001-a.md) | A sentence | More | Adopted |", {"0001-a.md"})]:
+        assert len(index_problems(text, records)) == 1, text
     print("status selftest: ok")
 
 

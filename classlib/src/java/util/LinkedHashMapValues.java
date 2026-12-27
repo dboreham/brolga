@@ -79,13 +79,17 @@ class LinkedHashMapValues<V> extends AbstractCollection<V> implements SequencedC
     @Override
     public final V removeFirst() {
         HashMap.HashEntry<?, V> e = LinkedHashMap.checkNotNull(reversed ? base.tail : base.head);
-        return base.remove(e.key);
+        var value = e.value;
+        base.removeByKey(e.key);
+        return value;
     }
 
     @Override
     public final V removeLast() {
         HashMap.HashEntry<?, V> e = LinkedHashMap.checkNotNull(reversed ? base.head : base.tail);
-        return base.remove(e.key);
+        var value = e.value;
+        base.removeByKey(e.key);
+        return value;
     }
 
     @Override

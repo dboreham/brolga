@@ -16,6 +16,7 @@ public final class NativeSockets {
 
     /** The {@code errno} values the library tells apart. */
     public static final int EINVAL = 22;
+    public static final int EADDRNOTAVAIL = 99;
     public static final int ECONNRESET = 104;
     public static final int ETIMEDOUT = 110;
     public static final int ECONNREFUSED = 111;
@@ -46,7 +47,10 @@ public final class NativeSockets {
     public static native int connect(
             long socket, byte[] address, int port, int scope, int timeout, boolean virtual);
 
-    /** How many bytes were read, 0 at the end of the stream. {@code length} is not 0. */
+    /**
+     * How many bytes were read, 0 at the end of the stream. With {@code length} 0 it waits until
+     * a read would not, takes nothing and returns 0.
+     */
     public static native int read(
             long socket, byte[] buffer, int offset, int length, int timeout, boolean virtual);
 

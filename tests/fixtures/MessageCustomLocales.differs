@@ -1,0 +1,554 @@
+< default en_US message en_GB dtf_date,YYYY-ww-e: 2020-53-5
+> default en_US message en_GB dtf_date,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default en_US message en_GB dtf_date,a: pm
+> default en_US message en_GB dtf_date,a: PM (documented pm)
+< default en_US message en_GB dtf_time,YYYY-ww-e: 2020-53-5
+> default en_US message en_GB dtf_time,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default en_US message en_GB dtf_time,a: pm
+> default en_US message en_GB dtf_time,a: PM (documented pm)
+< default en_US message en_GB dtf_datetime,YYYY-ww-e: 2020-53-5
+> default en_US message en_GB dtf_datetime,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default en_US message en_GB dtf_datetime,a: pm
+> default en_US message en_GB dtf_datetime,a: PM (documented pm)
+< default en_US message en_GB number: unsupported
+> default en_US message en_GB number: 1,234.5
+< default en_US message en_GB number,integer: unsupported
+> default en_US message en_GB number,integer: 1,234
+< default en_US message en_GB number,percent: unsupported
+> default en_US message en_GB number,percent: 50%
+< default en_US message en_GB number,#,##0.0: unsupported
+> default en_US message en_GB number,#,##0.0: 1,234.5
+< default en_US message en_GB date,MMMM EEEE: unsupported
+> default en_US message en_GB date,MMMM EEEE: December Wednesday
+< default en_US message en_GB time,a YYYY-ww-u: unsupported
+> default en_US message en_GB time,a YYYY-ww-u: pm 1970-01-3
+< default en_US message en_GB list: unsupported
+> default en_US message en_GB list: a, b and c
+< default en_US message en_GB list,or: unsupported
+> default en_US message en_GB list,or: a, b or c
+< default en_US message de_DE dtf_date,B: unsupported
+> default en_US message de_DE dtf_date,B: in the afternoon (documented nachmittags)
+< default en_US message de_DE dtf_date,MMMM: unsupported
+> default en_US message de_DE dtf_date,MMMM: January (documented Januar)
+< default en_US message de_DE dtf_date,MMMMM: unsupported
+> default en_US message de_DE dtf_date,MMMMM: J
+< default en_US message de_DE dtf_date,YYYY-ww-e: 2020-53-5
+> default en_US message de_DE dtf_date,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default en_US message de_DE dtf_date,EEEE: unsupported
+> default en_US message de_DE dtf_date,EEEE: Friday (documented Freitag)
+< default en_US message de_DE dtf_date,a: unsupported
+> default en_US message de_DE dtf_date,a: PM
+< default en_US message de_DE dtf_date: unsupported
+> default en_US message de_DE dtf_date: 01.01.2021
+< default en_US message de_DE dtf_date,short: unsupported
+> default en_US message de_DE dtf_date,short: 01.01.21
+< default en_US message de_DE dtf_date,medium: unsupported
+> default en_US message de_DE dtf_date,medium: 01.01.2021
+< default en_US message de_DE dtf_time,B: unsupported
+> default en_US message de_DE dtf_time,B: in the afternoon (documented nachmittags)
+< default en_US message de_DE dtf_time,MMMM: unsupported
+> default en_US message de_DE dtf_time,MMMM: January (documented Januar)
+< default en_US message de_DE dtf_time,MMMMM: unsupported
+> default en_US message de_DE dtf_time,MMMMM: J
+< default en_US message de_DE dtf_time,YYYY-ww-e: 2020-53-5
+> default en_US message de_DE dtf_time,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default en_US message de_DE dtf_time,EEEE: unsupported
+> default en_US message de_DE dtf_time,EEEE: Friday (documented Freitag)
+< default en_US message de_DE dtf_time,a: unsupported
+> default en_US message de_DE dtf_time,a: PM
+< default en_US message de_DE dtf_time: unsupported
+> default en_US message de_DE dtf_time: 13:04:05
+< default en_US message de_DE dtf_time,short: unsupported
+> default en_US message de_DE dtf_time,short: 13:04
+< default en_US message de_DE dtf_time,medium: unsupported
+> default en_US message de_DE dtf_time,medium: 13:04:05
+< default en_US message de_DE dtf_datetime,B: unsupported
+> default en_US message de_DE dtf_datetime,B: in the afternoon (documented nachmittags)
+< default en_US message de_DE dtf_datetime,MMMM: unsupported
+> default en_US message de_DE dtf_datetime,MMMM: January (documented Januar)
+< default en_US message de_DE dtf_datetime,MMMMM: unsupported
+> default en_US message de_DE dtf_datetime,MMMMM: J
+< default en_US message de_DE dtf_datetime,YYYY-ww-e: 2020-53-5
+> default en_US message de_DE dtf_datetime,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default en_US message de_DE dtf_datetime,EEEE: unsupported
+> default en_US message de_DE dtf_datetime,EEEE: Friday (documented Freitag)
+< default en_US message de_DE dtf_datetime,a: unsupported
+> default en_US message de_DE dtf_datetime,a: PM
+< default en_US message de_DE dtf_datetime: unsupported
+> default en_US message de_DE dtf_datetime: 01.01.2021, 13:04:05
+< default en_US message de_DE dtf_datetime,short: unsupported
+> default en_US message de_DE dtf_datetime,short: 01.01.21, 13:04
+< default en_US message de_DE dtf_datetime,medium: unsupported
+> default en_US message de_DE dtf_datetime,medium: 01.01.2021, 13:04:05
+< default en_US message de_DE number: unsupported
+> default en_US message de_DE number: 1.234,5
+< default en_US message de_DE number,integer: unsupported
+> default en_US message de_DE number,integer: 1.234
+< default en_US message de_DE number,percent: unsupported
+> default en_US message de_DE number,percent: 50 %
+< default en_US message de_DE number,#,##0.0: unsupported
+> default en_US message de_DE number,#,##0.0: 1.234,5
+< default en_US message de_DE date,MMMM EEEE: unsupported
+> default en_US message de_DE date,MMMM EEEE: Dezember Mittwoch
+< default en_US message de_DE time,a YYYY-ww-u: unsupported
+> default en_US message de_DE time,a YYYY-ww-u: PM 1970-01-3
+< default en_US message de_DE list: unsupported
+> default en_US message de_DE list: a, b und c
+< default en_US message de_DE list,or: unsupported
+> default en_US message de_DE list,or: a, b oder c
+< default en_US message  dtf_date,B: PM
+> default en_US message  dtf_date,B: in the afternoon (documented PM)
+< default en_US message  dtf_date,MMMM: Jan
+> default en_US message  dtf_date,MMMM: January (documented Jan)
+< default en_US message  dtf_date,MMMMM: 1
+> default en_US message  dtf_date,MMMMM: J (documented 1)
+< default en_US message  dtf_date,EEEE: Fri
+> default en_US message  dtf_date,EEEE: Friday (documented Fri)
+< default en_US message  dtf_time,B: PM
+> default en_US message  dtf_time,B: in the afternoon (documented PM)
+< default en_US message  dtf_time,MMMM: Jan
+> default en_US message  dtf_time,MMMM: January (documented Jan)
+< default en_US message  dtf_time,MMMMM: 1
+> default en_US message  dtf_time,MMMMM: J (documented 1)
+< default en_US message  dtf_time,EEEE: Fri
+> default en_US message  dtf_time,EEEE: Friday (documented Fri)
+< default en_US message  dtf_datetime,B: PM
+> default en_US message  dtf_datetime,B: in the afternoon (documented PM)
+< default en_US message  dtf_datetime,MMMM: Jan
+> default en_US message  dtf_datetime,MMMM: January (documented Jan)
+< default en_US message  dtf_datetime,MMMMM: 1
+> default en_US message  dtf_datetime,MMMMM: J (documented 1)
+< default en_US message  dtf_datetime,EEEE: Fri
+> default en_US message  dtf_datetime,EEEE: Friday (documented Fri)
+< default en_GB message en_US dtf_date,YYYY-ww-e: 2021-01-6
+> default en_GB message en_US dtf_date,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default en_GB message en_US dtf_date,a: PM
+> default en_GB message en_US dtf_date,a: pm (documented PM)
+< default en_GB message en_US dtf_time,YYYY-ww-e: 2021-01-6
+> default en_GB message en_US dtf_time,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default en_GB message en_US dtf_time,a: PM
+> default en_GB message en_US dtf_time,a: pm (documented PM)
+< default en_GB message en_US dtf_datetime,YYYY-ww-e: 2021-01-6
+> default en_GB message en_US dtf_datetime,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default en_GB message en_US dtf_datetime,a: PM
+> default en_GB message en_US dtf_datetime,a: pm (documented PM)
+< default en_GB message en_GB number: unsupported
+> default en_GB message en_GB number: 1,234.5
+< default en_GB message en_GB number,integer: unsupported
+> default en_GB message en_GB number,integer: 1,234
+< default en_GB message en_GB number,percent: unsupported
+> default en_GB message en_GB number,percent: 50%
+< default en_GB message en_GB number,#,##0.0: unsupported
+> default en_GB message en_GB number,#,##0.0: 1,234.5
+< default en_GB message en_GB date,MMMM EEEE: unsupported
+> default en_GB message en_GB date,MMMM EEEE: December Wednesday
+< default en_GB message en_GB time,a YYYY-ww-u: unsupported
+> default en_GB message en_GB time,a YYYY-ww-u: pm 1970-01-3
+< default en_GB message en_GB list: unsupported
+> default en_GB message en_GB list: a, b and c
+< default en_GB message en_GB list,or: unsupported
+> default en_GB message en_GB list,or: a, b or c
+< default en_GB message de_DE dtf_date,B: unsupported
+> default en_GB message de_DE dtf_date,B: in the afternoon (documented nachmittags)
+< default en_GB message de_DE dtf_date,MMMM: unsupported
+> default en_GB message de_DE dtf_date,MMMM: January (documented Januar)
+< default en_GB message de_DE dtf_date,MMMMM: unsupported
+> default en_GB message de_DE dtf_date,MMMMM: J
+< default en_GB message de_DE dtf_date,EEEE: unsupported
+> default en_GB message de_DE dtf_date,EEEE: Friday (documented Freitag)
+< default en_GB message de_DE dtf_date,a: unsupported
+> default en_GB message de_DE dtf_date,a: pm (documented PM)
+< default en_GB message de_DE dtf_date: unsupported
+> default en_GB message de_DE dtf_date: 01.01.2021
+< default en_GB message de_DE dtf_date,short: unsupported
+> default en_GB message de_DE dtf_date,short: 01.01.21
+< default en_GB message de_DE dtf_date,medium: unsupported
+> default en_GB message de_DE dtf_date,medium: 01.01.2021
+< default en_GB message de_DE dtf_time,B: unsupported
+> default en_GB message de_DE dtf_time,B: in the afternoon (documented nachmittags)
+< default en_GB message de_DE dtf_time,MMMM: unsupported
+> default en_GB message de_DE dtf_time,MMMM: January (documented Januar)
+< default en_GB message de_DE dtf_time,MMMMM: unsupported
+> default en_GB message de_DE dtf_time,MMMMM: J
+< default en_GB message de_DE dtf_time,EEEE: unsupported
+> default en_GB message de_DE dtf_time,EEEE: Friday (documented Freitag)
+< default en_GB message de_DE dtf_time,a: unsupported
+> default en_GB message de_DE dtf_time,a: pm (documented PM)
+< default en_GB message de_DE dtf_time: unsupported
+> default en_GB message de_DE dtf_time: 13:04:05
+< default en_GB message de_DE dtf_time,short: unsupported
+> default en_GB message de_DE dtf_time,short: 13:04
+< default en_GB message de_DE dtf_time,medium: unsupported
+> default en_GB message de_DE dtf_time,medium: 13:04:05
+< default en_GB message de_DE dtf_datetime,B: unsupported
+> default en_GB message de_DE dtf_datetime,B: in the afternoon (documented nachmittags)
+< default en_GB message de_DE dtf_datetime,MMMM: unsupported
+> default en_GB message de_DE dtf_datetime,MMMM: January (documented Januar)
+< default en_GB message de_DE dtf_datetime,MMMMM: unsupported
+> default en_GB message de_DE dtf_datetime,MMMMM: J
+< default en_GB message de_DE dtf_datetime,EEEE: unsupported
+> default en_GB message de_DE dtf_datetime,EEEE: Friday (documented Freitag)
+< default en_GB message de_DE dtf_datetime,a: unsupported
+> default en_GB message de_DE dtf_datetime,a: pm (documented PM)
+< default en_GB message de_DE dtf_datetime: unsupported
+> default en_GB message de_DE dtf_datetime: 01.01.2021, 13:04:05
+< default en_GB message de_DE dtf_datetime,short: unsupported
+> default en_GB message de_DE dtf_datetime,short: 01.01.21, 13:04
+< default en_GB message de_DE dtf_datetime,medium: unsupported
+> default en_GB message de_DE dtf_datetime,medium: 01.01.2021, 13:04:05
+< default en_GB message de_DE number: unsupported
+> default en_GB message de_DE number: 1.234,5
+< default en_GB message de_DE number,integer: unsupported
+> default en_GB message de_DE number,integer: 1.234
+< default en_GB message de_DE number,percent: unsupported
+> default en_GB message de_DE number,percent: 50 %
+< default en_GB message de_DE number,#,##0.0: unsupported
+> default en_GB message de_DE number,#,##0.0: 1.234,5
+< default en_GB message de_DE date,MMMM EEEE: unsupported
+> default en_GB message de_DE date,MMMM EEEE: Dezember Mittwoch
+< default en_GB message de_DE time,a YYYY-ww-u: unsupported
+> default en_GB message de_DE time,a YYYY-ww-u: PM 1970-01-3
+< default en_GB message de_DE list: unsupported
+> default en_GB message de_DE list: a, b und c
+< default en_GB message de_DE list,or: unsupported
+> default en_GB message de_DE list,or: a, b oder c
+< default en_GB message  dtf_date,B: PM
+> default en_GB message  dtf_date,B: in the afternoon (documented PM)
+< default en_GB message  dtf_date,MMMM: Jan
+> default en_GB message  dtf_date,MMMM: January (documented Jan)
+< default en_GB message  dtf_date,MMMMM: 1
+> default en_GB message  dtf_date,MMMMM: J (documented 1)
+< default en_GB message  dtf_date,YYYY-ww-e: 2021-01-6
+> default en_GB message  dtf_date,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default en_GB message  dtf_date,EEEE: Fri
+> default en_GB message  dtf_date,EEEE: Friday (documented Fri)
+< default en_GB message  dtf_date,a: PM
+> default en_GB message  dtf_date,a: pm (documented PM)
+< default en_GB message  dtf_time,B: PM
+> default en_GB message  dtf_time,B: in the afternoon (documented PM)
+< default en_GB message  dtf_time,MMMM: Jan
+> default en_GB message  dtf_time,MMMM: January (documented Jan)
+< default en_GB message  dtf_time,MMMMM: 1
+> default en_GB message  dtf_time,MMMMM: J (documented 1)
+< default en_GB message  dtf_time,YYYY-ww-e: 2021-01-6
+> default en_GB message  dtf_time,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default en_GB message  dtf_time,EEEE: Fri
+> default en_GB message  dtf_time,EEEE: Friday (documented Fri)
+< default en_GB message  dtf_time,a: PM
+> default en_GB message  dtf_time,a: pm (documented PM)
+< default en_GB message  dtf_datetime,B: PM
+> default en_GB message  dtf_datetime,B: in the afternoon (documented PM)
+< default en_GB message  dtf_datetime,MMMM: Jan
+> default en_GB message  dtf_datetime,MMMM: January (documented Jan)
+< default en_GB message  dtf_datetime,MMMMM: 1
+> default en_GB message  dtf_datetime,MMMMM: J (documented 1)
+< default en_GB message  dtf_datetime,YYYY-ww-e: 2021-01-6
+> default en_GB message  dtf_datetime,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default en_GB message  dtf_datetime,EEEE: Fri
+> default en_GB message  dtf_datetime,EEEE: Friday (documented Fri)
+< default en_GB message  dtf_datetime,a: PM
+> default en_GB message  dtf_datetime,a: pm (documented PM)
+< default de_DE message en_US dtf_date,B: in the afternoon
+> default de_DE message en_US dtf_date,B: nachmittags (documented in the afternoon)
+< default de_DE message en_US dtf_date,MMMM: January
+> default de_DE message en_US dtf_date,MMMM: Januar (documented January)
+< default de_DE message en_US dtf_date,YYYY-ww-e: 2021-01-6
+> default de_DE message en_US dtf_date,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default de_DE message en_US dtf_date,EEEE: Friday
+> default de_DE message en_US dtf_date,EEEE: Freitag (documented Friday)
+< default de_DE message en_US dtf_time,B: in the afternoon
+> default de_DE message en_US dtf_time,B: nachmittags (documented in the afternoon)
+< default de_DE message en_US dtf_time,MMMM: January
+> default de_DE message en_US dtf_time,MMMM: Januar (documented January)
+< default de_DE message en_US dtf_time,YYYY-ww-e: 2021-01-6
+> default de_DE message en_US dtf_time,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default de_DE message en_US dtf_time,EEEE: Friday
+> default de_DE message en_US dtf_time,EEEE: Freitag (documented Friday)
+< default de_DE message en_US dtf_datetime,B: in the afternoon
+> default de_DE message en_US dtf_datetime,B: nachmittags (documented in the afternoon)
+< default de_DE message en_US dtf_datetime,MMMM: January
+> default de_DE message en_US dtf_datetime,MMMM: Januar (documented January)
+< default de_DE message en_US dtf_datetime,YYYY-ww-e: 2021-01-6
+> default de_DE message en_US dtf_datetime,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default de_DE message en_US dtf_datetime,EEEE: Friday
+> default de_DE message en_US dtf_datetime,EEEE: Freitag (documented Friday)
+< default de_DE message en_GB dtf_date,B: in the afternoon
+> default de_DE message en_GB dtf_date,B: nachmittags (documented in the afternoon)
+< default de_DE message en_GB dtf_date,MMMM: January
+> default de_DE message en_GB dtf_date,MMMM: Januar (documented January)
+< default de_DE message en_GB dtf_date,EEEE: Friday
+> default de_DE message en_GB dtf_date,EEEE: Freitag (documented Friday)
+< default de_DE message en_GB dtf_date,a: pm
+> default de_DE message en_GB dtf_date,a: PM (documented pm)
+< default de_DE message en_GB dtf_time,B: in the afternoon
+> default de_DE message en_GB dtf_time,B: nachmittags (documented in the afternoon)
+< default de_DE message en_GB dtf_time,MMMM: January
+> default de_DE message en_GB dtf_time,MMMM: Januar (documented January)
+< default de_DE message en_GB dtf_time,EEEE: Friday
+> default de_DE message en_GB dtf_time,EEEE: Freitag (documented Friday)
+< default de_DE message en_GB dtf_time,a: pm
+> default de_DE message en_GB dtf_time,a: PM (documented pm)
+< default de_DE message en_GB dtf_datetime,B: in the afternoon
+> default de_DE message en_GB dtf_datetime,B: nachmittags (documented in the afternoon)
+< default de_DE message en_GB dtf_datetime,MMMM: January
+> default de_DE message en_GB dtf_datetime,MMMM: Januar (documented January)
+< default de_DE message en_GB dtf_datetime,EEEE: Friday
+> default de_DE message en_GB dtf_datetime,EEEE: Freitag (documented Friday)
+< default de_DE message en_GB dtf_datetime,a: pm
+> default de_DE message en_GB dtf_datetime,a: PM (documented pm)
+< default de_DE message en_GB number: unsupported
+> default de_DE message en_GB number: 1,234.5
+< default de_DE message en_GB number,integer: unsupported
+> default de_DE message en_GB number,integer: 1,234
+< default de_DE message en_GB number,percent: unsupported
+> default de_DE message en_GB number,percent: 50%
+< default de_DE message en_GB number,#,##0.0: unsupported
+> default de_DE message en_GB number,#,##0.0: 1,234.5
+< default de_DE message en_GB date,MMMM EEEE: unsupported
+> default de_DE message en_GB date,MMMM EEEE: December Wednesday
+< default de_DE message en_GB time,a YYYY-ww-u: unsupported
+> default de_DE message en_GB time,a YYYY-ww-u: pm 1970-01-3
+< default de_DE message en_GB list: unsupported
+> default de_DE message en_GB list: a, b and c
+< default de_DE message en_GB list,or: unsupported
+> default de_DE message en_GB list,or: a, b or c
+< default de_DE message de_DE dtf_date,B: unsupported
+> default de_DE message de_DE dtf_date,B: nachmittags
+< default de_DE message de_DE dtf_date,MMMM: unsupported
+> default de_DE message de_DE dtf_date,MMMM: Januar
+< default de_DE message de_DE dtf_date,MMMMM: unsupported
+> default de_DE message de_DE dtf_date,MMMMM: J
+< default de_DE message de_DE dtf_date,EEEE: unsupported
+> default de_DE message de_DE dtf_date,EEEE: Freitag
+< default de_DE message de_DE dtf_date,a: unsupported
+> default de_DE message de_DE dtf_date,a: PM
+< default de_DE message de_DE dtf_date: unsupported
+> default de_DE message de_DE dtf_date: 01.01.2021
+< default de_DE message de_DE dtf_date,short: unsupported
+> default de_DE message de_DE dtf_date,short: 01.01.21
+< default de_DE message de_DE dtf_date,medium: unsupported
+> default de_DE message de_DE dtf_date,medium: 01.01.2021
+< default de_DE message de_DE dtf_time,B: unsupported
+> default de_DE message de_DE dtf_time,B: nachmittags
+< default de_DE message de_DE dtf_time,MMMM: unsupported
+> default de_DE message de_DE dtf_time,MMMM: Januar
+< default de_DE message de_DE dtf_time,MMMMM: unsupported
+> default de_DE message de_DE dtf_time,MMMMM: J
+< default de_DE message de_DE dtf_time,EEEE: unsupported
+> default de_DE message de_DE dtf_time,EEEE: Freitag
+< default de_DE message de_DE dtf_time,a: unsupported
+> default de_DE message de_DE dtf_time,a: PM
+< default de_DE message de_DE dtf_time: unsupported
+> default de_DE message de_DE dtf_time: 13:04:05
+< default de_DE message de_DE dtf_time,short: unsupported
+> default de_DE message de_DE dtf_time,short: 13:04
+< default de_DE message de_DE dtf_time,medium: unsupported
+> default de_DE message de_DE dtf_time,medium: 13:04:05
+< default de_DE message de_DE dtf_datetime,B: unsupported
+> default de_DE message de_DE dtf_datetime,B: nachmittags
+< default de_DE message de_DE dtf_datetime,MMMM: unsupported
+> default de_DE message de_DE dtf_datetime,MMMM: Januar
+< default de_DE message de_DE dtf_datetime,MMMMM: unsupported
+> default de_DE message de_DE dtf_datetime,MMMMM: J
+< default de_DE message de_DE dtf_datetime,EEEE: unsupported
+> default de_DE message de_DE dtf_datetime,EEEE: Freitag
+< default de_DE message de_DE dtf_datetime,a: unsupported
+> default de_DE message de_DE dtf_datetime,a: PM
+< default de_DE message de_DE dtf_datetime: unsupported
+> default de_DE message de_DE dtf_datetime: 01.01.2021, 13:04:05
+< default de_DE message de_DE dtf_datetime,short: unsupported
+> default de_DE message de_DE dtf_datetime,short: 01.01.21, 13:04
+< default de_DE message de_DE dtf_datetime,medium: unsupported
+> default de_DE message de_DE dtf_datetime,medium: 01.01.2021, 13:04:05
+< default de_DE message de_DE number: unsupported
+> default de_DE message de_DE number: 1.234,5
+< default de_DE message de_DE number,integer: unsupported
+> default de_DE message de_DE number,integer: 1.234
+< default de_DE message de_DE number,percent: unsupported
+> default de_DE message de_DE number,percent: 50 %
+< default de_DE message de_DE number,#,##0.0: unsupported
+> default de_DE message de_DE number,#,##0.0: 1.234,5
+< default de_DE message de_DE date,MMMM EEEE: unsupported
+> default de_DE message de_DE date,MMMM EEEE: Dezember Mittwoch
+< default de_DE message de_DE time,a YYYY-ww-u: unsupported
+> default de_DE message de_DE time,a YYYY-ww-u: PM 1970-01-3
+< default de_DE message de_DE list: unsupported
+> default de_DE message de_DE list: a, b und c
+< default de_DE message de_DE list,or: unsupported
+> default de_DE message de_DE list,or: a, b oder c
+< default de_DE message  dtf_date,B: PM
+> default de_DE message  dtf_date,B: nachmittags (documented PM)
+< default de_DE message  dtf_date,MMMM: Jan
+> default de_DE message  dtf_date,MMMM: Januar (documented Jan)
+< default de_DE message  dtf_date,MMMMM: 1
+> default de_DE message  dtf_date,MMMMM: J (documented 1)
+< default de_DE message  dtf_date,YYYY-ww-e: 2021-01-6
+> default de_DE message  dtf_date,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default de_DE message  dtf_date,EEEE: Fri
+> default de_DE message  dtf_date,EEEE: Freitag (documented Fri)
+< default de_DE message  dtf_time,B: PM
+> default de_DE message  dtf_time,B: nachmittags (documented PM)
+< default de_DE message  dtf_time,MMMM: Jan
+> default de_DE message  dtf_time,MMMM: Januar (documented Jan)
+< default de_DE message  dtf_time,MMMMM: 1
+> default de_DE message  dtf_time,MMMMM: J (documented 1)
+< default de_DE message  dtf_time,YYYY-ww-e: 2021-01-6
+> default de_DE message  dtf_time,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default de_DE message  dtf_time,EEEE: Fri
+> default de_DE message  dtf_time,EEEE: Freitag (documented Fri)
+< default de_DE message  dtf_datetime,B: PM
+> default de_DE message  dtf_datetime,B: nachmittags (documented PM)
+< default de_DE message  dtf_datetime,MMMM: Jan
+> default de_DE message  dtf_datetime,MMMM: Januar (documented Jan)
+< default de_DE message  dtf_datetime,MMMMM: 1
+> default de_DE message  dtf_datetime,MMMMM: J (documented 1)
+< default de_DE message  dtf_datetime,YYYY-ww-e: 2021-01-6
+> default de_DE message  dtf_datetime,YYYY-ww-e: 2020-53-5 (documented 2021-01-6)
+< default de_DE message  dtf_datetime,EEEE: Fri
+> default de_DE message  dtf_datetime,EEEE: Freitag (documented Fri)
+< default  message en_US dtf_date,B: in the afternoon
+> default  message en_US dtf_date,B: PM (documented in the afternoon)
+< default  message en_US dtf_date,MMMM: January
+> default  message en_US dtf_date,MMMM: Jan (documented January)
+< default  message en_US dtf_date,MMMMM: J
+> default  message en_US dtf_date,MMMMM: 1 (documented J)
+< default  message en_US dtf_date,EEEE: Friday
+> default  message en_US dtf_date,EEEE: Fri (documented Friday)
+< default  message en_US dtf_time,B: in the afternoon
+> default  message en_US dtf_time,B: PM (documented in the afternoon)
+< default  message en_US dtf_time,MMMM: January
+> default  message en_US dtf_time,MMMM: Jan (documented January)
+< default  message en_US dtf_time,MMMMM: J
+> default  message en_US dtf_time,MMMMM: 1 (documented J)
+< default  message en_US dtf_time,EEEE: Friday
+> default  message en_US dtf_time,EEEE: Fri (documented Friday)
+< default  message en_US dtf_datetime,B: in the afternoon
+> default  message en_US dtf_datetime,B: PM (documented in the afternoon)
+< default  message en_US dtf_datetime,MMMM: January
+> default  message en_US dtf_datetime,MMMM: Jan (documented January)
+< default  message en_US dtf_datetime,MMMMM: J
+> default  message en_US dtf_datetime,MMMMM: 1 (documented J)
+< default  message en_US dtf_datetime,EEEE: Friday
+> default  message en_US dtf_datetime,EEEE: Fri (documented Friday)
+< default  message en_GB dtf_date,B: in the afternoon
+> default  message en_GB dtf_date,B: PM (documented in the afternoon)
+< default  message en_GB dtf_date,MMMM: January
+> default  message en_GB dtf_date,MMMM: Jan (documented January)
+< default  message en_GB dtf_date,MMMMM: J
+> default  message en_GB dtf_date,MMMMM: 1 (documented J)
+< default  message en_GB dtf_date,YYYY-ww-e: 2020-53-5
+> default  message en_GB dtf_date,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default  message en_GB dtf_date,EEEE: Friday
+> default  message en_GB dtf_date,EEEE: Fri (documented Friday)
+< default  message en_GB dtf_date,a: pm
+> default  message en_GB dtf_date,a: PM (documented pm)
+< default  message en_GB dtf_time,B: in the afternoon
+> default  message en_GB dtf_time,B: PM (documented in the afternoon)
+< default  message en_GB dtf_time,MMMM: January
+> default  message en_GB dtf_time,MMMM: Jan (documented January)
+< default  message en_GB dtf_time,MMMMM: J
+> default  message en_GB dtf_time,MMMMM: 1 (documented J)
+< default  message en_GB dtf_time,YYYY-ww-e: 2020-53-5
+> default  message en_GB dtf_time,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default  message en_GB dtf_time,EEEE: Friday
+> default  message en_GB dtf_time,EEEE: Fri (documented Friday)
+< default  message en_GB dtf_time,a: pm
+> default  message en_GB dtf_time,a: PM (documented pm)
+< default  message en_GB dtf_datetime,B: in the afternoon
+> default  message en_GB dtf_datetime,B: PM (documented in the afternoon)
+< default  message en_GB dtf_datetime,MMMM: January
+> default  message en_GB dtf_datetime,MMMM: Jan (documented January)
+< default  message en_GB dtf_datetime,MMMMM: J
+> default  message en_GB dtf_datetime,MMMMM: 1 (documented J)
+< default  message en_GB dtf_datetime,YYYY-ww-e: 2020-53-5
+> default  message en_GB dtf_datetime,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default  message en_GB dtf_datetime,EEEE: Friday
+> default  message en_GB dtf_datetime,EEEE: Fri (documented Friday)
+< default  message en_GB dtf_datetime,a: pm
+> default  message en_GB dtf_datetime,a: PM (documented pm)
+< default  message en_GB number: unsupported
+> default  message en_GB number: 1,234.5
+< default  message en_GB number,integer: unsupported
+> default  message en_GB number,integer: 1,234
+< default  message en_GB number,percent: unsupported
+> default  message en_GB number,percent: 50%
+< default  message en_GB number,#,##0.0: unsupported
+> default  message en_GB number,#,##0.0: 1,234.5
+< default  message en_GB date,MMMM EEEE: unsupported
+> default  message en_GB date,MMMM EEEE: December Wednesday
+< default  message en_GB time,a YYYY-ww-u: unsupported
+> default  message en_GB time,a YYYY-ww-u: pm 1970-01-3
+< default  message en_GB list: unsupported
+> default  message en_GB list: a, b and c
+< default  message en_GB list,or: unsupported
+> default  message en_GB list,or: a, b or c
+< default  message de_DE dtf_date,B: unsupported
+> default  message de_DE dtf_date,B: PM (documented nachmittags)
+< default  message de_DE dtf_date,MMMM: unsupported
+> default  message de_DE dtf_date,MMMM: Jan (documented Januar)
+< default  message de_DE dtf_date,MMMMM: unsupported
+> default  message de_DE dtf_date,MMMMM: 1 (documented J)
+< default  message de_DE dtf_date,YYYY-ww-e: 2020-53-5
+> default  message de_DE dtf_date,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default  message de_DE dtf_date,EEEE: unsupported
+> default  message de_DE dtf_date,EEEE: Fri (documented Freitag)
+< default  message de_DE dtf_date,a: unsupported
+> default  message de_DE dtf_date,a: PM
+< default  message de_DE dtf_date: unsupported
+> default  message de_DE dtf_date: 01.01.2021
+< default  message de_DE dtf_date,short: unsupported
+> default  message de_DE dtf_date,short: 01.01.21
+< default  message de_DE dtf_date,medium: unsupported
+> default  message de_DE dtf_date,medium: 01.01.2021
+< default  message de_DE dtf_time,B: unsupported
+> default  message de_DE dtf_time,B: PM (documented nachmittags)
+< default  message de_DE dtf_time,MMMM: unsupported
+> default  message de_DE dtf_time,MMMM: Jan (documented Januar)
+< default  message de_DE dtf_time,MMMMM: unsupported
+> default  message de_DE dtf_time,MMMMM: 1 (documented J)
+< default  message de_DE dtf_time,YYYY-ww-e: 2020-53-5
+> default  message de_DE dtf_time,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default  message de_DE dtf_time,EEEE: unsupported
+> default  message de_DE dtf_time,EEEE: Fri (documented Freitag)
+< default  message de_DE dtf_time,a: unsupported
+> default  message de_DE dtf_time,a: PM
+< default  message de_DE dtf_time: unsupported
+> default  message de_DE dtf_time: 13:04:05
+< default  message de_DE dtf_time,short: unsupported
+> default  message de_DE dtf_time,short: 13:04
+< default  message de_DE dtf_time,medium: unsupported
+> default  message de_DE dtf_time,medium: 13:04:05
+< default  message de_DE dtf_datetime,B: unsupported
+> default  message de_DE dtf_datetime,B: PM (documented nachmittags)
+< default  message de_DE dtf_datetime,MMMM: unsupported
+> default  message de_DE dtf_datetime,MMMM: Jan (documented Januar)
+< default  message de_DE dtf_datetime,MMMMM: unsupported
+> default  message de_DE dtf_datetime,MMMMM: 1 (documented J)
+< default  message de_DE dtf_datetime,YYYY-ww-e: 2020-53-5
+> default  message de_DE dtf_datetime,YYYY-ww-e: 2021-01-6 (documented 2020-53-5)
+< default  message de_DE dtf_datetime,EEEE: unsupported
+> default  message de_DE dtf_datetime,EEEE: Fri (documented Freitag)
+< default  message de_DE dtf_datetime,a: unsupported
+> default  message de_DE dtf_datetime,a: PM
+< default  message de_DE dtf_datetime: unsupported
+> default  message de_DE dtf_datetime: 01.01.2021, 13:04:05
+< default  message de_DE dtf_datetime,short: unsupported
+> default  message de_DE dtf_datetime,short: 01.01.21, 13:04
+< default  message de_DE dtf_datetime,medium: unsupported
+> default  message de_DE dtf_datetime,medium: 01.01.2021, 13:04:05
+< default  message de_DE number: unsupported
+> default  message de_DE number: 1.234,5
+< default  message de_DE number,integer: unsupported
+> default  message de_DE number,integer: 1.234
+< default  message de_DE number,percent: unsupported
+> default  message de_DE number,percent: 50 %
+< default  message de_DE number,#,##0.0: unsupported
+> default  message de_DE number,#,##0.0: 1.234,5
+< default  message de_DE date,MMMM EEEE: unsupported
+> default  message de_DE date,MMMM EEEE: Dezember Mittwoch
+< default  message de_DE time,a YYYY-ww-u: unsupported
+> default  message de_DE time,a YYYY-ww-u: PM 1970-01-3
+< default  message de_DE list: unsupported
+> default  message de_DE list: a, b und c
+< default  message de_DE list,or: unsupported
+> default  message de_DE list,or: a, b oder c

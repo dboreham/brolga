@@ -628,8 +628,11 @@ public class DecimalFormat extends NumberFormat {
         return (DecimalFormatSymbols) symbols.clone();
     }
 
+    // A null changes nothing, by probe (fixture FormatNulls).
     public void setDecimalFormatSymbols(DecimalFormatSymbols newSymbols) {
-        symbols = (DecimalFormatSymbols) newSymbols.clone();
+        if (newSymbols != null) {
+            symbols = (DecimalFormatSymbols) newSymbols.clone();
+        }
     }
 
     public String getPositivePrefix() {
@@ -729,7 +732,6 @@ public class DecimalFormat extends NumberFormat {
     @Override
     public boolean equals(Object obj) {
         return obj instanceof DecimalFormat that
-                // The documentation asks for getClass(); NumberFormat's equals takes a subclass.
                 && getClass() == that.getClass()
                 && super.equals(that)
                 && useExponent == that.useExponent
@@ -799,6 +801,12 @@ public class DecimalFormat extends NumberFormat {
             spans.add(new int[] {begin, end});
         }
 
+        /** By probe, a position is zeroed through its setters before any formatting (fixture FieldPositions). */
+        static void reset(FieldPosition position) {
+            position.setBeginIndex(0);
+            position.setEndIndex(0);
+        }
+
         /** Sets the position to the first span it asks for. */
         void locate(FieldPosition position) {
             Format.Field wanted = position.getFieldAttribute();
@@ -824,6 +832,7 @@ public class DecimalFormat extends NumberFormat {
         // By probe, only a big value stays here. NumberFormat gives any other to format(long, ...)
         // or format(double, ...), which a subclass can override (fixture DecimalFormatCalls).
         if (number instanceof BigDecimal || number instanceof BigInteger big && big.bitLength() >= 64) {
+            Fields.reset(pos);
             Fields fields = new Fields();
             String text = formatObject(number, fields, toAppendTo.length());
             fields.locate(pos);
@@ -849,6 +858,7 @@ public class DecimalFormat extends NumberFormat {
 
     @Override
     public StringBuffer format(double number, StringBuffer result, FieldPosition fieldPosition) {
+        Fields.reset(fieldPosition);
         Fields fields = new Fields();
         String text = formatDouble(number, fields, result.length());
         fields.locate(fieldPosition);
@@ -857,6 +867,7 @@ public class DecimalFormat extends NumberFormat {
 
     @Override
     public StringBuffer format(long number, StringBuffer result, FieldPosition fieldPosition) {
+        Fields.reset(fieldPosition);
         Fields fields = new Fields();
         String text = formatLong(number, fields, result.length());
         fields.locate(fieldPosition);
@@ -890,7 +901,10 @@ public class DecimalFormat extends NumberFormat {
 
     private String formatDouble(double number, Fields fields, int base) {
         if (Double.isNaN(number)) {
-            return symbols.getNaN();
+            // By probe, the NaN symbol counts as the integer field (fixture FieldPositions).
+            String text = symbols.getNaN();
+            fields.add(NumberFormat.Field.INTEGER, base, base + text.length());
+            return text;
         }
         // A call to C can have made arithmetic take a subnormal as zero, which the text must not.
         double product = multiplier == 1 ? number : number * multiplier;

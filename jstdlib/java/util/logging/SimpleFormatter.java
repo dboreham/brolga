@@ -192,7 +192,7 @@ public class SimpleFormatter extends Formatter {
                     text = text.toUpperCase(Locale.ROOT);
                 }
                 if (!layout.isEmpty()) {
-                    text = String.format("%" + layout + "s", text);
+                    text = String.__jrtFormat("%" + layout + "s", text);
                 }
                 out.append(text.replace("%", "%%"));
             } else {
@@ -205,6 +205,7 @@ public class SimpleFormatter extends Formatter {
         if (timeObject) {
             args[0] = checkOnly ? new Object() : zone.dateTime(epochSecond, nano);
         }
-        return String.format(out.toString(), args);
+        // Date-free: the arguments here are text, or the time under a conversion other than %t.
+        return String.__jrtFormat(out.toString(), args);
     }
 }

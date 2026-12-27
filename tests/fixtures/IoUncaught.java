@@ -12,3 +12,5 @@ public class IoUncaught {
         throw failure;
     }
 }
+
+// Ends with an uncaught exception.

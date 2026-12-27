@@ -18,6 +18,8 @@ pub(super) enum ListId {
     Joiners(u32),
     /// Tasks waiting for another task to finish initializing a class.
     ClassInit(InitKey),
+    /// Tasks waiting in `ReferenceQueue.remove`, whatever their queues.
+    QueueWaiters,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

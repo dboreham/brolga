@@ -30,7 +30,7 @@ pub extern "C" fn jrt_native_allocate(size: i64, permanent: i32) -> i64 {
     if size > ASAN_LIMIT {
         return 0;
     }
-    let block = zeroed_block(size);
+    let block = zeroed_block(size, permanent != 0);
     if permanent != 0 && !block.is_null() {
         ignore_leak(block);
     }
@@ -39,10 +39,37 @@ pub extern "C" fn jrt_native_allocate(size: i64, permanent: i32) -> i64 {
 
 /// A block of at least `size` zeroed bytes, or null when the system refuses. `size` is at most
 /// `i64::MAX`.
-fn zeroed_block(size: usize) -> *mut libc::c_void {
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        unused_variables,
+        reason = "only macOS notes the blocks it has to free"
+    )
+)]
+fn zeroed_block(size: usize, permanent: bool) -> *mut libc::c_void {
     let size = size.max(1).next_multiple_of(ALIGNMENT);
+    #[cfg(target_os = "macos")]
+    if crate::platform::has_own_mapping(size) {
+        return crate::platform::mapped_blocks::map(size, permanent);
+    }
     // SAFETY: `calloc` has no preconditions.
     unsafe { libc::calloc(1, size) }
+}
+
+/// Frees a block from [`zeroed_block`].
+///
+/// # Safety
+///
+/// `block` must be such a block, not permanent and not freed before, and nothing may use it
+/// afterwards.
+unsafe fn free_block(block: *mut libc::c_void) {
+    #[cfg(target_os = "macos")]
+    // SAFETY: the caller is done with the block.
+    if unsafe { crate::platform::mapped_blocks::unmap(block) } {
+        return;
+    }
+    // SAFETY: a block without a mapping of its own came from `calloc`.
+    unsafe { libc::free(block) }
 }
 
 /// Frees a block that [`jrt_native_allocate`] returned as not permanent.
@@ -52,8 +79,8 @@ fn zeroed_block(size: usize) -> *mut libc::c_void {
 /// `address` must be such a block, not freed before, and nothing may use it afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn jrt_native_free(address: i64) {
-    // SAFETY: the caller passes a live block from `calloc`.
-    unsafe { libc::free(std::ptr::with_exposed_provenance_mut(address as usize)) }
+    // SAFETY: the caller passes a live block from `zeroed_block`.
+    unsafe { free_block(std::ptr::with_exposed_provenance_mut(address as usize)) }
 }
 
 /// Copies `bytes` bytes from `from` to `to`, as if through a temporary. A `unit` of 2, 4 or 8
@@ -310,16 +337,42 @@ mod tests {
 
     #[test]
     fn a_block_is_zeroed_and_aligned_for_any_primitive() {
-        for size in [0, 1, 7, 8, 9, 4096] {
-            let block = zeroed_block(size);
+        for size in [0, 1, 7, 8, 9, 4096, 3 << 20] {
+            let block = zeroed_block(size, false);
             assert!(!block.is_null());
             assert_eq!(block.addr() % ALIGNMENT, 0);
             for at in 0..size {
                 // SAFETY: the block holds `size` bytes.
                 assert_eq!(unsafe { block.cast::<u8>().add(at).read() }, 0);
             }
-            // SAFETY: the block came from `calloc` and this is its only use.
-            unsafe { libc::free(block) };
+            // SAFETY: the block came from `zeroed_block` and this is its only use.
+            unsafe { free_block(block) };
+        }
+    }
+
+    /// Large blocks may have mappings of their own. Each goes back alone, in any order.
+    #[test]
+    fn large_blocks_are_apart_and_go_back_in_any_order() {
+        let size = 3 << 20;
+        let mut blocks: Vec<_> = (0..5)
+            .map(|_| zeroed_block(size, false).cast::<u8>())
+            .collect();
+        for (mark, &block) in (1..).zip(&blocks) {
+            assert!(!block.is_null());
+            // SAFETY: the block holds `size` bytes.
+            unsafe { ptr::write_bytes(block, mark, size) };
+        }
+        let marks = [1_u8, 2, 3, 4, 5];
+        let mut left: Vec<_> = marks.into_iter().zip(blocks.drain(..)).collect();
+        for next in [2, 0, 2, 1, 0] {
+            let (_, block) = left.remove(next);
+            // SAFETY: the block is live and nothing uses it after this.
+            unsafe { free_block(block.cast()) };
+            for &(mark, block) in &left {
+                // SAFETY: the other blocks are live and hold `size` bytes.
+                let ends = unsafe { (block.read(), block.add(size - 1).read()) };
+                assert_eq!(ends, (mark, mark));
+            }
         }
     }
 

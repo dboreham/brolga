@@ -1,6 +1,6 @@
 # Observable
 
-This library does not have `java.util.Observable` or `Observer`. Both were deprecated in Java 9. Define a listener interface for the events your program sends.
+This library does not have `java.util.Observable` or `Observer`. Both were deprecated in Java 9.
 
 ```java
 interface ChangeListener { void changed(String value); }

@@ -132,6 +132,70 @@ public final class NativeFiles {
      */
     public static native int storedNames(byte[] path, byte[] out);
 
+    /**
+     * {@code path}, an absolute path whose links are resolved, as {@code java.io.File} gives it. On
+     * macOS each name in it is in Unicode Normalization Form C, as on the JVM, whatever form its
+     * folder stores. A name stays as stored where the composed one does not lead to its file, which
+     * happens on volumes with older Unicode tables, such as HFS+ (decision 0077). A name that no
+     * file has is composed. {@code java.nio.file} gives the stored form.
+     *
+     * <p>In a build for Linux the compiler calls {@link #asStored} instead, so that a program there
+     * links none of the tables of {@link Normalization}.
+     */
+    public static String composed(String path) {
+        if (Normalization.nfc(path).equals(path)) {
+            return path;
+        }
+        StringBuilder stored = new StringBuilder();
+        StringBuilder out = new StringBuilder();
+        for (String name : Pieces.of(path, '/')) {
+            out.append(composedIn(stored.toString(), name)).append('/');
+            stored.append(name).append('/');
+        }
+        out.setLength(out.length() - 1);
+        return out.toString();
+    }
+
+    /**
+     * Puts each of {@code names}, which {@code folder} lists, in that form. Returns {@code names},
+     * which can be null.
+     */
+    public static String[] composed(String folder, String[] names) {
+        if (names != null) {
+            String prefix = folder.isEmpty() ? "" : folder + "/";
+            for (int i = 0; i < names.length; i++) {
+                names[i] = composedIn(prefix, names[i]);
+            }
+        }
+        return names;
+    }
+
+    /** {@code name} composed, unless {@code prefix} and that lead to another file or to none. */
+    private static String composedIn(String prefix, String name) {
+        String composed = Normalization.nfc(name);
+        if (composed.equals(name)) {
+            return name;
+        }
+        long[] stored = new long[ATTR_SLOTS];
+        if (attributes(path(prefix + name), 0, stored) < 0) {
+            return composed;
+        }
+        long[] found = new long[ATTR_SLOTS];
+        boolean same = attributes(path(prefix + composed), 0, found) >= 0
+                && found[ATTR_DEVICE] == stored[ATTR_DEVICE] && found[ATTR_INODE] == stored[ATTR_INODE];
+        return same ? composed : name;
+    }
+
+    /** {@code path} as {@code java.io.File} gives it on Linux: in the form the folders store. */
+    static String asStored(String path) {
+        return path;
+    }
+
+    /** {@code names} as {@code java.io.File} gives them on Linux. */
+    static String[] asStored(String folder, String[] names) {
+        return names;
+    }
+
     public static native long openDirectory(byte[] path);
 
     public static native int nextDirectory(long handle, byte[] buf);

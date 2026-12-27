@@ -6,6 +6,13 @@ public class SystemMemoryLimit {
     static Object keep;
     static Object nul;
     static int zero;
+    static int[] one = new int[1];
+    static Object[] strings = new String[1];
+    static Object incompatible = new Object();
+
+    static class Failed {
+        static int value = Integer.parseInt("not a number");
+    }
 
     static void sink(Object o) {
         sink = o;
@@ -26,6 +33,12 @@ public class SystemMemoryLimit {
             System.out.println("after " + ok.length);
         } catch (OutOfMemoryError e) {
             System.out.println("after: OOM");
+        }
+
+        try {
+            sink(Failed.value);
+        } catch (Throwable failure) {
+            // Later uses must report the failed initialization, including on a full heap.
         }
 
         // Memory filled with live objects of shrinking sizes, then implicit exceptions with
@@ -49,13 +62,16 @@ public class SystemMemoryLimit {
         int caught = 0;
         for (int k = 0; k < 400; k++) {
             try {
-                switch (k % 4) {
+                switch (k % 7) {
                     case 0 -> nul.hashCode();
                     case 1 -> sink(new int[1][zero - 1]);
                     case 2 -> sink((Integer) (Object) "s");
-                    default -> sink(1 / zero);
+                    case 3 -> sink(1 / zero);
+                    case 4 -> sink(one[zero + 1]);
+                    case 5 -> strings[zero] = incompatible;
+                    default -> sink(Failed.value);
                 }
-            } catch (RuntimeException | OutOfMemoryError e) {
+            } catch (RuntimeException | OutOfMemoryError | NoClassDefFoundError e) {
                 caught++;
             }
         }

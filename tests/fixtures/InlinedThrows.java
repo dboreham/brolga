@@ -110,3 +110,5 @@ public class InlinedThrows {
         System.out.println(twice(args.length - 1));
     }
 }
+
+// Ends with an uncaught exception.

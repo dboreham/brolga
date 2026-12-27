@@ -2,8 +2,10 @@
 //! modules, `ClassMeta` tables (with Euler-tour subtype intervals and itables placed by slot),
 //! Cranelift GC stack-map safepoint tables, and GC-safe exception unwinding.
 
+mod class_relations;
 mod compilers;
 mod emit;
+mod float_ops;
 mod frame_table;
 mod itable_slots;
 mod jit_module;
@@ -72,6 +74,8 @@ use pliron::{
 
 use self::emit::{CodegenCx, DispatchTrap, EmitCranelift, Host, ModuleCodegenState, ModuleEmitter};
 pub use self::jit_module::JitModule;
+use crate::lowering::ARRAY_RECORDS_SYMBOL;
+use crate::signatures::{self, SignatureTable};
 use crate::{
     CompilerError,
     jrt_dialect::{
@@ -80,8 +84,8 @@ use crate::{
         JrtUncalledMethodOp, JrtUnwindReturnOp,
     },
     layout::{
-        ArrayMetaLayout, ClassLayout, ProgramLayout, RUNTIME_CLASSES, STRING_CLASS, offset_i32,
-        offset_u32,
+        ArrayMetaLayout, ClassLayout, ITableLayout, ProgramLayout, RUNTIME_CLASSES, STRING_CLASS,
+        offset_i32, offset_u32,
     },
     lowering::{JrtFrames, calls::dispatch_slot},
     opt::{ProofChecks, VerifyCodegen},
@@ -112,6 +116,7 @@ const CLASS_META_VTABLE_OFFSET: i32 = offset_i32(offset_of!(ClassMeta, vtable));
 const CLASS_META_ITABLE_OFFSET: i32 = offset_i32(offset_of!(ClassMeta, itable));
 const CLASS_META_ITABLE_LEN_OFFSET: i32 = offset_i32(offset_of!(ClassMeta, itable_len));
 const ITABLE_ENTRY_ID_OFFSET: usize = offset_of!(ITableEntry, interface_id);
+const ITABLE_ENTRY_FIRST_METHOD_OFFSET: usize = offset_of!(ITableEntry, first_method);
 const ITABLE_ENTRY_METHODS_OFFSET: usize = offset_of!(ITableEntry, methods);
 const CLASS_META_FLAGS_OFFSET: i32 = offset_i32(offset_of!(ClassMeta, flags));
 const CLASS_META_EULER_IN_OFFSET: i32 = offset_i32(offset_of!(ClassMeta, euler_in));
@@ -748,6 +753,7 @@ fn emit_to_module<M: Module>(
         },
         dispatch_sites: 0,
         itable_slots: FxHashMap::default(),
+        class_itable: None,
         check_names: FxHashMap::default(),
         internal_funcs: FxHashMap::default(),
         removed_entries: FxHashMap::default(),
@@ -756,6 +762,7 @@ fn emit_to_module<M: Module>(
         continuations,
         frames,
         resource_table,
+        signature_table: None,
         string_globals: Vec::new(),
         init_records: BTreeMap::new(),
     };
@@ -911,6 +918,27 @@ fn emit_to_module<M: Module>(
     } else {
         ClassNames::Binary
     };
+    // What a class declares is emitted only for a program that compiles a method that reports
+    // it, and each half only for its own readers. This lays out the classes it names, so it
+    // comes before the interface slots are assigned.
+    let class_relations = |method, result: &str| {
+        let descriptor = format!("(Ljava/lang/Class;){result}");
+        state.runs(&mangle_method_symbol(
+            CLASS_NAMES_HELPER,
+            method,
+            &descriptor,
+        ))
+    };
+    let wanted = class_relations::Wanted {
+        interfaces: class_relations("getInterfaces", "[Ljava/lang/Class;"),
+        nesting: class_relations("getEnclosingClass", "Ljava/lang/Class;")
+            || class_relations("getDeclaringClass", "Ljava/lang/Class;")
+            || class_relations("isMemberClass", "Z")
+            || class_relations("isLocalClass", "Z")
+            || class_relations("isAnonymousClass", "Z"),
+        names: matches!(class_names, ClassNames::Declared(_)),
+    };
+    let relations = class_relations::collect(metadata, layout, wanted);
     let slots = itable_slots::ItableSlots::assign(layout);
     state.itable_slots = layout
         .interfaces
@@ -920,7 +948,7 @@ fn emit_to_module<M: Module>(
             Some((mangle_class_meta_symbol(name), (il.interface_id, slot)))
         })
         .collect();
-    emit_all_class_metadata(
+    state.class_itable = emit_all_class_metadata(
         module,
         layout,
         &slots,
@@ -930,7 +958,25 @@ fn emit_to_module<M: Module>(
         &mut state.meta_datas,
         proof_checks,
         class_names,
+        &relations,
     )?;
+    // The array records are listed only for a program that makes arrays of a class it is
+    // handed at run time.
+    if state.runs(&mangle_method_symbol(
+        "java/lang/reflect/Array",
+        "allocate",
+        "(Ljava/lang/Class;I)Ljava/lang/Object;",
+    )) {
+        emit_array_records(module, layout, &state.meta_datas)?;
+    }
+    if let Some(table) = &layout.signature_table {
+        state.signature_table = Some(emit_signature_table(
+            module,
+            layout,
+            table,
+            &state.meta_datas,
+        )?);
+    }
     let entries: Vec<(FuncId, String)> = entry_ids
         .into_iter()
         .zip(removed.into_iter().map(|(_, name)| name))
@@ -1309,7 +1355,8 @@ fn emit_all_class_metadata<M: Module>(
     meta_datas: &mut FxHashMap<String, DataId>,
     proof_checks: ProofChecks,
     class_names: ClassNames<'_>,
-) -> Result<(), CompilerError> {
+    relations: &FxHashMap<String, class_relations::Relations>,
+) -> Result<Option<(DataId, usize)>, CompilerError> {
     for cls in layout.laid_out() {
         let linkage = if cls.origin == ClassOrigin::BuiltinCore {
             Linkage::Import
@@ -1327,6 +1374,14 @@ fn emit_all_class_metadata<M: Module>(
             continue;
         }
         let (names, simple_tail) = class_names.of(&cls.class_name);
+        let own = relations
+            .get(&cls.class_name)
+            .map(|own| class_relations::define(module, &cls.meta_symbol, own, meta_datas))
+            .transpose()?;
+        let record = layout
+            .signature_table
+            .as_ref()
+            .map_or(0, |table| signature_record(table, &cls.class_name));
         emit_class_meta(
             module,
             cls,
@@ -1338,6 +1393,8 @@ fn emit_all_class_metadata<M: Module>(
             proof_checks,
             names,
             simple_tail,
+            own,
+            record,
         )?;
     }
 
@@ -1353,7 +1410,51 @@ fn emit_all_class_metadata<M: Module>(
     }
     emit_runtime_class_metas(module, meta_datas)?;
 
-    Ok(())
+    let Some(tables) = layout.class_record_itables() else {
+        return Ok(None);
+    };
+    let placed = slots.place(&tables);
+    // The runtime holds the record, so a slot whose method was removed stays empty. No call
+    // reaches it.
+    let id = emit_itable(
+        module,
+        "jmeta_java_lang_Class",
+        CLASS_CLASS,
+        &placed,
+        true,
+        ptr_ty,
+        table_funcs,
+        runtime_funcs,
+    )?;
+    Ok(Some((id, placed.len())))
+}
+
+/// Emits the table of every array record, laid out by the runtime's `ArrayRecords`.
+fn emit_array_records<M: Module>(
+    module: &mut M,
+    layout: &ProgramLayout,
+    meta_datas: &FxHashMap<String, DataId>,
+) -> Result<(), CompilerError> {
+    let head = size_of::<brolga_rt::reflect_arrays::ArrayRecords>();
+    let mut bytes = vec![0u8; head + layout.array_metas.len() * 8];
+    write_le_u64(
+        &mut bytes,
+        offset_of!(brolga_rt::reflect_arrays::ArrayRecords, count),
+        layout.array_metas.len() as u64,
+    );
+    let mut desc = DataDescription::new();
+    desc.set_align(8);
+    desc.define(bytes.into_boxed_slice());
+    for (index, array) in layout.array_metas.iter().enumerate() {
+        let record = module.declare_data_in_data(meta_datas[&array.meta_symbol], &mut desc);
+        desc.write_data_addr(offset_u32(head + index * 8), record, 0);
+    }
+    let id = module
+        .declare_data(ARRAY_RECORDS_SYMBOL, Linkage::Local, false, false)
+        .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+    module
+        .define_data(id, &desc)
+        .map_err(|e| CompilerError::Codegen(e.to_string()))
 }
 
 /// Symbol of the `RuntimeClassMetas` table that C `main` registers with the runtime.
@@ -1477,6 +1578,8 @@ fn emit_class_meta<M: Module>(
     proof_checks: ProofChecks,
     names: Option<&DeclaredNames>,
     simple_tail: u32,
+    relations: Option<DataId>,
+    signature_record: u32,
 ) -> Result<(), CompilerError> {
     let name_sym = format!("{}_name", cls.meta_symbol);
     let mut name_bytes = cls.class_name.as_bytes().to_vec();
@@ -1540,79 +1643,16 @@ fn emit_class_meta<M: Module>(
     let itable_id = if placed.is_empty() {
         None
     } else {
-        let mut method_table_ids: Vec<Option<DataId>> = Vec::with_capacity(placed.len());
-        for entry in &placed {
-            let Some(entry) = entry else {
-                method_table_ids.push(None);
-                continue;
-            };
-            if entry.methods.is_empty() {
-                method_table_ids.push(None);
-                continue;
-            }
-            let sym = format!("{}_imethods_{}", cls.meta_symbol, entry.interface_id);
-            let id = module
-                .declare_data(&sym, Linkage::Local, false, false)
-                .map_err(|e| CompilerError::Codegen(e.to_string()))?;
-            let mut desc = DataDescription::new();
-            desc.set_align(8);
-            desc.define(vec![0u8; entry.methods.len() * 8].into_boxed_slice());
-            for (slot_idx, method_opt) in entry.methods.iter().enumerate() {
-                let Some((impl_sym, is_runtime)) = method_opt else {
-                    assert!(
-                        cls.is_abstract,
-                        "itable slot {slot_idx} of interface {} in concrete class {} names no \
-                         method or stub",
-                        entry.interface_id, cls.class_name
-                    );
-                    continue;
-                };
-                let func_id = resolve_table_func_id(
-                    module,
-                    table_funcs,
-                    runtime_funcs,
-                    impl_sym,
-                    *is_runtime,
-                    ptr_ty,
-                )?;
-                let fref = module.declare_func_in_data(func_id, &mut desc);
-                desc.write_function_addr(offset_u32(slot_idx * 8), fref);
-            }
-            module
-                .define_data(id, &desc)
-                .map_err(|e| CompilerError::Codegen(e.to_string()))?;
-            method_table_ids.push(Some(id));
-        }
-
-        let sym = format!("{}_itable", cls.meta_symbol);
-        let id = module
-            .declare_data(&sym, Linkage::Local, false, false)
-            .map_err(|e| CompilerError::Codegen(e.to_string()))?;
-        let mut raw = vec![0u8; placed.len() * ITABLE_ENTRY_SIZE];
-        for (i, entry) in placed.iter().enumerate() {
-            write_le_u32(
-                &mut raw,
-                i * ITABLE_ENTRY_SIZE + offset_of!(ITableEntry, interface_id),
-                entry.map_or(ITABLE_HOLE, |e| e.interface_id),
-            );
-        }
-        let mut desc = DataDescription::new();
-        desc.set_align(8);
-        desc.define(raw.into_boxed_slice());
-        for (i, mt_opt) in method_table_ids.into_iter().enumerate() {
-            if let Some(mt_id) = mt_opt {
-                let gv = module.declare_data_in_data(mt_id, &mut desc);
-                desc.write_data_addr(
-                    offset_u32(i * ITABLE_ENTRY_SIZE + offset_of!(ITableEntry, methods)),
-                    gv,
-                    0,
-                );
-            }
-        }
-        module
-            .define_data(id, &desc)
-            .map_err(|e| CompilerError::Codegen(e.to_string()))?;
-        Some(id)
+        Some(emit_itable(
+            module,
+            &cls.meta_symbol,
+            &cls.class_name,
+            &placed,
+            cls.is_abstract,
+            ptr_ty,
+            table_funcs,
+            runtime_funcs,
+        )?)
     };
 
     let mut flags = if cls.is_interface {
@@ -1635,6 +1675,11 @@ fn emit_class_meta<M: Module>(
         &mut bytes,
         offset_of!(ClassMeta, name_len),
         cls.class_name.len() as u64,
+    );
+    write_le_u32(
+        &mut bytes,
+        offset_of!(ClassMeta, elem_size),
+        signature_record,
     );
     write_le_u32(
         &mut bytes,
@@ -1693,11 +1738,189 @@ fn emit_class_meta<M: Module>(
         desc.write_data_addr(offset_u32(offset_of!(ClassMeta, itable)), it_gv, 0);
     }
 
+    if let Some(relations) = relations {
+        let relations_gv = module.declare_data_in_data(relations, &mut desc);
+        desc.write_data_addr(
+            offset_u32(offset_of!(ClassMeta, component_meta)),
+            relations_gv,
+            0,
+        );
+    }
+
     let meta_id = meta_datas[&cls.meta_symbol];
     module
         .define_data(meta_id, &desc)
         .map_err(|e| CompilerError::Codegen(e.to_string()))?;
     Ok(())
+}
+
+const CLASS_CLASS: &str = "java/lang/Class";
+
+/// Emits the table `brolga_rt::signatures` reads, laid out as its module documentation says.
+fn emit_signature_table<M: Module>(
+    module: &mut M,
+    layout: &ProgramLayout,
+    table: &SignatureTable,
+    meta_datas: &FxHashMap<String, DataId>,
+) -> Result<DataId, CompilerError> {
+    let codegen = |e: cranelift_module::ModuleError| CompilerError::Codegen(e.to_string());
+    let id = module
+        .declare_data("jrt_signature_table", Linkage::Local, false, false)
+        .map_err(codegen)?;
+    let header = signatures::HEADER;
+    let mut raw = vec![0; header + 8 * table.references.len()];
+    raw.extend_from_slice(&table.records);
+    let message = signatures::MISSING_ENTRY;
+    for (word, value) in [
+        signature_record(table, CLASS_CLASS),
+        u32::try_from(table.references.len()).expect("classes are counted in 32 bits"),
+        u32::try_from(raw.len()).expect("the table's size was checked"),
+        u32::try_from(message.len()).expect("the message is short"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write_le_u32(&mut raw, 4 * word, value);
+    }
+    raw.extend_from_slice(message);
+    let mut desc = DataDescription::new();
+    desc.set_align(8);
+    desc.define(raw.into_boxed_slice());
+    for (index, name) in table.references.iter().enumerate() {
+        let symbol = if name.starts_with('[') {
+            let array = layout.array(name);
+            &array
+                .expect("a referenced array type is laid out")
+                .meta_symbol
+        } else {
+            let class = layout.laid_out_class(name);
+            &class.expect("a referenced class is laid out").meta_symbol
+        };
+        let value = module.declare_data_in_data(meta_datas[symbol], &mut desc);
+        desc.write_data_addr(offset_u32(header + 8 * index), value, 0);
+    }
+    module.define_data(id, &desc).map_err(codegen)?;
+    Ok(id)
+}
+
+/// What the record of `class` holds in `ClassMeta::elem_size`, which only arrays otherwise use:
+/// 0 for a class the table has no answer for, 1 for one with no record, and otherwise the
+/// record's offset plus 2.
+fn signature_record(table: &SignatureTable, class: &str) -> u32 {
+    match table.classes.get(class) {
+        None => 0,
+        Some(None) => 1,
+        Some(Some(at)) => at.checked_add(2).expect("the table's size was checked"),
+    }
+}
+
+/// Emits the itable of the class `class_name`, whose entries `placed` holds by slot. In a class
+/// that `may_be_empty`, a slot with no method, or with one that was removed, stays empty.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "One table, and the module tables it points into."
+)]
+fn emit_itable<M: Module>(
+    module: &mut M,
+    meta_symbol: &str,
+    class_name: &str,
+    placed: &[Option<&ITableLayout>],
+    may_be_empty: bool,
+    ptr_ty: ClifType,
+    table_funcs: &FxHashMap<&str, FuncId>,
+    runtime_funcs: &mut FxHashMap<String, FuncId>,
+) -> Result<DataId, CompilerError> {
+    let mut method_tables = Vec::with_capacity(placed.len());
+    for entry in placed {
+        let Some(entry) = entry else {
+            method_tables.push(None);
+            continue;
+        };
+        if entry.methods.is_empty() {
+            method_tables.push(None);
+            continue;
+        }
+        let sym = format!("{}_imethods_{}", meta_symbol, entry.interface_id);
+        let id = module
+            .declare_data(&sym, Linkage::Local, false, false)
+            .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+        let mut desc = DataDescription::new();
+        desc.set_align(8);
+        desc.define(vec![0u8; entry.methods.len() * 8].into_boxed_slice());
+        let mut first_method = None;
+        for (slot_idx, method_opt) in entry.methods.iter().enumerate() {
+            let Some((impl_sym, is_runtime)) = method_opt else {
+                assert!(
+                    may_be_empty,
+                    "itable slot {slot_idx} of interface {} in concrete class {} names no \
+                     method or stub",
+                    entry.interface_id, class_name
+                );
+                continue;
+            };
+            // Only the runtime's `Class` record has no entry for a removed method.
+            if class_name == CLASS_CLASS
+                && !is_runtime
+                && !table_funcs.contains_key(impl_sym.as_str())
+            {
+                continue;
+            }
+            let func_id = resolve_table_func_id(
+                module,
+                table_funcs,
+                runtime_funcs,
+                impl_sym,
+                *is_runtime,
+                ptr_ty,
+            )?;
+            let fref = module.declare_func_in_data(func_id, &mut desc);
+            desc.write_function_addr(offset_u32(slot_idx * 8), fref);
+            if slot_idx == 0 {
+                first_method = Some(func_id);
+            }
+        }
+        module
+            .define_data(id, &desc)
+            .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+        method_tables.push(Some((id, first_method)));
+    }
+
+    let sym = format!("{}_itable", meta_symbol);
+    let id = module
+        .declare_data(&sym, Linkage::Local, false, false)
+        .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+    let mut raw = vec![0u8; placed.len() * ITABLE_ENTRY_SIZE];
+    for (i, entry) in placed.iter().enumerate() {
+        write_le_u32(
+            &mut raw,
+            i * ITABLE_ENTRY_SIZE + offset_of!(ITableEntry, interface_id),
+            entry.map_or(ITABLE_HOLE, |e| e.interface_id),
+        );
+    }
+    let mut desc = DataDescription::new();
+    desc.set_align(8);
+    desc.define(raw.into_boxed_slice());
+    for (i, table) in method_tables.into_iter().enumerate() {
+        if let Some((mt_id, first_method)) = table {
+            let gv = module.declare_data_in_data(mt_id, &mut desc);
+            desc.write_data_addr(
+                offset_u32(i * ITABLE_ENTRY_SIZE + offset_of!(ITableEntry, methods)),
+                gv,
+                0,
+            );
+            if let Some(func_id) = first_method {
+                let fref = module.declare_func_in_data(func_id, &mut desc);
+                desc.write_function_addr(
+                    offset_u32(i * ITABLE_ENTRY_SIZE + ITABLE_ENTRY_FIRST_METHOD_OFFSET),
+                    fref,
+                );
+            }
+        }
+    }
+    module
+        .define_data(id, &desc)
+        .map_err(|e| CompilerError::Codegen(e.to_string()))?;
+    Ok(id)
 }
 
 fn resolve_table_func_id<M: Module>(
@@ -3447,6 +3670,7 @@ mod tests {
             dispatch_traps: FxHashMap::default(),
             dispatch_sites: 0,
             itable_slots: FxHashMap::default(),
+            class_itable: None,
             check_names: FxHashMap::default(),
             internal_funcs: FxHashMap::default(),
             removed_entries: FxHashMap::default(),
@@ -3455,6 +3679,7 @@ mod tests {
             continuations: FxHashSet::default(),
             frames: JrtFrames::default(),
             resource_table: None,
+            signature_table: None,
             string_globals: Vec::new(),
             init_records: BTreeMap::new(),
         }

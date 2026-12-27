@@ -116,6 +116,13 @@ public abstract class Calendar implements Serializable, Cloneable, Comparable<Ca
         minimalDaysInFirstWeek = WeekRules.minimalDays(aLocale.getCountry());
     }
 
+    /** The time in the default zone, as {@code %t} reads a {@code long} or a {@code Date}. */
+    public static Calendar __jrtOfMillis(long millis) {
+        Calendar calendar = new GregorianCalendar(TimeZone.getDefault(), Locale.US);
+        calendar.setTimeInMillis(millis);
+        return calendar;
+    }
+
     public static Calendar getInstance() {
         Locale locale = Locale.getDefault(Locale.Category.FORMAT);
         LocaleSupport.requireNoUnicodeKey(locale, "tz", "calendar time zone");

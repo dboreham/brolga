@@ -33,11 +33,11 @@ public class ConcurrentSkipListSet<E> extends AbstractSet<E> implements Navigabl
         map = new SortedRange<>(new SortedEntries<>(comparator));
     }
 
+    // Through addAll(), which a subclass may override (fixture CollectionConstructorCalls).
+    @SuppressWarnings("this-escape")
     public ConcurrentSkipListSet(Collection<? extends E> c) {
         map = new SortedRange<>(new SortedEntries<>(null));
-        for (E e : c) {
-            map.putIfAbsent(e, Boolean.TRUE);
-        }
+        addAll(c);
     }
 
     public ConcurrentSkipListSet(SortedSet<E> s) {

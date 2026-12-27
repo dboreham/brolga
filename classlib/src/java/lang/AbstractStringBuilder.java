@@ -102,101 +102,55 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
     }
 
     public AbstractStringBuilder append(int value) {
-        return insertNumber(length, value, 10);
+        return insertDecimal(length, value);
     }
 
     public AbstractStringBuilder insert(int index, int value) {
         checkOffset(index);
-        return insertNumber(index, value, 10);
-    }
-
-    AbstractStringBuilder insertNumber(int target, int value, int radix) {
-        boolean positive = true;
-        if (value < 0) {
-            positive = false;
-            value = -value;
-        }
-        if (Integer.compareUnsigned(value, radix) < 0) {
-            if (!positive) {
-                insertSpace(target, target + 2);
-                buffer[target++] = '-';
-            } else {
-                insertSpace(target, target + 1);
-            }
-            buffer[target++] = Character.forDigit(value, radix);
-        } else {
-            int pos = 1;
-            int sz = 1;
-            var posLimit = Integer.divideUnsigned(-1, radix);
-            while (Integer.compareUnsigned(pos * radix, value) <= 0) {
-                pos *= radix;
-                ++sz;
-                if (Integer.compareUnsigned(pos, posLimit) > 0) {
-                    break;
-                }
-            }
-            if (!positive) {
-                ++sz;
-            }
-            insertSpace(target, target + sz);
-            if (!positive) {
-                buffer[target++] = '-';
-            }
-            while (pos != 0) {
-                buffer[target++] = Character.forDigit(Integer.divideUnsigned(value, pos), radix);
-                value = Integer.remainderUnsigned(value, pos);
-                pos = Integer.divideUnsigned(pos, radix);
-            }
-        }
-        return this;
+        return insertDecimal(index, value);
     }
 
     public AbstractStringBuilder append(long value) {
-        return insertNumber(length, value, 10);
+        return insertDecimal(length, value);
     }
 
     public AbstractStringBuilder insert(int target, long value) {
         checkOffset(target);
-        return insertNumber(target, value, 10);
+        return insertDecimal(target, value);
     }
 
-    AbstractStringBuilder insertNumber(int target, long value, int radix) {
-        boolean positive = true;
-        if (value < 0) {
-            positive = false;
-            value = -value;
+    // brolgac: the divisors are constants, so no digit costs a division instruction.
+    /** Puts the decimal text of {@code value} at {@code target}, an offset already checked. */
+    private AbstractStringBuilder insertDecimal(int target, long value) {
+        // Zero or less, because the least long has no positive counterpart.
+        long rest = value < 0 ? value : -value;
+        int digits = 1;
+        // The least long has 19 digits, and ten times -10^18 would overflow.
+        for (long bound = -10; digits < 19 && rest <= bound; bound *= 10) {
+            digits++;
         }
-        if (Long.compareUnsigned(value, radix) < 0) {
-            if (!positive) {
-                insertSpace(target, target + 2);
-                buffer[target++] = '-';
-            } else {
-                insertSpace(target, target + 1);
-            }
-            buffer[target++] = Character.forDigit((int) value, radix);
-        } else {
-            int sz = 1;
-            long pos = 1;
-            var posLimit = Long.divideUnsigned(-1, radix);
-            while (Long.compareUnsigned(pos * radix, value) <= 0) {
-                pos *= radix;
-                ++sz;
-                if (Long.compareUnsigned(pos, posLimit) > 0) {
-                    break;
-                }
-            }
-            if (!positive) {
-                ++sz;
-            }
-            insertSpace(target, target + sz);
-            if (!positive) {
-                buffer[target++] = '-';
-            }
-            while (pos != 0) {
-                buffer[target++] = Character.forDigit((int) Long.divideUnsigned(value, pos), radix);
-                value = Long.remainderUnsigned(value, pos);
-                pos = Long.divideUnsigned(pos, radix);
-            }
+        int size = value < 0 ? digits + 1 : digits;
+        int at = target + size;
+        reserve(length + size);
+        if (target < length) {
+            System.arraycopy(buffer, target, buffer, at, length - target);
+        }
+        length += size;
+        char[] into = buffer;
+        while (rest <= -100) {
+            long higher = rest / 100;
+            int pair = (int) (higher * 100 - rest);
+            rest = higher;
+            into[--at] = (char) ('0' + pair % 10);
+            into[--at] = (char) ('0' + pair / 10);
+        }
+        int first = (int) -rest;
+        into[--at] = (char) ('0' + first % 10);
+        if (first >= 10) {
+            into[--at] = (char) ('0' + first / 10);
+        }
+        if (value < 0) {
+            into[--at] = '-';
         }
         return this;
     }
@@ -255,6 +209,11 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
     }
 
     public void ensureCapacity(int capacity) {
+        reserve(capacity);
+    }
+
+    // brolgac: appends come here directly, so StringBuffer does not lock a second time for them.
+    private void reserve(int capacity) {
         if (buffer.length >= capacity) {
             return;
         }
@@ -294,6 +253,11 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
         }
         checkArgumentRange(start, end, s.length());
         ensureCapacity(length + end - start);
+        if (s instanceof String string) {
+            string.getChars(start, end, buffer, length);
+            length += end - start;
+            return this;
+        }
         for (int i = start; i < end; ++i) {
             buffer[length++] = s.charAt(i);
         }
@@ -359,6 +323,11 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
 
     public AbstractStringBuilder append(char[] chars) {
         return append(chars, 0, chars.length);
+    }
+
+    // brolgac: the array the chars are in now, which a bound chars() stream reads on.
+    public char[] __jrtBuffer() {
+        return buffer;
     }
 
     // brolgac: the stream classes behind chars() and codePoints() live in jstdlib.
@@ -427,8 +396,10 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
     }
 
     private void insertSpace(int start, int end) {
-        ensureCapacity(length + end - start);
-        System.arraycopy(buffer, start, buffer, end, length - start);
+        reserve(length + end - start);
+        if (start < length) {
+            System.arraycopy(buffer, start, buffer, end, length - start);
+        }
         length += end - start;
     }
 

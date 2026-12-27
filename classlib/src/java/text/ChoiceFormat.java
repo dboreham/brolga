@@ -22,24 +22,37 @@ package java.text;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Objects;
 import java.util.List;
 
-// brolgac: the constructors call setChoices and applyPattern, which a subclass could override.
-@SuppressWarnings("this-escape")
 public class ChoiceFormat extends NumberFormat {
     private double[] choiceLimits;
     private String[] choiceFormats;
 
+    // brolgac: the constructors call no method a subclass can override, by probe (fixture
+    // ChoiceSubclasses). The program's own choices may hold any message element (see MessageFormat).
     public ChoiceFormat(double[] limits, String[] formats) {
-        setChoices(limits, formats);
+        MessageFormat.keepNewerTypes();
+        choose(limits, formats);
     }
 
     public ChoiceFormat(String template) {
-        applyPattern(template);
+        MessageFormat.keepNewerTypes();
+        read(template);
+    }
+
+    /** brolgac: the choice format of a message pattern's element, which the program did not make. */
+    ChoiceFormat(String template, Void fromMessage) {
+        read(template);
     }
 
     // brolgac: a parser that reads limits with Double.parseDouble and reports the JDK's errors.
     public void applyPattern(String template) {
+        MessageFormat.keepNewerTypes();
+        read(template);
+    }
+
+    private void read(String template) {
         List<Double> limits = new ArrayList<>();
         List<String> formats = new ArrayList<>();
         int length = template.length();
@@ -130,7 +143,8 @@ public class ChoiceFormat extends NumberFormat {
         if (this == object) {
             return true;
         }
-        if (!(object instanceof ChoiceFormat)) {
+        // Nor is a subclass's instance equal to a ChoiceFormat, by probe (fixture MessageLeaks).
+        if (object == null || getClass() != object.getClass()) {
             return false;
         }
         ChoiceFormat choice = (ChoiceFormat) object;
@@ -160,12 +174,13 @@ public class ChoiceFormat extends NumberFormat {
         return choiceFormats[0];
     }
 
+    // brolgac: the arrays are copied in and out, by probe (fixture ChoiceArrays).
     public Object[] getFormats() {
-        return choiceFormats;
+        return choiceFormats.clone();
     }
 
     public double[] getLimits() {
-        return choiceLimits;
+        return choiceLimits.clone();
     }
 
     @Override
@@ -173,7 +188,8 @@ public class ChoiceFormat extends NumberFormat {
         int hashCode = 0;
         for (int i = 0; i < choiceLimits.length; i++) {
             long v = Double.doubleToLongBits(choiceLimits[i]);
-            hashCode += (int) (v ^ (v >>> 32)) + choiceFormats[i].hashCode();
+            // setChoices takes a null text (fixture FormatNulls).
+            hashCode += (int) (v ^ (v >>> 32)) + Objects.hashCode(choiceFormats[i]);
         }
         return hashCode;
     }
@@ -196,17 +212,25 @@ public class ChoiceFormat extends NumberFormat {
         return increment ? nextDouble(value) : previousDouble(value);
     }
 
+    // brolgac: the longest choice, then the first; an empty one never matches. A match of all that
+    // is left ends the search, and no method of the position is called (fixture ChoiceParsing).
     @Override
     public Number parse(String string, ParsePosition position) {
-        int offset = position.getIndex();
-        for (int i = 0; i < choiceFormats.length; i++) {
-            if (string.startsWith(choiceFormats[i], offset)) {
-                position.setIndex(offset + choiceFormats[i].length());
-                return choiceLimits[i];
+        int offset = position.currentPosition;
+        int longest = 0;
+        double limit = Double.NaN;
+        for (int i = 0; i < choiceFormats.length && (longest == 0 || offset + longest < string.length()); i++) {
+            String choice = choiceFormats[i];
+            if (string.startsWith(choice, offset) && choice.length() > longest) {
+                longest = choice.length();
+                limit = choiceLimits[i];
+                position.currentPosition = offset + longest;
             }
         }
-        position.setErrorIndex(offset);
-        return Double.NaN;
+        if (longest == 0) {
+            position.errorIndex = offset;
+        }
+        return limit;
     }
 
     public static final double previousDouble(double value) {
@@ -224,11 +248,16 @@ public class ChoiceFormat extends NumberFormat {
     }
 
     public void setChoices(double[] limits, String[] formats) {
+        MessageFormat.keepNewerTypes();
+        choose(limits, formats);
+    }
+
+    private void choose(double[] limits, String[] formats) {
         if (limits.length != formats.length) {
             throw new IllegalArgumentException("Input arrays must be of the same length.");
         }
-        choiceLimits = limits;
-        choiceFormats = formats;
+        choiceLimits = limits.clone();
+        choiceFormats = formats.clone();
     }
 
     public String toPattern() {

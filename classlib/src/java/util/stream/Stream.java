@@ -33,6 +33,7 @@ import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 import java.util.function.LongConsumer;
 import java.util.function.IntFunction;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToDoubleFunction;
@@ -208,7 +209,7 @@ public interface Stream<T> extends BaseStream<T, Stream<T>> {
 
     static <T> Stream<T> generate(Supplier<? extends T> s) {
         Objects.requireNonNull(s);
-        return new ObjSources.Generate<>(s);
+        return new ObjSources.Generate<>(s, -1);
     }
 
     static <T> Stream<T> concat(Stream<? extends T> a, Stream<? extends T> b) {
@@ -246,7 +247,13 @@ public interface Stream<T> extends BaseStream<T, Stream<T>> {
 
     /** A stream over the list's backing array, with the JVM's modification checks. */
     static <T> Stream<T> __jrtFromArrayList(ArrayList<T> list) {
-        return new ObjSources.OfArrayList<>(list);
+        return new ObjSources.OfArrayList<>(list, list::spliterator, 0, null, null);
+    }
+
+    /** A sublist's stream over the list's backing array, with the sublist's size and change count. */
+    static <T> Stream<T> __jrtFromArrayList(ArrayList<T> list, Supplier<Spliterator<T>> traversal, int from,
+            IntSupplier size, IntSupplier changes) {
+        return new ObjSources.OfArrayList<>(list, traversal, from, size, changes);
     }
 
     /** A stream over the elements an iterator yields, taken from the supplier at the terminal operation. */

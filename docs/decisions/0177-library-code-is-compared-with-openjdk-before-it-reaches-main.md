@@ -10,6 +10,8 @@ Every change reaches `main` through a pull request, and the pull request needs a
 
 A method or a block that reaches a cutoff fails the check. Two ways lead on: it is written again from the documentation and from probes, or a verdict for its exact text is put on `main` with the owner's approval. A judge from another company than the author proposes the verdict. An author never judges their own code.
 
+Verdicts come in a pull request of their own. The check passes it when every commit changes the file with the verdicts alone and each entry is well formed. The owner's approval is what lets it in, because `CODEOWNERS` names the file and GitHub asks for that approval. Verdicts beside any other change fail the check, so nothing is let in by a verdict that its own branch brings. (Until 2026-12-26 every pull request with verdicts failed, and the owner had to bypass the rules to merge one.)
+
 | Code | Cutoff |
 | --- | --- |
 | Method of 100 tokens or more | 55 |

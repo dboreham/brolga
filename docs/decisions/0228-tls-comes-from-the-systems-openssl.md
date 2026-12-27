@@ -48,16 +48,9 @@ A server can leave TLS to a proxy, but a client can't. The JDK brings its own TL
 
 Bouncy Castle's `bctls` jar with its lightweight API, over our sockets.
 
-**It doesn't build yet.** Two small clients on Bouncy Castle 1.87 were checked with `brolgac --check` on `main` at `3abaeb44`. One pins a certificate and the other verifies a chain. Each has the same 7 findings, in 6 of about 7,300 to 7,700 reachable methods, and all come from four missing JDK classes:
+**It works since 0.3.** Four JDK classes were missing when this was decided (#127, #803). On 2026-12-27 two small clients on Bouncy Castle 1.87 were built and run against `openssl s_server`, natively and on OpenJDK 25. One pins a certificate and the other verifies a chain and the host name. Both connected with TLS 1.2 and 1.3, and both refused a wrong pin, an untrusted root and a certificate for another host.
 
-| Missing | Where Bouncy Castle uses it |
-| --- | --- |
-| `java.util.WeakHashMap` (#127) | A cache in `BigIntegers` |
-| `java.security.Permission` (#803) | The superclass of `CryptoServicesPermission` |
-| `java.security.AccessControlException` (#803) | `Properties.isOverrideSet` and `isOverrideSetTo` |
-| `java.security.Security.getProperty` (#803) | `Properties` |
-
-Neither client has been run, here or on a JVM, so that they work is still to be shown.
+The programs are 16.4 and 17.2 MB. They aren't part of the test battery of #849.
 
 With that API **the program has to check the server's certificate itself**. A program that skips the check still connects, to any server. The table-based AES above applies too.
 

@@ -12,3 +12,5 @@ public class IoUncaughtToString {
         throw new Broken();
     }
 }
+
+// Ends with an uncaught exception.

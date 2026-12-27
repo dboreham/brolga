@@ -9,7 +9,7 @@ use ristretto_classfile::{
 
 use super::{
     LOOKUP, METHOD_HANDLES,
-    var_handles::{FACTORY, View},
+    var_handles::{ARRAY_FACTORY, BUFFER_FACTORY, FACTORY, View},
 };
 use crate::{
     FrontendError,
@@ -52,6 +52,11 @@ pub(super) enum Value {
     Order(bool),
     /// What `byteArrayViewVarHandle` with constant arguments returns, and whether it is exact.
     View(View, bool),
+    /// The same for `byteBufferViewVarHandle`.
+    BufferView(View, bool),
+    /// What `arrayElementVarHandle` of a constant array class returns: the descriptor of the
+    /// element type, and whether the handle is exact.
+    Element(String, bool),
 }
 
 /// The arguments of a `VarHandle` lookup that are all constants, and the behaviour asked of the
@@ -378,6 +383,8 @@ fn handle_made(class: &str, name: &str, stack: &[Value]) -> Option<Value> {
                 Some(Value::Found(found))
             }
             Value::View(view, _) => Some(Value::View(*view, exact)),
+            Value::BufferView(view, _) => Some(Value::BufferView(*view, exact)),
+            Value::Element(of, _) => Some(Value::Element(of.clone(), exact)),
             _ => None,
         };
     }
@@ -400,9 +407,9 @@ fn handle_made(class: &str, name: &str, stack: &[Value]) -> Option<Value> {
     })?
 }
 
-/// What a call of `ByteOrder.nativeOrder` or `MethodHandles.byteArrayViewVarHandle` on `stack`
-/// returns, when the constants say.
-fn view_made(
+/// What a call of `ByteOrder.nativeOrder` or of a `MethodHandles` factory of handles of arrays
+/// on `stack` returns, when the constants say.
+fn factory_made(
     cp: &ConstantPool<'_>,
     index: u16,
     stack: &[Value],
@@ -417,7 +424,20 @@ fn view_made(
     if class == BYTE_ORDER && name == "nativeOrder" {
         return Ok(Some(Value::Order(false)));
     }
-    if class != METHOD_HANDLES || name != FACTORY {
+    if class == METHOD_HANDLES && name == ARRAY_FACTORY {
+        let Some(Value::Class(array)) = stack.last() else {
+            return Ok(None);
+        };
+        return Ok(array
+            .strip_prefix('[')
+            .map(|of| Value::Element(of.to_owned(), false)));
+    }
+    let made = match &*name {
+        FACTORY => Value::View,
+        BUFFER_FACTORY => Value::BufferView,
+        _ => return Ok(None),
+    };
+    if class != METHOD_HANDLES {
         return Ok(None);
     }
     let [.., Value::Class(array), Value::Order(big_endian)] = stack else {
@@ -426,7 +446,7 @@ fn view_made(
     Ok(array
         .strip_prefix('[')
         .and_then(|of| View::of(of, *big_endian))
-        .map(|view| Value::View(view, false)))
+        .map(|view| made(view, false)))
 }
 
 /// What `instruction` does to the locals and the stack.
@@ -678,7 +698,7 @@ fn step(
             }
         }
         I::Invokestatic(index) => {
-            let made = view_made(cp, *index, &state.stack)?;
+            let made = factory_made(cp, *index, &state.stack)?;
             let name_and_type = match cp.try_get(*index)? {
                 Constant::InterfaceMethodRef {
                     class_index,

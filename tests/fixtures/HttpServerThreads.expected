@@ -1,0 +1,24 @@
+send, send: done, failed; 200 a=0 b=0 other=0
+send, write: done, done; 200 a=3 b=0 other=0
+send, close of the stream: done, done; 200 a=0 b=0 other=0
+send, close of the exchange: done, done; 200 a=0 b=0 other=0
+send, flush: done, done; 200 a=0 b=0 other=0
+write, send: done, failed; 200 a=16777216 b=0 other=0
+length 0: write, write: done, done; 200 a=16777216 b=16777216 other=0
+length 33554432: write, write: done, done; 200 a=16777216 b=16777216 other=0
+length 0: write, close of the stream: done, done; 200 a=16777216 b=0 other=0
+length 0: write, close of the exchange: done, done; 200 a=16777216 b=0 other=0
+length 0: write, flush: done, done; 200 a=16777216 b=0 other=0
+length 16777216: write, close of the stream: done, done; 200 a=16777216 b=0 other=0
+length 16777216: write, close of the exchange: done, done; 200 a=16777216 b=0 other=0
+length 16777216: write, flush: done, done; 200 a=16777216 b=0 other=0
+close, close: done, done; 200 a=100 b=0 other=0
+nothing sent: close, send: done, failed; no head
+read, read: a=40000 other=0; 200 a=0 b=0 other=0
+read, answer with close: only the body's bytes true; 200 true, then 404 false
+read, answer with keep-alive: only the body's bytes true; 200 true, then 404 true
+refusal, send: failed; 400 answers 1
+length 0: write after a failed flush failed
+length 16777216: write after a failed flush failed
+setHandler by four: 3 refused
+requests beside changes: 300 of 300

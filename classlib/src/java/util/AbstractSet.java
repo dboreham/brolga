@@ -27,7 +27,8 @@ public abstract class AbstractSet<E> extends AbstractCollection<E> implements Se
     @Override
     public boolean removeAll(Collection<?> c) {
         boolean modified = false;
-        if (size() < c.size()) {
+        // With equal sizes, which the documentation leaves open, the set is walked (RemoveAllNull).
+        if (size() <= c.size()) {
             for (Iterator<E> iter = iterator(); iter.hasNext();) {
                 E elem = iter.next();
                 if (c.contains(elem)) {
@@ -59,12 +60,12 @@ public abstract class AbstractSet<E> extends AbstractCollection<E> implements Se
             return false;
         }
 
-        for (Iterator<?> iter = other.iterator(); iter.hasNext();) {
-            if (!contains(iter.next())) {
-                return false;
-            }
+        // An element this set cannot take is one it does not hold (CollectionEqualsForeign).
+        try {
+            return containsAll(other);
+        } catch (ClassCastException | NullPointerException e) {
+            return false;
         }
-        return true;
     }
 
     @Override

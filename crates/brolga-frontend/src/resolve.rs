@@ -532,6 +532,8 @@ mod tests {
             jvm_type: JvmType::Int,
             visibility: Visibility::Public,
             is_final: false,
+            is_volatile: false,
+            is_transient: false,
         }
     }
 

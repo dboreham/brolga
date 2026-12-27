@@ -37,6 +37,15 @@ class UnmodifiableIterator<E> implements Iterator<E> {
         return underlyingIterator.next();
     }
 
+    // The underlying iterator only reads, so it may take the caller's consumer as it is. It is
+    // asked nothing about a null one.
+    @Override
+    @SuppressWarnings("unchecked")
+    public void forEachRemaining(java.util.function.Consumer<? super E> action) {
+        Objects.requireNonNull(action);
+        ((Iterator<E>) underlyingIterator).forEachRemaining(action);
+    }
+
     @Override
     public void remove() {
         throw new UnsupportedOperationException();

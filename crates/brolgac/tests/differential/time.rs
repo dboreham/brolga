@@ -25,6 +25,11 @@ use crate::{
 /// A `Clock` subclass the program moves by hand drives a sliding-window limiter and expiring
 /// entries, and `java.time` reads the same clock.
 #[test]
+fn a_fraction_is_parsed_as_on_openjdk() {
+    assert_fixture_parity_all_modes("FractionParsing", &[]);
+}
+
+#[test]
 fn a_hand_driven_clock_runs_window_and_expiry_logic_like_openjdk() {
     assert_fixture_parity_all_modes("ManualClockWindows", &[]);
 }
@@ -354,6 +359,7 @@ fn java_time_members_after_java_8_match_openjdk() {
         "TimeLaterMembers",
         "TimeDayPeriods",
         "TimeLocalizedBy",
+        "TimeLocalizedByZone",
     ] {
         assert_fixture_parity_all_modes(fixture, &[("TZ", "UTC")]);
     }
@@ -1257,6 +1263,26 @@ fn week_pattern_letters_and_aligned_weeks_match_openjdk() {
     assert_fixture_parity_all_modes("TimeWeekDates", &[]);
 }
 
+#[test]
+fn week_letters_parse_next_to_numbers_like_openjdk() {
+    assert_fixture_parity_all_modes("TimeWeekLetterParsing", &[]);
+}
+
+#[test]
+fn week_letters_format_like_openjdk() {
+    assert_fixture_parity_all_modes("TimeWeekLetterFormatting", &[]);
+}
+
+#[test]
+fn week_letters_on_custom_values_format_like_openjdk() {
+    assert_fixture_parity_all_modes("TimeWeekLetterCustomValues", &[]);
+}
+
+#[test]
+fn wide_numbers_format_like_openjdk() {
+    assert_fixture_parity_all_modes("TimeWideNumbers", &[]);
+}
+
 /// `resolveDate` documents that the day of the week is the next or same one once the weeks are
 /// added, and `WeekFields` that smart mode takes a week 53 into the following year. A JVM counts
 /// the day of the week as days and refuses the week.
@@ -1392,9 +1418,10 @@ fn time_user_temporals_match_openjdk() {
 }
 
 /// Runs a `MessageFormat` fixture under `TZ=America/Los_Angeles` in all three modes, and returns
-/// whether the program links date formatting: whether any `SimpleDateFormat` method survives
-/// reachability, with and without the Java optimizer alike.
-fn message_fixture_links_dates(class_name: &str) -> bool {
+/// which kinds of formatting the program links: whether any `SimpleDateFormat`, `ListFormat`,
+/// `DateTimeFormatter` or `JapaneseDate` method survives reachability, with and without the Java
+/// optimizer alike.
+fn message_fixture_links(class_name: &str) -> [bool; 4] {
     let workdir = TempDir::new().expect("failed to create temp dir");
     compile_java_stages(
         &[vec![fixtures_dir().join(format!("{class_name}.java"))]],
@@ -1412,12 +1439,28 @@ fn message_fixture_links_dates(class_name: &str) -> bool {
         IrText::Keep,
     );
     let links = |artifacts: &CompileArtifacts| {
-        artifacts
-            .java_ir_before_opt()
-            .contains("jm_java_text_SimpleDateFormat_")
+        [
+            "jm_java_text_SimpleDateFormat_",
+            "jm_java_text_ListFormat_",
+            "jm_java_time_format_DateTimeFormatter_",
+            "jm_java_time_chrono_JapaneseDate_",
+        ]
+        .map(|symbol| artifacts.java_ir_before_opt().contains(symbol))
     };
     assert_eq!(links(&unopt), links(&opt), "{class_name}");
     links(&opt)
+}
+
+/// Whether the program links date formatting.
+fn message_fixture_links_dates(class_name: &str) -> bool {
+    message_fixture_links(class_name)[0]
+}
+
+/// `MessageFormat.parse` gives the arguments the JVM gives where one has no text after it or occurs
+/// more than once.
+#[test]
+fn message_format_parses_repeated_arguments_as_on_openjdk() {
+    assert_fixture_parity_all_modes("MessageFormatRepeated", &[]);
 }
 
 /// `MessageFormat` date and time elements, with patterns built at run time: every style and a
@@ -1463,6 +1506,137 @@ fn a_log_message_formats_a_date_argument_like_openjdk() {
     assert!(message_fixture_links_dates("MessageLoggingDate"));
 }
 
+/// `MessageFormat` list and `java.time` elements with patterns built at run time, and constant
+/// ones, including choices the program puts into a message whose own pattern has none.
+#[test]
+fn message_format_list_and_java_time_elements_match_openjdk() {
+    // Printing a date's text fields links no calendar the program does not name.
+    let [_, lists, _, japanese] = message_fixture_links("MessageTypes");
+    assert_eq!([lists, japanese], [true, false]);
+    let [_, lists, ..] = message_fixture_links("MessageTypesConstant");
+    assert!(lists);
+}
+
+/// A program whose patterns name only `date` and `time`, or no such element, links neither
+/// `ListFormat` nor `java.time`'s formatter.
+#[test]
+fn message_patterns_without_the_newer_elements_link_no_list_formatting() {
+    assert_eq!(
+        message_fixture_links("MessageDatesConstant"),
+        [true, false, false, false]
+    );
+    let [_, lists, formatter, _] = message_fixture_links("MessageDateFree");
+    assert_eq!([lists, formatter], [false, false]);
+}
+
+/// Custom zone IDs, the default zone made from them and zone names behave as on the JVM, and
+/// link no regex engine.
+#[test]
+fn the_default_zone_links_no_regex_engine() {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    let class_name = "TimeZoneCustomIds";
+    compile_java_stages(
+        &[vec![fixtures_dir().join(format!("{class_name}.java"))]],
+        workdir.path(),
+    );
+    let (unopt, opt) = assert_class_dir_parity_in(
+        workdir.path(),
+        class_name,
+        &[Invocation {
+            env: &[("TZ", "UTC")],
+            ..Default::default()
+        }],
+        Default::default(),
+        None,
+        IrText::Keep,
+    );
+    for artifacts in [&unopt, &opt] {
+        let ir = artifacts.java_ir_before_opt();
+        assert!(ir.contains("jm_java_util_DefaultZone_"));
+        assert!(!ir.contains("jm_java_util_regex_"));
+    }
+}
+
+/// Every `%t` and `%T` conversion and every kind of argument, with the errors, gives what the JVM
+/// gives.
+#[test]
+fn date_and_time_conversions_match_openjdk() {
+    assert_fixture_parity_all_modes("FormatDates", &[("TZ", "UTC")]);
+}
+
+/// Every method that takes a format string prints dates as on the JVM, as do user streams that
+/// override `format`, a method reference and `SimpleFormatter`.
+#[test]
+fn every_format_method_formats_dates_as_on_openjdk() {
+    assert_fixture_parity_all_modes("FormatDateRoutes", &[("TZ", "UTC")]);
+}
+
+/// Each method that formats uses the default locale that it documents, and an argument that is a
+/// calendar or a date and a `TemporalAccessor` too is read as the first.
+#[test]
+fn format_methods_use_their_documented_default_locale() {
+    assert_fixture_parity_all_modes("FormatDefaultLocale", &[("TZ", "UTC")]);
+}
+
+/// What `format` and `printf` of `PrintStream` and `PrintWriter` ask of a subclass and of the
+/// target below, their lock, closed and failing targets, and what a `Formattable` is given.
+#[test]
+fn format_targets_are_written_as_openjdk_writes_them() {
+    assert_fixture_parity_all_modes("FormatTargets", &[]);
+}
+
+/// Whether a program links the date conversions, and whether it links a default zone.
+fn format_fixture_links(class_name: &str) -> [bool; 2] {
+    let workdir = TempDir::new().expect("failed to create temp dir");
+    compile_java_stages(
+        &[vec![fixtures_dir().join(format!("{class_name}.java"))]],
+        workdir.path(),
+    );
+    let (unopt, opt) = assert_class_dir_parity_in(
+        workdir.path(),
+        class_name,
+        &[Invocation {
+            env: &[("TZ", "UTC")],
+            ..Default::default()
+        }],
+        Default::default(),
+        None,
+        IrText::Keep,
+    );
+    let links = |artifacts: &CompileArtifacts| {
+        [
+            "jm_java_util_CalendarConversions_",
+            "jm_java_util_DefaultZone_",
+        ]
+        .map(|symbol| artifacts.java_ir_before_opt().contains(symbol))
+    };
+    assert_eq!(links(&unopt), links(&opt), "{class_name}");
+    links(&opt)
+}
+
+/// A program whose format strings are all constants without `%t` links no date conversion, though
+/// it boxes longs and logs.
+#[test]
+fn constant_date_free_format_strings_link_no_date_conversions() {
+    assert!(!format_fixture_links("FormatDateFree")[0]);
+}
+
+/// A format known only at run time links the conversions, and no default zone where the program
+/// boxes no `long` and makes no `Date`.
+#[test]
+fn a_run_time_format_without_a_long_or_date_links_no_default_zone() {
+    assert_eq!(
+        format_fixture_links("FormatDateRuntimeNumbers"),
+        [true, false]
+    );
+}
+
+/// A date conversion of a date, a time or an offset links no default zone.
+#[test]
+fn constant_date_conversions_of_a_local_date_or_time_link_no_default_zone() {
+    assert_eq!(format_fixture_links("FormatDateLocalDate"), [true, false]);
+}
+
 #[test]
 fn zone_name_parsing_matches_openjdk() {
     assert_fixture_parity_all_modes("ZoneNameParse", &[("TZ", "UTC")]);
@@ -1471,4 +1645,33 @@ fn zone_name_parsing_matches_openjdk() {
 #[test]
 fn zone_name_offsets_match_openjdk() {
     assert_fixture_parity_all_modes("ZoneNameOffsets", &[("TZ", "UTC")]);
+}
+
+/// Every offset style followed by every kind of element, read back, and what each reads from other texts.
+#[test]
+fn time_offset_patterns_match_openjdk() {
+    assert_fixture_parity_all_modes("TimeOffsetPatterns", &[]);
+}
+
+/// Where a parse fails and what it says: fractions, invalid fields, day periods, quarters and zones.
+#[test]
+fn time_parse_faults_match_openjdk() {
+    assert_fixture_parity_all_modes("TimeParseFaults", &[]);
+}
+
+/// Zone letters and `TimeZone` names for offsets under a second, under a minute and past 100 hours.
+#[test]
+fn zone_sign_limits_match_openjdk() {
+    assert_fixture_parity_all_modes("ZoneSignLimits", &[]);
+}
+
+/// Counts of `B` and `v` letters that no pattern takes, and month names that are null.
+#[test]
+fn pattern_letter_counts_and_null_months_match_openjdk() {
+    assert_fixture_parity_all_modes("PatternLetters", &[]);
+}
+
+#[test]
+fn an_offset_as_the_zone_parses_and_prints_like_openjdk() {
+    assert_fixture_parity_all_modes("OffsetZoneParsing", &[]);
 }

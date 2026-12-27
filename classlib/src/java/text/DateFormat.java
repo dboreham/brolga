@@ -67,7 +67,8 @@ public abstract class DateFormat extends Format {
         if (this == object) {
             return true;
         }
-        if (!(object instanceof DateFormat)) {
+        // brolgac: by class, as documented (fixture FormatEquals).
+        if (object == null || getClass() != object.getClass()) {
             return false;
         }
         DateFormat dateFormat = (DateFormat) object;

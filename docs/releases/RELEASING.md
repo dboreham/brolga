@@ -21,7 +21,7 @@ How a version of `brolgac` is cut. Each step names who does it; "owner" steps pu
 | Version | `brolgac --version`, `[workspace.package]` in `Cargo.toml` | the version being released |
 | Light tier | `just online-checks --fresh` | pass (advisories, licences, every pinned input downloaded again) |
 | Heavy tier | `just verify` on the release commit, without `--base` or `--changed` | every part PASS, no `PASS*` |
-| Memory tests on GitHub | the newest run of the Stress suite on `main` | every job passes |
+| Memory tests on GitHub | a run of the Stress suite on the release commit, which the owner starts by hand on `main` | every job passes |
 | Library recall comparison | `python3 scripts/guards/recalled_code.py legacy-scan --out reports/recalled-release.md` on the release commit, on a build host with network access | exits 0 for the whole library; a reviewer resolves every unjudged place before the tag. The comparison misses short pieces, so the reviewer still asks of each new method which document or probe settled its steps. The JDK archive remains private to the run. |
 | Status page | `just status`, then commit any change to `docs/jdk-differences.md` before the release commit. Run it again on the release commit and copy `target/status/index.html` to `status.html`, which the release attaches | `docs/jdk-differences.md` has the generated tables, and `status.html` is the page with the release counts |
 | Install guide | read `INSTALL.md`, which ships as the archive's `README.md`, against every issue closed since the last release | no gap listed that has since closed; a sentence that names a known difference is wrong once its issue is closed |
@@ -34,7 +34,7 @@ How a version of `brolgac` is cut. Each step names who does it; "owner" steps pu
 | Public surface | `python3 scripts/guards/public_surface.py compiler --release` | no entry of `tests/public-surface.toml` is pending: the owner has agreed to each one, or it is gone |
 | Known defects | every open issue that describes wrong behaviour of the code being released, from the tracker and from any review still running | each one is fixed, or named in `docs/known-issues.md`, which the notes link, with what a user should avoid; the owner sees the list, with a hold or ship call for each, before the tag |
 | Dependencies are current | `python3 scripts/outdated.py` (network), and the newest Rust release against `rust-toolchain.toml`; before the last full run | every direct dependency at its latest stable release, or an issue that says why not. An upgrade of Cranelift or Rust is a change of its own, with run times and compile time measured before and after |
-| Bugs in other projects | every open row of `docs/upstream-bugs.md`, against the tracker it links | each row has the current status and today's date; a fix that is out in a release has an issue for the upgrade |
+| Bugs in other projects | every open row of `docs/upstream-bugs.md` and of the owner's private list, against the tracker | each row has the current status and today's date; a fix that is out in a release has an issue for the upgrade |
 | Records after the release commit | `python3 scripts/status.py --check-evidence` | holds, also for a commit that changes only records |
 
 ## The release audit

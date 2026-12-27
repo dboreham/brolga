@@ -2,11 +2,13 @@
 //! generated here whose `invoke` is an ordinary call of its target, so every analysis sees a
 //! call through a handle as the call it is.
 //!
-//! For each class that a lookup site names, [`plan`] generates a class with a `findStatic` and a
-//! `findVirtual` that compare the name and type with the class's members, and the lifter sends
-//! the site there. A site whose name is a constant gets a class that holds only the members of
-//! that name, and of that type if it is a constant too. A match whose type some `invokeExact` has, itself or once
-//! `bindTo` has bound its leading references, gets a handle class that implements the
+//! A lookup whose class, name and type are all constants gets a generated method that holds its
+//! answer: a new handle, or the throw. For each class that another lookup site names, [`plan`]
+//! generates a class with a `findStatic` and a `findVirtual` that compare the name and type with
+//! the class's members, and the lifter sends the site there. A site whose name is a constant gets
+//! a class that holds only the members of that name, and of that type if it is a constant too.
+//! A match whose type some `invokeExact` has, itself or once `bindTo` has bound its leading
+//! references, gets a handle class that implements the
 //! [`invoker_name`] interface of that type. Any other match gets a handle that has a type and no
 //! code. What is generated and never reached is never lifted.
 //!
@@ -18,8 +20,24 @@ pub(crate) mod classes;
 pub(crate) mod flow;
 mod generate;
 mod lookup_tests;
+pub(crate) mod updaters;
 pub(crate) mod var_handles;
-pub use var_handles::is_search_class;
+
+/// The generated query guarding access paths that require an exact handle.
+pub const EXACT_HANDLES_QUERY_CLASS: &str = "brolga/internal/ExactHandlesQuery";
+/// The method of [`EXACT_HANDLES_QUERY_CLASS`] answered by program reachability.
+pub const EXACT_HANDLES_QUERY_METHOD: &str = "possible";
+
+/// Whether `owner` answers a lookup, of a `VarHandle` or an atomic field updater, that searches
+/// for its field at run time.
+pub fn is_search_class(owner: &str) -> bool {
+    var_handles::is_search_class(owner) || is_updater_search_class(owner)
+}
+
+/// Whether `owner` answers a `newUpdater` call that searches for its field at run time.
+pub fn is_updater_search_class(owner: &str) -> bool {
+    updaters::is_search_class(owner)
+}
 
 use rustc_hash::FxHashMap;
 use std::{collections::BTreeSet, sync::LazyLock};
@@ -45,6 +63,7 @@ pub(crate) const FIND_VIRTUAL: &str = "findVirtual";
 pub(crate) const INVOKE: &str = "invoke";
 const INVOKE_EXACT: &str = "invokeExact";
 const LINKER: &str = "java/lang/foreign/Linker";
+const MEMORY_SEGMENT: &str = "java/lang/foreign/MemorySegment";
 const OBJECT: &str = "java/lang/Object";
 
 /// The descriptor of `Lookup.findStatic` and `findVirtual`.
@@ -64,6 +83,9 @@ const CHOOSER_PREFIX: &str = "brolga/internal/AnyLookup$";
 /// The same two for the sites whose name is a constant, each followed by a number.
 const NAMED_LOOKUP_PREFIX: &str = "brolga/internal/NamedLookup$";
 const NAMED_CHOOSER_PREFIX: &str = "brolga/internal/NamedChooser$";
+
+/// The class of one lookup whose class, name and type are all constants, followed by a number.
+const CONSTANT_LOOKUP_PREFIX: &str = "brolga/internal/ConstantLookup$";
 
 /// The public and protected methods and fields of the JDK's classes that our library lacks, one per line:
 /// class, name, descriptor, `static` or `virtual`, and `public` or `protected`. `jdk_members_are_current` in brolgac keeps it.
@@ -206,7 +228,10 @@ pub(crate) struct Sites {
     pub(crate) lookups: FxHashMap<Site, String>,
     pub(crate) var_finds: FxHashMap<Site, var_handles::Find>,
     pub(crate) var_accesses: FxHashMap<Site, var_handles::Access>,
+    pub(crate) updater_finds: FxHashMap<Site, var_handles::Find>,
     pub(crate) view_factory: Option<String>,
+    pub(crate) array_factory: Option<String>,
+    pub(crate) buffer_factory: Option<String>,
 }
 
 /// The constants a lookup site names its member by.
@@ -221,10 +246,14 @@ pub(crate) struct Named {
 #[derive(Debug)]
 pub(crate) struct Lookup {
     pub(crate) site: Site,
+    /// `findStatic` or `findVirtual`.
+    pub(crate) find: String,
     /// The classes it may look in.
     pub(crate) classes: BTreeSet<String>,
     /// What it looks for, unless its name is computed.
     pub(crate) named: Option<Named>,
+    /// Whether the class is a literal at the site, and not one that callers pass.
+    pub(crate) literal: bool,
 }
 
 /// What a program that looks methods up or makes callbacks adds.
@@ -350,6 +379,48 @@ fn method_references(cf: &ClassFile) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// Checks that the method handle and `VarHandle` analyses can read the code of `cf`. They read
+/// every class of a program that uses those types, whether or not anything uses the class.
+pub fn check_planned_code(cf: &ClassFile) -> Result<(), FrontendError> {
+    let cp = &cf.constant_pool;
+    var_handles::check_stores(cf)?;
+    // Only a class that calls a method of one of the two types has a site whose stack is
+    // followed. Most classes name `Lookup` for their lambdas without calling it.
+    let calls = cp.iter().any(|constant| {
+        let (Constant::MethodRef { class_index, .. }
+        | Constant::InterfaceMethodRef { class_index, .. }) = constant
+        else {
+            return false;
+        };
+        cp.try_get_class(*class_index).is_ok_and(|class| {
+            let class = class.as_bytes();
+            class == LOOKUP.as_bytes() || class == var_handles::VAR_HANDLE.as_bytes()
+        })
+    });
+    if !calls {
+        return Ok(());
+    }
+    for body in bodies(cf)? {
+        var_handles::check_sites(&body)?;
+        let finds: Vec<usize> = body
+            .instructions
+            .iter()
+            .enumerate()
+            .filter(|(_, instruction)| {
+                body.invoked(instruction)
+                    .is_some_and(|(class, name, descriptor)| {
+                        is_find(&class, &name) && descriptor == FIND_DESCRIPTOR
+                    })
+            })
+            .map(|(at, _)| at)
+            .collect();
+        if !finds.is_empty() {
+            body.stacks_before(&finds)?;
+        }
+    }
+    Ok(())
+}
+
 /// The written name of a method that the compiler answers where it is called, so that a method
 /// reference to it has nothing to run.
 pub(crate) fn answered_at_call(class: &str, name: &str) -> Option<&'static str> {
@@ -359,6 +430,9 @@ pub(crate) fn answered_at_call(class: &str, name: &str) -> Option<&'static str> 
         (LOOKUP, FIND_VIRTUAL) => "Lookup.findVirtual",
         (LOOKUP, "findVarHandle") => "Lookup.findVarHandle",
         (LOOKUP, "findStaticVarHandle") => "Lookup.findStaticVarHandle",
+        (updaters::INTEGER, updaters::NEW_UPDATER) => "AtomicIntegerFieldUpdater.newUpdater",
+        (updaters::LONG, updaters::NEW_UPDATER) => "AtomicLongFieldUpdater.newUpdater",
+        (updaters::REFERENCE, updaters::NEW_UPDATER) => "AtomicReferenceFieldUpdater.newUpdater",
         _ => return None,
     })
 }
@@ -541,7 +615,7 @@ fn passed_to(
 
 /// Whether some `invokeExact` has the type of a handle of `helper`: its type as it is, or, in a
 /// program that calls `bindTo`, without some leading references. C can also call a handle whose
-/// leading references are bound and whose type has primitives only.
+/// leading references are bound and whose type has only primitives and segments.
 fn handle_can_call(
     called: &BTreeSet<String>,
     binds: bool,
@@ -555,11 +629,14 @@ fn handle_can_call(
         params.insert(0, JvmType::Reference(helper.class.clone()));
     }
     let primitive = |ty: &JvmType| !matches!(ty, JvmType::Reference(_));
+    let passable = |ty: &JvmType| {
+        primitive(ty) || matches!(ty, JvmType::Reference(name) if name == MEMORY_SEGMENT)
+    };
     let references = params.iter().take_while(|p| !primitive(p)).count();
     if upcalls
         && binds
-        && params[references..].iter().all(primitive)
-        && helper_type.return_type.as_ref().is_none_or(primitive)
+        && params[references..].iter().all(passable)
+        && helper_type.return_type.as_ref().is_none_or(passable)
     {
         return Ok(true);
     }
@@ -655,6 +732,7 @@ pub(crate) fn plan(class_files: &[ClassFile], facts: &[ClassFacts]) -> Result<Pl
             let class = stack
                 .as_ref()
                 .and_then(|stack| stack.len().checked_sub(3).map(|at| &stack[at]));
+            let literal = matches!(class, Some(flow::Value::Class(_)));
             let named = match class {
                 Some(flow::Value::Class(class)) => Some(BTreeSet::from([class.clone()])),
                 Some(&flow::Value::Param(slot)) => {
@@ -693,6 +771,7 @@ pub(crate) fn plan(class_files: &[ClassFile], facts: &[ClassFacts]) -> Result<Pl
                 },
                 find,
                 named,
+                literal,
             ));
         }
     }
@@ -703,7 +782,7 @@ pub(crate) fn plan(class_files: &[ClassFile], facts: &[ClassFacts]) -> Result<Pl
         let found = sites
             .iter()
             .zip(&members)
-            .any(|((_, _, named), (name, of_type))| {
+            .any(|((_, _, named, _), (name, of_type))| {
                 name.as_ref().is_none_or(|name| *name == helper.name)
                     && of_type.as_ref().is_none_or(|of| *of == helper.descriptor)
                     && named
@@ -719,12 +798,16 @@ pub(crate) fn plan(class_files: &[ClassFile], facts: &[ClassFacts]) -> Result<Pl
         .zip(members)
         .enumerate()
         .filter(|(at, _)| !unnamed.contains(at))
-        .map(|(_, ((site, _, classes), (name, descriptor)))| Lookup {
-            site,
-            classes,
-            named: name.map(|name| Named { name, descriptor }),
-        })
+        .map(
+            |(_, ((site, find, classes, literal), (name, descriptor)))| Lookup {
+                site,
+                find,
+                classes,
+                literal,
+                named: name.map(|name| Named { name, descriptor }),
+            },
+        )
         .collect();
     lookups.sort_by(|a, b| a.site.cmp(&b.site));
-    generate::generate(&program, facts, &called, upcalls, &lookup_classes, lookups)
+    generate::generate(facts, &called, upcalls, &lookup_classes, lookups)
 }

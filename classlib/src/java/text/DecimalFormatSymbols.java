@@ -73,7 +73,8 @@ public class DecimalFormatSymbols implements Cloneable, java.io.Serializable {
         minusSign = LocaleData.MINUS_SIGN;
         monetaryDecimalSeparator = LocaleData.DECIMAL_SEPARATOR;
         monetaryGroupingSeparator = LocaleData.GROUPING_SEPARATOR;
-        exponentSeparator = LocaleData.EXPONENT_SEPARATOR;
+        String regional = LocaleSupport.regionExponent(locale);
+        exponentSeparator = regional == null ? LocaleData.EXPONENT_SEPARATOR : regional;
         if (!locale.getCountry().equals("US")) {
             selectCurrency("XXX");
             return;

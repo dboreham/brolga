@@ -119,24 +119,27 @@ public class InlineArrayAlloc {
     static int checkByteBoundaries() {
         // Both sides of each slab boundary with the GC and array headers included.
         int[] lens = new int[] {
-            0, 1, 3, 7, 8, 9, 15, 16, 17, 23, 24, 25, 39, 40, 41, 71, 72, 73, 103, 104, 105,
-            167, 168, 169, 231, 232, 233, 487, 488, 489, 999, 1000, 1001, 4072, 4073
+            0, 1, 3, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 39, 40, 41, 55, 56, 57, 71, 72,
+            73, 103, 104, 105, 111, 112, 113, 167, 168, 169, 231, 232, 233, 247, 248, 249, 487,
+            488, 489, 495, 496, 497, 999, 1000, 1001, 2023, 2024, 2025, 4072, 4073
         };
         int errors = 0;
         for (int k = 0; k < lens.length; k++) {
             int n = lens[k];
             byte[] a = new byte[n];
-            if (a.length != n) {
+            boolean[] z = new boolean[n];
+            if (a.length != n || z.length != n) {
                 errors++;
             }
             for (int i = 0; i < n; i++) {
-                if (a[i] != 0) {
+                if (a[i] != 0 || z[i]) {
                     errors++;
                 }
                 a[i] = (byte) ((i * 7 + n) & 0x7F);
+                z[i] = (i & 1) == 0;
             }
             for (int i = 0; i < n; i++) {
-                if (a[i] != (byte) ((i * 7 + n) & 0x7F)) {
+                if (a[i] != (byte) ((i * 7 + n) & 0x7F) || z[i] != ((i & 1) == 0)) {
                     errors++;
                 }
             }
@@ -148,7 +151,9 @@ public class InlineArrayAlloc {
         int errors = 0;
 
         int[] charLens = new int[] {
-            0, 1, 3, 4, 5, 12, 13, 20, 21, 36, 37, 52, 53, 84, 85, 116, 117, 244, 245, 500, 501
+            0, 1, 3, 4, 5, 7, 8, 9, 12, 13, 15, 16, 17, 20, 21, 27, 28, 29, 36, 37, 52, 53, 55, 56,
+            57, 84, 85, 116, 117, 123, 124, 125, 244, 245, 247, 248, 249, 500, 501, 1011, 1012,
+            1013
         };
         for (int k = 0; k < charLens.length; k++) {
             int n = charLens[k];
@@ -170,7 +175,8 @@ public class InlineArrayAlloc {
         }
 
         int[] intLens = new int[] {
-            0, 1, 2, 3, 6, 7, 10, 11, 18, 19, 26, 27, 42, 43, 58, 59, 122, 123, 250, 251
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 18, 19, 26, 27, 28, 29, 42, 43, 58,
+            59, 61, 62, 63, 122, 123, 124, 125, 250, 251, 505, 506, 507
         };
         for (int k = 0; k < intLens.length; k++) {
             int n = intLens[k];
@@ -192,7 +198,8 @@ public class InlineArrayAlloc {
         }
 
         int[] wideLens = new int[] {
-            0, 1, 2, 3, 4, 5, 6, 9, 10, 13, 14, 21, 22, 29, 30, 61, 62, 125, 126
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 21, 22, 29, 30, 31, 32, 61, 62, 63, 125,
+            126, 252, 253, 254
         };
         for (int k = 0; k < wideLens.length; k++) {
             int n = wideLens[k];

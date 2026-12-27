@@ -50,7 +50,11 @@ import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import brolga.internal.Threads;
 import brolga.internal.StartupProperties;
 
 public class Properties extends Hashtable<Object, Object> {
@@ -60,12 +64,14 @@ public class Properties extends Hashtable<Object, Object> {
      */
     protected Properties defaults;
 
-    private static final int NONE = 0;
-    private static final int SLASH = 1;
-    private static final int UNICODE = 2;
-    private static final int CONTINUE = 3;
-    private static final int KEY_DONE = 4;
-    private static final int IGNORE = 5;
+    // A clone compares the keys of a chain no longer than this with each other.
+    private static final int LONGEST_COMPARED_CHAIN = 8;
+
+    // The absent keys whose values are being computed, by hash code, in the order begun.
+    private transient HashMap<Integer, ArrayList<Guard>> computing;
+
+    // Numbers the mappings and the computations of absent keys in the order they join or begin.
+    private transient long joined;
 
     public Properties() {
         super();
@@ -80,7 +86,7 @@ public class Properties extends Hashtable<Object, Object> {
 
     @Override
     Entry<Object, Object> newEntry(Object key, Object value, int hash) {
-        return new PropertiesEntry(key, value, hash);
+        return new PropertiesEntry(key, value, hash, ++joined);
     }
 
     @Override
@@ -129,7 +135,7 @@ public class Properties extends Hashtable<Object, Object> {
                     first = entry;
                 }
             }
-            if (first != null && isKeyOf(first, key)) {
+            if (first != null && isKeyOf(first, key) && isLinked(first)) {
                 return first;
             }
         }
@@ -151,33 +157,38 @@ public class Properties extends Hashtable<Object, Object> {
         return super.findMapping(object, removing);
     }
 
-    // The key is looked up again, to be removed or written by name.
+    // The key is looked up again, to be written by name.
     private void findAgain(Object key) {
         find(key, key.hashCode(), false, ANY);
     }
 
     @Override
-    void removingByIterator(Entry<Object, Object> entry) {
-        findAgain(entry.key);
-    }
-
-    @Override
-    public synchronized void replaceAll(BiFunction<? super Object, ? super Object, ?> function) {
-        Objects.requireNonNull(function);
-        super.replaceAll((key, value) -> {
-            Object result = Objects.requireNonNull(function.apply(key, value));
-            findAgain(key);
-            return result;
-        });
-    }
-
-    @Override
     public synchronized Object clone() {
         Properties copy = (Properties) super.clone();
-        for (Object key : copy.keySet()) {
-            copy.findAgain(key);
-        }
+        copy.computing = null;
+        copy.findKeysAgain();
         return copy;
+    }
+
+    // A String's lookup shows nothing. A long chain's keys are only hashed, as comparing each with
+    // the others would take quadratic time (HashtableCallbackDifferences).
+    private void findKeysAgain() {
+        for (int i = elementData.length; --i >= 0;) {
+            int length = 0;
+            for (Entry<Object, Object> entry = elementData[i]; entry != null; entry = entry.next) {
+                length++;
+            }
+            for (Entry<Object, Object> entry = elementData[i]; entry != null; entry = entry.next) {
+                if (entry.key instanceof String) {
+                    continue;
+                }
+                if (length <= LONGEST_COMPARED_CHAIN) {
+                    findAgain(entry.key);
+                } else {
+                    entry.key.hashCode();
+                }
+            }
+        }
     }
 
     // This table's mappings are looked up in the argument and then the argument's entries here,
@@ -193,9 +204,7 @@ public class Properties extends Hashtable<Object, Object> {
     // which the class documentation permits of an iteration. The argument's get may change this
     // table, so the value is read first (PropertiesEqualsCalls, "replace self").
     private boolean allFoundIn(Map<?, ?> map) {
-        for (Object held : super.entrySet().toArray()) {
-            @SuppressWarnings("unchecked")
-            Entry<Object, Object> entry = (Entry<Object, Object>) held;
+        for (Entry<Object, Object> entry : held(false)) {
             if (isLinked(entry)) {
                 Object value = entry.value;
                 if (!agrees(map.get(entry.key), value)) {
@@ -226,13 +235,473 @@ public class Properties extends Hashtable<Object, Object> {
         return true;
     }
 
-    // Whether the entry is still in the table, found without asking its key anything.
-    private boolean isLinked(Entry<Object, Object> entry) {
-        Entry<Object, Object> at = elementData[(entry.hashcode & 0x7FFFFFFF) % elementData.length];
-        while (at != null && at != entry) {
-            at = at.next;
+    // The class documentation has a walk visit the mappings that were there when it began and
+    // never fail, where a Hashtable's throws. The probe PropertiesWalk settles the rest: one removed
+    // before its turn is passed over, though an iterator has its next one lined up already.
+
+    private class Walk<E> implements Enumeration<E> {
+        private final MapEntry.Type<E, Object, Object> type;
+        private final Iterator<Entry<Object, Object>> entries = held(false).iterator();
+        private Entry<Object, Object> upcoming;
+        Entry<Object, Object> last;
+
+        Walk(MapEntry.Type<E, Object, Object> type) {
+            this.type = type;
+            lineUp();
         }
-        return at != null;
+
+        private void lineUp() {
+            upcoming = null;
+            while (upcoming == null && entries.hasNext()) {
+                Entry<Object, Object> entry = entries.next();
+                if (isLinked(entry)) {
+                    upcoming = entry;
+                }
+            }
+        }
+
+        @Override
+        public boolean hasMoreElements() {
+            return upcoming != null;
+        }
+
+        @Override
+        public E nextElement() {
+            if (upcoming == null) {
+                throw new NoSuchElementException();
+            }
+            last = upcoming;
+            E result = type.get(last);
+            lineUp();
+            return result;
+        }
+    }
+
+    private final class ViewWalk<E> extends Walk<E> implements Iterator<E> {
+        ViewWalk(MapEntry.Type<E, Object, Object> type) {
+            super(type);
+        }
+
+        @Override
+        public boolean hasNext() {
+            return hasMoreElements();
+        }
+
+        @Override
+        public E next() {
+            return nextElement();
+        }
+
+        // Removes whatever the key has now.
+        @Override
+        public void remove() {
+            if (last == null) {
+                throw new IllegalStateException();
+            }
+            removeKey(last.key);
+            last = null;
+        }
+    }
+
+    private synchronized void removeKey(Object key) {
+        Entry<Object, Object> entry = find(key, writeHash(key), false, ANY);
+        if (entry != null) {
+            drop(entry);
+        }
+    }
+
+    // The mapping is removed only while its value is still the one given (PropertiesWalk).
+    private synchronized boolean removeHeld(Object key, Object value) {
+        Entry<Object, Object> entry = find(key, key.hashCode(), false, value);
+        if (entry == null) {
+            return false;
+        }
+        drop(entry);
+        return true;
+    }
+
+    @Override
+    public Set<Object> keySet() {
+        return new SynchronizedCollections.OfSet<>(new PropertiesSet<>(super.keySet()), this);
+    }
+
+    @Override
+    public Set<Map.Entry<Object, Object>> entrySet() {
+        return new SynchronizedCollections.OfSet<>(new PropertiesSet<>(super.entrySet()), this);
+    }
+
+    @Override
+    public Collection<Object> values() {
+        Collection<Object> values = super.values();
+        return new SynchronizedCollections.OfCollection<>(new AbstractCollection<Object>() {
+            @Override
+            public int size() {
+                return elementCount;
+            }
+
+            @Override
+            public boolean contains(Object object) {
+                return values.contains(object);
+            }
+
+            @Override
+            public void clear() {
+                values.clear();
+            }
+
+            @Override
+            public Iterator<Object> iterator() {
+                return values.iterator();
+            }
+
+            // A value the filter replaced keeps its mapping (PropertiesWalk).
+            @Override
+            public boolean removeIf(Predicate<? super Object> filter) {
+                Objects.requireNonNull(filter);
+                boolean removed = false;
+                for (ViewWalk<Object> walk = new ViewWalk<>(entry -> entry.getValue()); walk.hasNext();) {
+                    Object value = walk.next();
+                    if (filter.test(value) && removeHeld(walk.last.key, value)) {
+                        removed = true;
+                    }
+                }
+                return removed;
+            }
+        }, this);
+    }
+
+    // The key set or entry set, with the removeAll these two have.
+    private static final class PropertiesSet<E> extends AbstractSet<E> {
+        private final Set<E> view;
+
+        PropertiesSet(Set<E> view) {
+            this.view = view;
+        }
+
+        @Override
+        public int size() {
+            return view.size();
+        }
+
+        @Override
+        public boolean contains(Object object) {
+            return view.contains(object);
+        }
+
+        @Override
+        public boolean remove(Object object) {
+            return view.remove(object);
+        }
+
+        @Override
+        public void clear() {
+            view.clear();
+        }
+
+        @Override
+        public Iterator<E> iterator() {
+            return view.iterator();
+        }
+
+        // This set is walked only for a larger set; otherwise the argument is (RemoveAllNull).
+        @Override
+        public boolean removeAll(Collection<?> c) {
+            if (c instanceof Set<?> && c.size() > size()) {
+                return super.removeAll(c);
+            }
+            boolean removed = false;
+            for (Object object : c) {
+                removed |= view.remove(object);
+            }
+            return removed;
+        }
+    }
+
+    // keys() and elements() are not Iterators, as a Hashtable's are.
+    @Override
+    Enumeration<Object> keyEnumeration() {
+        return new Walk<>(entry -> entry.key);
+    }
+
+    @Override
+    Enumeration<Object> valueEnumeration() {
+        return new Walk<>(entry -> entry.getValue());
+    }
+
+    @Override
+    <E> Iterator<E> viewIterator(MapEntry.Type<E, Object, Object> type) {
+        return new ViewWalk<>(type);
+    }
+
+    @Override
+    public synchronized void forEach(BiConsumer<? super Object, ? super Object> action) {
+        Objects.requireNonNull(action);
+        for (Entry<Object, Object> entry : held(true)) {
+            if (isLinked(entry)) {
+                action.accept(entry.key, entry.value);
+            }
+        }
+    }
+
+    // A value the function changed to an unequal one is given to it again (PropertiesWalk).
+    @Override
+    public synchronized void replaceAll(BiFunction<? super Object, ? super Object, ?> function) {
+        Objects.requireNonNull(function);
+        for (Entry<Object, Object> entry : held(true)) {
+            if (!isLinked(entry)) {
+                continue;
+            }
+            Object given = entry.value;
+            while (true) {
+                Object result = Objects.requireNonNull(function.apply(entry.key, given));
+                // A program's key is looked up again (HashtableCalls). A String's lookup shows nothing.
+                Entry<Object, Object> now = entry.key instanceof String && isLinked(entry) ? entry
+                        : find(entry.key, entry.key.hashCode(), false, ANY);
+                if (now == null) {
+                    break;
+                }
+                if (now.value == given || given.equals(now.value)) {
+                    now.value = result;
+                    break;
+                }
+                given = now.value;
+            }
+        }
+    }
+
+    // A function may change the table (PropertiesWalk). A value computed for a mapping that is
+    // gone is dropped.
+    @Override
+    boolean mayStore(Entry<Object, Object> entry, int seen) {
+        return seen == modCount || entry == null || isLinked(entry);
+    }
+
+    // A null result removes the key's mapping, also one the function put back (PropertiesWalk).
+    // The key is not hashed again (ComputeNullOtherKeyHash).
+    @Override
+    void removeComputed(Entry<Object, Object> entry, Object key) {
+        Entry<Object, Object> now = isLinked(entry) ? entry : find(key, entry.hashcode, false, ANY);
+        if (now != null) {
+            drop(now);
+        }
+    }
+
+    // While the value of an absent key is computed, every write to that key is refused and reads
+    // find nothing. Only keys of its hash code are compared with it (PropertiesComputeGuard). The
+    // list is copied, as equals may let a computation end (PropertiesWriteOverlap).
+    @Override
+    void refuseComputed(Object key, int hash) {
+        ArrayList<Guard> guarded = computing == null ? null : computing.get(hash);
+        if (guarded != null) {
+            for (Object each : guarded.toArray()) {
+                Guard guard = (Guard) each;
+                if (guard.key == key || key.equals(guard.key)) {
+                    throw new IllegalStateException("Recursive update");
+                }
+            }
+        }
+    }
+
+    @Override
+    long mark() {
+        return joined;
+    }
+
+    // Whether a mapping of the hash has joined or a computation of it has begun since the mark. It
+    // calls nothing of the program's.
+    @Override
+    boolean overtaken(int hash, long mark) {
+        if (joined == mark) {
+            return false;
+        }
+        for (Entry<Object, Object> entry = elementData[(hash & 0x7FFFFFFF) % elementData.length]; entry != null;
+                entry = entry.next) {
+            if (entry.hashcode == hash && ((PropertiesEntry) entry).number > mark) {
+                return true;
+            }
+        }
+        ArrayList<Guard> guarded = computing == null ? null : computing.get(hash);
+        // The last begun is the last in the list.
+        return guarded != null && guarded.get(guarded.size() - 1).number > mark;
+    }
+
+    // A Properties that grows does not ask the key again, as OpenJDK's (PropertiesGrowthCalls).
+    @Override
+    int hashAfterGrowth(Object key, int hash) {
+        return hash;
+    }
+
+    @Override
+    void guard(Object key, int hash) {
+        if (computing == null) {
+            computing = new HashMap<>();
+        }
+        computing.computeIfAbsent(hash, h -> new ArrayList<>()).add(new Guard(key, owner(), ++joined));
+    }
+
+    @Override
+    void release(int hash) {
+        ArrayList<Guard> guarded = computing.get(hash);
+        // One thread's computations end innermost first, those of two threads in any order
+        // (PropertiesComputeOverlap).
+        Thread owner = owner();
+        int own = guarded.size() - 1;
+        while (guarded.get(own).owner != owner) {
+            own--;
+        }
+        guarded.remove(own);
+        if (guarded.isEmpty()) {
+            computing.remove(hash);
+        }
+    }
+
+    private static Thread owner() {
+        if (Threads.cooperative()) {
+            return Thread.currentThread();
+        }
+        return null;
+    }
+
+    private record Guard(Object key, Thread owner, long number) {
+    }
+
+    // The overrides that only call up are the members the JDK declares here.
+    @Override
+    public synchronized Object put(Object key, Object value) {
+        return super.put(key, value);
+    }
+
+    @Override
+    public synchronized Object putIfAbsent(Object key, Object value) {
+        return super.putIfAbsent(key, value);
+    }
+
+    @Override
+    public synchronized Object remove(Object key) {
+        return super.remove(key);
+    }
+
+    @Override
+    public synchronized Object replace(Object key, Object value) {
+        return super.replace(key, value);
+    }
+
+    @Override
+    public synchronized boolean replace(Object key, Object oldValue, Object newValue) {
+        return super.replace(key, oldValue, newValue);
+    }
+
+    @Override
+    public synchronized Object computeIfAbsent(Object key, Function<? super Object, ?> function) {
+        return super.computeIfAbsent(key, function);
+    }
+
+    // A null value removes nothing and is no error, and the key is not hashed
+    // (PropertiesComputeNulls).
+    @Override
+    public synchronized boolean remove(Object key, Object value) {
+        if (value == null) {
+            Objects.requireNonNull(key);
+            return false;
+        }
+        return super.remove(key, value);
+    }
+
+    @Override
+    public synchronized Object computeIfPresent(Object key,
+            BiFunction<? super Object, ? super Object, ?> function) {
+        return super.computeIfPresent(key, function);
+    }
+
+    @Override
+    public synchronized Object compute(Object key, BiFunction<? super Object, ? super Object, ?> function) {
+        return super.compute(key, function);
+    }
+
+    // Unlike a Hashtable's, a null value is refused, as Map's documentation says.
+    @Override
+    public synchronized Object merge(Object key, Object value,
+            BiFunction<? super Object, ? super Object, ?> function) {
+        Objects.requireNonNull(value);
+        return super.merge(key, value, function);
+    }
+
+    // The table itself is walked, whatever a subclass overrides, and a mapping's key and value are
+    // read before either's toString runs (PropertiesText).
+    @Override
+    public synchronized String toString() {
+        StringBuilder text = new StringBuilder("{");
+        for (Entry<Object, Object> entry : held(false)) {
+            if (!isLinked(entry)) {
+                continue;
+            }
+            Object key = entry.key;
+            Object value = entry.value;
+            if (text.length() > 1) {
+                text.append(", ");
+            }
+            text.append(key == this ? "(this Map)" : key);
+            text.append('=');
+            text.append(value == this ? "(this Map)" : value);
+        }
+        return text.append('}').toString();
+    }
+
+    // An entry taken out keeps its value, as the JVM's does (PropertiesEntryRemoved).
+    @Override
+    void forget(Entry<Object, Object> entry) {
+        ((PropertiesEntry) entry).removed = true;
+    }
+
+    @Override
+    public synchronized void clear() {
+        clearMappings();
+    }
+
+    // The views and putAll() call no method a subclass can override, as JVM probes show.
+    @Override
+    synchronized void viewClear() {
+        clearMappings();
+    }
+
+    @Override
+    synchronized Object viewRemove(Object key) {
+        return super.remove(key);
+    }
+
+    @Override
+    public synchronized void putAll(Map<?, ?> map) {
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            super.put(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private void clearMappings() {
+        for (Entry<Object, Object> head : elementData) {
+            for (Entry<Object, Object> entry = head; entry != null; entry = entry.next) {
+                forget(entry);
+            }
+        }
+        super.clear();
+    }
+
+    // Unlike a Hashtable, a search never answers with an entry that is gone (HashtableEqualsChanges).
+    // A value that equals replaced in place is not seen (PropertiesValueReplaced).
+    @Override
+    boolean stands(Entry<Object, Object> found, int seen) {
+        return seen == modCount || isLinked(found);
+    }
+
+    // Found without a search, so a walk stays linear.
+    @Override
+    boolean isLinked(Entry<Object, Object> entry) {
+        return !((PropertiesEntry) entry).removed;
+    }
+
+    // A nested call is not cut off: a table that holds itself overflows the stack, as on the JVM.
+    @Override
+    public synchronized int hashCode() {
+        return sumHashes(held(false));
     }
 
     private static boolean agrees(Object theirs, Object mine) {
@@ -241,8 +710,12 @@ public class Properties extends Hashtable<Object, Object> {
 
     // An entry hashes its key again.
     private static final class PropertiesEntry extends Entry<Object, Object> {
-        PropertiesEntry(Object key, Object value, int hash) {
+        boolean removed;
+        final long number;
+
+        PropertiesEntry(Object key, Object value, int hash, long number) {
             super(key, value, hash);
+            this.number = number;
         }
 
         @Override
@@ -252,8 +725,7 @@ public class Properties extends Hashtable<Object, Object> {
             return super.setValue(newValue);
         }
 
-        // A removed entry's value is null, which the inherited equals cannot compare
-        // (tests/probes/PropertiesEntryRemoved.java).
+        // Its own key and value are asked (PropertiesEntryAsks).
         @Override
         public boolean equals(Object object) {
             return object instanceof Map.Entry<?, ?> other
@@ -268,7 +740,7 @@ public class Properties extends Hashtable<Object, Object> {
     }
 
     // brolgac: reads take no lock, as the JVM's lock map shows; writes lock the table. A read whose
-    // key or value switches away inside equals starts again when the table changed meanwhile.
+    // key or value changes the table inside equals, or switches to a task that does, looks again.
 
     @Override
     public Object get(Object key) {
@@ -475,181 +947,151 @@ public class Properties extends Hashtable<Object, Object> {
         load(myReader);
     }
 
-    /**
-     * Internal method that parses input from a {@link StreamOrReader} and loads key-value pairs.
-     */ 
-    @SuppressWarnings("fallthrough")
-    private synchronized void load(StreamOrReader sr) throws IOException {
-        int mode = NONE;
-        int unicode = 0;
-        int count = 0;
-        char nextChar;
-        char[] buf = new char[40];
-        int offset = 0;
-        int keyLength = -1;
-        int intVal;
-        boolean firstChar = true;
+    // What readLine() found: a line with more input after it, the last line, or no further line.
+    private static final int LINE = 0;
+    private static final int LAST_LINE = 1;
+    private static final int END = 2;
 
+    // Parsed as the documentation of load(Reader) describes: logical lines, then key and element,
+    // then escapes.
+    private synchronized void load(StreamOrReader source) throws IOException {
+        StringBuilder line = new StringBuilder();
+        int found;
+        do {
+            found = readLine(source, line);
+            if (found != END) {
+                putLine(line);
+            }
+        } while (found == LINE);
+    }
+
+    // The next logical line, without its leading white space and its continuations. Input that ends
+    // right after a continuing backslash, or one line end after it, has a line even if it is empty
+    // (PropertiesLoadEscapes).
+    private static int readLine(StreamOrReader source, StringBuilder line) throws IOException {
+        line.setLength(0);
+        boolean atStart = true;
+        boolean escaping = false;
+        boolean continued = false;
+        boolean afterReturn = false;
         while (true) {
-            intVal = sr.read();
-            if (intVal == -1) {
-                // if mode is UNICODE but has less than 4 hex digits, should
-                // throw an IllegalArgumentException
-                if (mode == UNICODE && count < 4) {
-                    throw new IllegalArgumentException("Invalid Unicode sequence: expected format \\uxxxx");
+            int c = source.read();
+            if (c == -1) {
+                return line.length() > 0 || continued ? LAST_LINE : END;
+            }
+            if (afterReturn) {
+                afterReturn = false;
+                if (c == '\n') {
+                    continued = false;
+                    continue;
                 }
-                // if mode is SLASH and no data is read, should append '\u0000'
-                // to buf
-                if (mode == SLASH) {
-                    buf[offset++] = '\u0000';
+            }
+            if (c == '\n' || c == '\r') {
+                if (escaping) {
+                    line.setLength(line.length() - 1);
+                    escaping = false;
+                    atStart = true;
+                    continued = true;
+                    afterReturn = c == '\r';
+                } else if (line.length() > 0) {
+                    return LINE;
+                } else {
+                    atStart = true;
+                    continued = false;
                 }
+                continue;
+            }
+            continued = false;
+            if (atStart && isSpace((char) c)) {
+                continue;
+            }
+            if (line.length() == 0 && (c == '#' || c == '!')) {
+                do {
+                    c = source.read();
+                } while (c != -1 && c != '\n' && c != '\r');
+                if (c == -1) {
+                    return END;
+                }
+                continue;
+            }
+            atStart = false;
+            escaping = c == '\\' && !escaping;
+            line.append((char) c);
+        }
+    }
+
+    private static boolean isSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\f';
+    }
+
+    private static int skipSpaces(CharSequence line, int from) {
+        while (from < line.length() && isSpace(line.charAt(from))) {
+            from++;
+        }
+        return from;
+    }
+
+    private void putLine(CharSequence line) {
+        int length = line.length();
+        int end = 0;
+        while (end < length) {
+            char c = line.charAt(end);
+            if (c == '=' || c == ':' || isSpace(c)) {
                 break;
             }
-            nextChar = (char) intVal;
+            end += c == '\\' ? 2 : 1;
+        }
+        end = Math.min(end, length);
+        int start = skipSpaces(line, end);
+        if (start < length && (line.charAt(start) == '=' || line.charAt(start) == ':')) {
+            start = skipSpaces(line, start + 1);
+        }
+        put(unescape(line, 0, end), unescape(line, start, length));
+    }
 
-            if (offset == buf.length) {
-                char[] newBuf = new char[buf.length * 2];
-                System.arraycopy(buf, 0, newBuf, 0, offset);
-                buf = newBuf;
-            }
-            if (mode == UNICODE) {
-                int digit = Character.digit(nextChar, 16);
-                if (digit >= 0) {
-                    unicode = (unicode << 4) + digit;
-                    if (++count < 4) {
-                        continue;
-                    }
-                } else if (count <= 4) {
-                    throw new IllegalArgumentException("Invalid Unicode sequence: illegal character");
+    private static String unescape(CharSequence line, int from, int to) {
+        StringBuilder text = new StringBuilder(to - from);
+        int i = from;
+        while (i < to) {
+            char c = line.charAt(i++);
+            if (c == '\\') {
+                // A backslash that ends the input is dropped.
+                if (i == to) {
+                    break;
                 }
-                mode = NONE;
-                buf[offset++] = (char) unicode;
-                if (nextChar != '\n') {
-                    continue;
-                }
-            }
-            if (mode == SLASH) {
-                mode = NONE;
-                switch (nextChar) {
-                case '\r':
-                    mode = CONTINUE; // Look for a following \n
-                    continue;
-                case '\n':
-                    mode = IGNORE; // Ignore whitespace on the next line
-                    continue;
-                case 'b':
-                    nextChar = '\b';
-                    break;
-                case 'f':
-                    nextChar = '\f';
-                    break;
-                case 'n':
-                    nextChar = '\n';
-                    break;
-                case 'r':
-                    nextChar = '\r';
-                    break;
-                case 't':
-                    nextChar = '\t';
-                    break;
-                case 'u':
-                    mode = UNICODE;
-                    unicode = 0;
-                    count = 0;
-                    continue;
-                }
-            } else {
-                switch (nextChar) {
-                case '#':
-                case '!':
-                    if (firstChar) {
-                        while (true) {
-                            intVal = sr.read();
-                            if (intVal == -1) {
-                                break;
-                            }
-                            // & 0xff not required
-                            nextChar = (char) intVal;
-                            if (nextChar == '\r' || nextChar == '\n') {
-                                break;
-                            }
+                c = line.charAt(i++);
+                switch (c) {
+                    case 't' -> c = '\t';
+                    case 'n' -> c = '\n';
+                    case 'r' -> c = '\r';
+                    case 'f' -> c = '\f';
+                    case 'u' -> {
+                        if (to - i < 4) {
+                            throw malformedEscape();
                         }
-                        continue;
+                        int code = 0;
+                        for (int last = i + 4; i < last; i++) {
+                            // The hex digits of an escape are the ASCII ones.
+                            char hex = line.charAt(i);
+                            int digit = hex < 128 ? Character.digit(hex, 16) : -1;
+                            if (digit < 0) {
+                                throw malformedEscape();
+                            }
+                            code = code << 4 | digit;
+                        }
+                        c = (char) code;
                     }
-                    break;
-                case '\n':
-                    if (mode == CONTINUE) { // Part of a \r\n sequence
-                        mode = IGNORE; // Ignore whitespace on the next line
-                        continue;
-                    }
-                    // CHECKSTYLE.OFF: FallThrough
-                    // fall into the next case
-                case '\r':
-                    // CHECKSTYLE.ON: FallThrough
-                    if (mode == CONTINUE) { // Part of a \r\n sequence
-                        mode = IGNORE; // Ignore whitespace on the next line
-                        continue;
-                    }
+                    default -> { }
+                }
+            }
+            text.append(c);
+        }
+        return text.toString();
+    }
 
-                    mode = NONE;
-                    firstChar = true;
-                    if (offset > 0 || (offset == 0 && keyLength == 0)) {
-                        if (keyLength == -1) {
-                            keyLength = offset;
-                        }
-                        String temp = new String(buf, 0, offset);
-                        put(temp.substring(0, keyLength), temp
-                                .substring(keyLength));
-                    }
-                    keyLength = -1;
-                    offset = 0;
-                    continue;
-                case '\\':
-                    if (mode == KEY_DONE) {
-                        keyLength = offset;
-                    }
-                    mode = SLASH;
-                    continue;
-                case ':':
-                case '=':
-                    if (keyLength == -1) { // if parsing the key
-                        mode = NONE;
-                        keyLength = offset;
-                        continue;
-                    }
-                    break;
-                }
-                if (nextChar == ' ' || nextChar == '\t' || nextChar == '\f') {
-                    if (mode == CONTINUE) {
-                        mode = IGNORE;
-                    }
-                    // if key length == 0 or value length == 0
-                    if (offset == 0 || offset == keyLength || mode == IGNORE) {
-                        continue;
-                    }
-                    if (keyLength == -1) { // if parsing the key
-                        mode = KEY_DONE;
-                        continue;
-                    }
-                }
-                if (mode == IGNORE || mode == CONTINUE) {
-                    mode = NONE;
-                }
-            }
-            firstChar = false;
-            if (mode == KEY_DONE) {
-                keyLength = offset;
-                mode = NONE;
-            }
-            buf[offset++] = nextChar;
-        }
-        if (keyLength == -1 && offset > 0) {
-            keyLength = offset;
-        }
-        if (keyLength >= 0) {
-            String temp = new String(buf, 0, offset);
-            put(temp.substring(0, keyLength), temp.substring(keyLength));
-        }
+    // The message is the JVM's (PropertiesLoadEscapes).
+    private static IllegalArgumentException malformedEscape() {
+        return new IllegalArgumentException("Malformed \\uxxxx encoding.");
     }
 
     /**
@@ -826,7 +1268,7 @@ public class Properties extends Hashtable<Object, Object> {
     public Set<String> stringPropertyNames() {
         Set<String> selected = new HashSet<>();
         selectPropertyNames(selected);
-        return selected;
+        return Collections.unmodifiableSet(selected);
     }
 
     private void selectPropertyNames(Set<String> selected) {

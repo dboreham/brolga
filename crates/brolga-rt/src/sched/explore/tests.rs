@@ -255,6 +255,13 @@ const PERTURBATIONS: &[(&str, &str, Key, Perturb)] = &[
     ("mod::Scheduler", "io_blocked", Key::Changes, |w| w.h.s.io_blocked += 1),
     ("mod::Scheduler", "round", Key::Changes, |w| w.h.s.round += 1),
     ("mod::Scheduler", "slept", Key::Changes, |w| w.h.s.slept = true),
+    ("mod::Scheduler", "queues", Key::Changes, |w| w.h.s.queues.registered = true),
+
+    ("queue::Queues", "waiters", Key::Changes, |w| w.h.s.queues.waiters.perturb("len")),
+    ("queue::Queues", "registered", Key::Changes, |w| w.h.s.queues.registered = true),
+    ("queue::Queues", "allocated", Key::Changes, |w| w.h.s.queues.allocated = true),
+    ("queue::Queues", "pays", Key::Changes, |w| w.h.s.queues.pays = true),
+    ("queue::Queues", "collected_at_rest", Key::Changes, |w| w.h.s.queues.collected_at_rest = true),
 
     ("mod::Task", "generation", Key::Changes, |w| task!(w).generation = 99),
     ("mod::Task", "daemon", Key::Changes, |w| task!(w).daemon = true),
@@ -326,6 +333,7 @@ fn every_field_of_the_model_reaches_the_key() {
         ("init", include_str!("../init.rs")),
         ("shutdown", include_str!("../shutdown.rs")),
         ("harness", include_str!("../harness.rs")),
+        ("queue", include_str!("../queue.rs")),
     ]
     .iter()
     .flat_map(|&(file, source)| fields(file, source))

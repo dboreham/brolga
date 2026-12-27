@@ -9,11 +9,11 @@ page = "ClassMetadata"
 code = true
 
 [[replacement]]
-page = "AtomicFieldUpdaters"
+page = "ResourceURLs"
 code = true
 
 [[replacement]]
-page = "ResourceURLs"
+page = "GenericSignatures"
 code = true
 
 [[replacement]]
@@ -114,6 +114,14 @@ code = true
 
 [[replacement]]
 page = "Sockets"
+code = true
+
+[[replacement]]
+page = "HttpServer"
+code = true
+
+[[replacement]]
+page = "HttpClient"
 code = true
 
 [[replacement]]

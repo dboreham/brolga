@@ -10,12 +10,16 @@ use brolgac::OptConfig;
 use tempfile::TempDir;
 
 use super::common::{
-    CachedJavac, assert_fixture_parity_all_modes, assert_fixture_parity_with_stdin,
-    collect_files_with_ext, compile_and_run_classpath, compile_program_to_executable_with_opts,
-    java_classpath, javac_command, run_fixture_natively, run_tool, runtime_staticlib, stdin_file,
-    stdlib_classes, under_asan, under_gc_stress, workspace_root,
+    CachedJavac, assert_fixture_parity_all_modes, assert_fixture_parity_keeping_ir,
+    assert_fixture_parity_with_stdin, build_fixture_natively, collect_files_with_ext,
+    compile_and_run_classpath, compile_program_to_executable_with_opts, java_classpath,
+    javac_command, run_fixture_natively, run_tool, runtime_staticlib, stdin_file, stdlib_classes,
+    stdlib_dir, under_asan, under_gc_stress, workspace_root,
 };
-use crate::{oracle, regex_battery, test_program};
+use crate::{
+    oracle, regex_battery,
+    test_program::{self, TestProgram},
+};
 
 /// Which `StringBuffer` methods take the buffer's monitor, and whether their callbacks run under
 /// it, row for row against the JVM's lock map.
@@ -103,13 +107,28 @@ fn documented_library_methods_match_openjdk() {
 }
 
 #[test]
+fn number_text_matches_openjdk() {
+    assert_fixture_parity_all_modes("NumberText", &[]);
+}
+
+#[test]
 fn number_parsing_matches_openjdk() {
     assert_fixture_parity_all_modes("NumberParsing", &[]);
 }
 
 #[test]
+fn what_a_matcher_holds_between_match_operations_matches_openjdk() {
+    assert_fixture_parity_all_modes("MatcherState", &[]);
+}
+
+#[test]
 fn float_parsing_matches_openjdk() {
     assert_fixture_parity_all_modes("FloatParsing", &[]);
+}
+
+#[test]
+fn long_decimal_numerals_match_openjdk() {
+    assert_fixture_parity_all_modes("LongDecimals", &[]);
 }
 
 #[test]
@@ -121,6 +140,54 @@ fn character_properties_match_openjdk_for_every_code_point() {
 #[test]
 fn character_unicode_block_matches_openjdk() {
     assert_fixture_parity_all_modes("CharacterUnicodeBlock", &[]);
+}
+
+fn assert_links_no_character_table(ir: &str) {
+    for call in [
+        "jrt_string_to_upper_case",
+        "jrt_string_to_lower_case",
+        "jrt_string_equals_ignore_case",
+        "jrt_char_to_upper_case",
+        "jrt_char_to_lower_case",
+        "jrt_char_type",
+    ] {
+        // Quoted, so the record of a removed method, `jnative_unused_jrt_…`, does not count.
+        assert!(!ir.contains(&format!("\"{call}")), "calls {call}\n{ir}");
+    }
+}
+
+#[test]
+fn code_point_messages_match_openjdk() {
+    assert_fixture_parity_all_modes("CodePointMessages", &[]);
+}
+
+#[test]
+fn charset_names_match_openjdk() {
+    assert_fixture_parity_all_modes("CharsetNames", &[]);
+}
+
+#[test]
+fn coders_of_array_buffers_match_openjdk_and_their_other_buffers() {
+    assert_fixture_parity_all_modes("CoderBlocks", &[]);
+}
+
+#[test]
+fn readers_and_writers_code_text_that_arrives_in_pieces_as_openjdk_does() {
+    assert_fixture_parity_all_modes("CoderStreams", &[]);
+}
+
+/// Looking a charset up by name links no character table.
+#[test]
+fn only_a_program_that_uses_case_or_properties_links_tables_beside_a_charset_name() {
+    let (_, optimized) = assert_fixture_parity_keeping_ir("CharsetsByNameWithoutCharacterTables");
+    assert_links_no_character_table(optimized.jrt_ir());
+}
+
+/// Checking a code point and reading escapes link no character table, messages included.
+#[test]
+fn only_a_program_that_uses_case_or_properties_links_the_character_tables() {
+    let (_, optimized) = assert_fixture_parity_keeping_ir("CodePointsWithoutCharacterTables");
+    assert_links_no_character_table(optimized.jrt_ir());
 }
 
 #[test]
@@ -176,6 +243,12 @@ fn regex_semantics_match_openjdk() {
     assert_fixture_parity_all_modes("RegexSemantics", &[]);
 }
 
+/// `Pattern.compile` reports unknown flags as the JVM does.
+#[test]
+fn regex_flags_matches_openjdk() {
+    assert_fixture_parity_all_modes("RegexFlags", &[]);
+}
+
 #[test]
 fn regex_lookbehind_over_supplementary_characters_matches_openjdk() {
     assert_fixture_parity_all_modes("RegexLookbehindSupplementary", &[]);
@@ -193,11 +266,252 @@ fn regex_lookbehind_agrees_with_a_forward_match() {
     );
 }
 
+#[test]
+fn regex_groups_that_a_match_goes_back_on_match_openjdk() {
+    assert_fixture_parity_all_modes("RegexGroupSpans", &[]);
+}
+
+/// Where the JVM keeps an earlier span of a group than the documentation allows, the answer is
+/// checked against the same pattern written out, within one program.
+#[test]
+fn regex_a_group_holds_what_it_matched_last() {
+    let out = run_fixture_natively("RegexGroupSpansDocumented", &[], &[]);
+    assert_eq!(out.trim_end(), "checked 11");
+}
+
 /// The group lookups by name refuse a null name, a name that no group has and a result with no
 /// match as the JVM does.
 #[test]
 fn match_result_group_names_match_the_jvm() {
     assert_fixture_parity_all_modes("MatchResultNames", &[]);
+}
+
+#[test]
+fn refused_floating_point_text_has_the_message_it_has_on_openjdk() {
+    assert_fixture_parity_all_modes("ParseDoubleMessages", &[]);
+}
+
+#[test]
+fn regex_calls_with_a_kept_pattern_match_openjdk() {
+    assert_fixture_parity_all_modes("KeptPatterns", &[]);
+}
+
+/// The variant that keeps a compiled pattern is linked where an expression is a constant, and
+/// not where only the program chooses it. The fixture's output is the same either way.
+#[test]
+fn only_a_regex_call_with_a_constant_expression_keeps_its_pattern() {
+    let symbol = brolga_frontend::mangle_method_symbol(
+        "java/lang/String",
+        "__jrtMatches",
+        "(Ljava/lang/String;)Z",
+    );
+    for (expression, kept) in [("\"a+\"", true), ("args[0]", false)] {
+        let work = TempDir::new().expect("failed to create temp dir");
+        fs::write(
+            work.path().join("Call.java"),
+            format!(
+                "public class Call {{ public static void main(String[] args) {{ \
+                 System.out.println(\"aa\".matches({expression})); }} }}"
+            ),
+        )
+        .expect("failed to write the source");
+        run_tool(work.path(), "javac", &["-d", ".", "Call.java"]);
+        let out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
+            .current_dir(work.path())
+            .args(["-cp", ".", "--main", "Call", "--dump-ir", "-o", "call"])
+            .arg("--stdlib")
+            .arg(stdlib_dir())
+            .arg("--runtime")
+            .arg(runtime_staticlib())
+            .output()
+            .expect("failed to run brolgac");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ir = String::from_utf8_lossy(&out.stdout);
+        // A method that nothing reaches leaves only a `jrt.removed_method` line.
+        let linked = ir
+            .lines()
+            .any(|line| line.contains(&symbol) && !line.contains("jrt.removed_method"));
+        assert_eq!(linked, kept, "{expression}");
+    }
+}
+
+/// Every method that takes a regular expression, with plain and other expressions, each written
+/// in the call and chosen at run time.
+#[test]
+fn regex_calls_with_plain_text_match_openjdk() {
+    assert_fixture_parity_all_modes("PlainSplit", &[]);
+}
+
+/// A constant expression that matches only its own text links no engine, whatever the method.
+/// One chosen by the program, and a replacement that has to be read, still do.
+#[test]
+fn only_a_regex_call_that_needs_the_engine_links_it() {
+    let parser = brolga_frontend::mangle_method_symbol(
+        "java/util/regex/RegexParser",
+        "parse",
+        "()Ljava/util/regex/Rx;",
+    );
+    for (calls, engine) in [
+        (
+            r#"a.split(",").length + a.split("\\.", 2).length + a.splitWithDelimiters(": ", 0).length
+               + a.replaceAll("\\Q+\\E", "-") + a.replaceFirst("ab", "") + a.matches("\\|")
+               + java.util.regex.Pattern.matches("a", a)"#,
+            false,
+        ),
+        ("a.split(a).length", true),
+        (r#"a.replaceAll(",", "$0")"#, true),
+        (r#"a.replaceFirst(",", a)"#, true),
+    ] {
+        let work = TempDir::new().expect("failed to create temp dir");
+        fs::write(
+            work.path().join("Plain.java"),
+            format!(
+                "public class Plain {{ public static void main(String[] args) {{ \
+                 String a = args[0]; System.out.println(\"\" + {calls}); }} }}"
+            ),
+        )
+        .expect("failed to write the source");
+        run_tool(work.path(), "javac", &["-d", ".", "Plain.java"]);
+        let out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
+            .current_dir(work.path())
+            .args(["-cp", ".", "--main", "Plain", "--dump-ir", "-o", "plain"])
+            .arg("--stdlib")
+            .arg(stdlib_dir())
+            .arg("--runtime")
+            .arg(runtime_staticlib())
+            .output()
+            .expect("failed to run brolgac");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ir = String::from_utf8_lossy(&out.stdout);
+        let linked = ir
+            .lines()
+            .any(|line| line.contains(&parser) && !line.contains("jrt.removed_method"));
+        assert_eq!(linked, engine, "{calls}");
+    }
+}
+
+/// Every report names a method the program called, and never the variant or the helper that
+/// the library has for a constant expression.
+#[test]
+fn no_report_shows_the_methods_behind_a_constant_regex() {
+    let work = TempDir::new().expect("failed to create temp dir");
+    fs::write(
+        work.path().join("Reports.java"),
+        r#"import java.util.regex.Pattern;
+
+public class Reports {
+    public static void main(String[] args) {
+        constant();
+        chosen(args[0]);
+    }
+
+    static void constant() {
+        System.out.println("a".matches("a+"));
+        System.out.println("a b".split(" +").length);
+        System.out.println("a b".split(" +", 2).length);
+        System.out.println("a b".splitWithDelimiters(" +", 0).length);
+        System.out.println("aa".replaceAll("a+", "b"));
+        System.out.println("aa".replaceFirst("a+", "b"));
+        System.out.println(Pattern.matches("a+", "aa"));
+        System.out.println("a".matches("a"));
+        System.out.println("a b".split(" ").length);
+        System.out.println("a b".split(" ", 2).length);
+        System.out.println("a b".splitWithDelimiters(" ", 0).length);
+        System.out.println("aa".replaceAll("a", "b"));
+        System.out.println("aa".replaceFirst("a", "b"));
+        System.out.println(Pattern.matches("a", "aa"));
+    }
+
+    static void chosen(String regex) {
+        System.out.println("a".matches(regex));
+        System.out.println(Pattern.matches(regex, "aa"));
+    }
+}
+"#,
+    )
+    .expect("failed to write the source");
+    run_tool(work.path(), "javac", &["-d", ".", "Reports.java"]);
+    let brolgac = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
+            .current_dir(work.path())
+            .args(["-cp", ".", "--main", "Reports"])
+            .arg("--stdlib")
+            .arg(stdlib_dir())
+            .arg("--runtime")
+            .arg(runtime_staticlib())
+            .args(args)
+            .output()
+            .expect("failed to run brolgac");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // A query that names several methods fails and still prints its answer.
+        let ambiguous = text.contains("\"ambiguous_method\"");
+        assert!(out.status.success() || ambiguous, "{args:?}: {text}");
+        assert!(!text.contains("__jrt"), "{args:?}: {text}");
+        text
+    };
+    for format in ["--format=text", "--format=json"] {
+        brolgac(&["--check", "--perf", format]);
+        brolgac(&["-o", "reports", "--size-drivers=100", format]);
+        for target in ["java.util.regex.RegexParser", "java.util.regex.Pattern"] {
+            let why = format!("--why={target}");
+            brolgac(&["--check", &why, format]);
+        }
+    }
+    brolgac(&["--check", "--check-exceptions=transitive"]);
+    brolgac(&["--check", "--throws-all"]);
+    let query = |method: &str| -> serde_json::Value {
+        let text = brolgac(&["--check", &format!("--throws={method}")]);
+        serde_json::from_str(&text).expect("a query answers in JSON")
+    };
+    for method in [
+        "java.lang.String.matches",
+        "java.lang.String.splitWithDelimiters",
+        "java.lang.String.replaceAll",
+        "java.lang.String.replaceFirst",
+        "java.util.regex.Pattern.matches",
+        "java.util.regex.Pattern.compile(Ljava/lang/String;)Ljava/util/regex/Pattern;",
+    ] {
+        let answer = query(method);
+        assert_eq!(answer["status"], "ok", "{method}: {answer}");
+    }
+    // One candidate for each overload that the program can name.
+    let split = query("java.lang.String.split");
+    assert_eq!(
+        split["error"]["candidates"].as_array().map(Vec::len),
+        Some(2),
+        "{split}"
+    );
+}
+
+/// Without a library, the finding names the call as the program wrote it.
+#[test]
+fn a_regex_call_without_a_library_is_named_as_written() {
+    let work = TempDir::new().expect("failed to create temp dir");
+    fs::write(
+        work.path().join("Bare.java"),
+        "public class Bare { public static void main(String[] args) { \
+         System.out.println(\"a\".matches(\"a+\")); } }",
+    )
+    .expect("failed to write the source");
+    run_tool(work.path(), "javac", &["-d", ".", "Bare.java"]);
+    let class = fs::read(work.path().join("Bare.class")).expect("failed to read the class");
+    let text = brolgac::check_program_bytes_with_stdlib(&[class], &[])
+        .expect("the check completes")
+        .format_text();
+    assert!(text.contains("java.lang.String.matches(String)"), "{text}");
+    assert!(!text.contains("__jrt"), "{text}");
 }
 
 #[test]
@@ -211,6 +525,11 @@ fn big_numbers_match_openjdk() {
 }
 
 #[test]
+fn big_integer_mod_pow_matches_openjdk() {
+    assert_fixture_parity_all_modes("BigModPow", &[]);
+}
+
+#[test]
 fn big_number_edges_match_openjdk() {
     assert_fixture_parity_all_modes("BigNumberEdges", &[]);
 }
@@ -218,6 +537,22 @@ fn big_number_edges_match_openjdk() {
 #[test]
 fn format_specifiers_match_openjdk() {
     assert_fixture_parity_all_modes("FormatSpecifiers", &[]);
+}
+
+#[test]
+fn the_end_of_the_previous_match_is_where_openjdk_has_it() {
+    assert_fixture_parity_all_modes("GAnchor", &[]);
+}
+
+#[test]
+fn a_field_position_is_left_as_on_openjdk() {
+    // Every position, or one in seven under GC stress and ASan.
+    let step = if under_gc_stress() || under_asan() {
+        "7"
+    } else {
+        "1"
+    };
+    assert_fixture_parity_all_modes("FieldPositions", &[("POSITION_STEP", step)]);
 }
 
 #[test]
@@ -234,6 +569,230 @@ fn a_message_formats_to_pattern_reads_back_as_the_same_format() {
         "1"
     };
     assert_fixture_parity_all_modes("MessagePatterns", &[("MESSAGE_STEP", step)]);
+}
+
+#[test]
+fn list_formats_match_openjdk() {
+    assert_fixture_parity_all_modes("ListFormats", &[]);
+}
+
+/// A list pattern takes no date element, so formatting lists links no date formatting.
+#[test]
+fn standard_list_formats_link_no_date_formatting() {
+    let (_, optimized) = assert_fixture_parity_keeping_ir("ListFormatsStandard");
+    let ir = optimized.java_ir_before_opt();
+    assert!(!ir.contains("jm_java_text_SimpleDateFormat_"));
+    assert!(!ir.contains("jm_java_time_format_DateTimeFormatter_"));
+}
+
+/// Custom list patterns take bare placeholders only, as the documentation's grammar has it. The
+/// lines where the JVM accepts what that grammar does not are listed one by one.
+#[test]
+fn list_patterns_take_bare_placeholders_only() {
+    assert_differs_only_where_listed(
+        "ListElements",
+        include_str!("../../../../tests/fixtures/ListElements.differs"),
+    );
+    assert_differs_only_where_listed(
+        "ListGrammar",
+        include_str!("../../../../tests/fixtures/ListGrammar.differs"),
+    );
+}
+
+/// Every format type and style of `MessageFormat`'s table, on constant and computed patterns.
+#[test]
+fn message_format_styles_match_openjdk() {
+    assert_fixture_parity_all_modes("MessageStyles", &[]);
+}
+
+#[test]
+fn choice_format_arrays_are_copied_as_openjdk_copies_them() {
+    assert_fixture_parity_all_modes("ChoiceArrays", &[]);
+}
+
+#[test]
+fn choice_format_subclasses_match_openjdk_on_constant_and_computed_patterns() {
+    assert_fixture_parity_all_modes("ChoiceSubclasses", &[]);
+}
+
+/// Compares a fixture's output with the JVM's, where exactly the lines `listed` differ. Each is
+/// listed as the library's line after `< ` and the JVM's after `> `, so a change of either shows.
+fn assert_differs_only_where_listed(class_name: &str, listed: &str) {
+    let (workdir, exe) = build_fixture_natively(class_name);
+    let jvm = java_classpath(workdir.path(), ".", class_name);
+    let out = Command::new(exe).test_output(class_name);
+    assert!(out.status.success(), "{out:?}");
+    let shown = String::from_utf8(out.stdout).expect("UTF-8 output");
+    assert_eq!(shown.lines().count(), jvm.lines().count(), "{class_name}");
+    let differing: String = shown
+        .lines()
+        .zip(jvm.lines())
+        .filter(|(ours, theirs)| ours != theirs)
+        .map(|(ours, theirs)| format!("< {ours}\n> {theirs}\n"))
+        .collect();
+    assert_eq!(differing, listed, "{class_name}");
+}
+
+/// The lines where the library's `parse` answers differently from the JVM's are listed one by one:
+/// it gives the list `format` wrote where the JVM reads another, or a `ParseException`.
+#[test]
+fn list_format_parsing_differs_from_openjdk_only_where_listed() {
+    assert_differs_only_where_listed(
+        "ListParseCategories",
+        include_str!("../../../../tests/fixtures/ListParseCategories.differs"),
+    );
+}
+
+/// Delimiters at the start, at the end, doubled and alone. Where the lines differ, the library
+/// refuses the text or returns a list that `format` writes as that text.
+#[test]
+fn list_format_parsing_of_stray_delimiters_differs_from_openjdk_only_where_listed() {
+    assert_differs_only_where_listed(
+        "ListParseEdges",
+        include_str!("../../../../tests/fixtures/ListParseEdges.differs"),
+    );
+}
+
+/// A shorter list that writes only the start of the text does not count beside one that writes all.
+#[test]
+fn list_format_parsing_counts_only_lists_that_write_the_whole_text() {
+    assert_differs_only_where_listed(
+        "ListParseWhole",
+        include_str!("../../../../tests/fixtures/ListParseWhole.differs"),
+    );
+}
+
+#[test]
+fn list_format_parsing_with_empty_delimiters_differs_from_openjdk_only_where_listed() {
+    assert_differs_only_where_listed(
+        "ListParseSeparators",
+        include_str!("../../../../tests/fixtures/ListParseSeparators.differs"),
+    );
+}
+
+#[test]
+fn list_format_parsing_limits_the_elements_like_openjdk() {
+    assert_fixture_parity_all_modes("ListParseLimit", &[]);
+}
+
+#[test]
+fn parse_positions_of_lists_messages_and_choices_match_openjdk() {
+    assert_fixture_parity_all_modes("MessageParsePositions", &[]);
+}
+
+#[test]
+fn choice_formats_changed_in_their_message_format_like_openjdk() {
+    assert_fixture_parity_all_modes("MessageLeaks", &[("TZ", "UTC")]);
+}
+
+/// Custom `java.time` patterns take the message's locale, as `MessageFormat`'s table says; the JVM
+/// takes the default locale.
+#[test]
+fn message_custom_time_patterns_take_the_message_locale() {
+    assert_differs_only_where_listed(
+        "MessageCustomLocales",
+        include_str!("../../../../tests/fixtures/MessageCustomLocales.differs"),
+    );
+}
+
+#[test]
+fn list_format_formats_one_copy_of_a_changing_list() {
+    // The JVM never asks this list for an array, so the lines are the ones one copy each gives.
+    assert_eq!(
+        run_fixture_natively("ListChanging", &[], &[]),
+        "e0 | 1\ne0 and e1 | 2\ne0, e1, and e2 | 3\ne0, e1, e2, and e3 | 4\n"
+    );
+}
+
+#[test]
+fn choice_formats_that_leave_a_message_keep_their_elements() {
+    assert_fixture_parity_all_modes("MessageTransfer", &[]);
+}
+
+/// Every call out of `format` and `parse` calls every method that changes the message.
+#[test]
+fn messages_changed_by_their_own_callbacks_format_like_openjdk() {
+    assert_fixture_parity_all_modes("MessageReentry", &[]);
+}
+
+#[test]
+fn message_format_set_locale_keeps_its_subformats() {
+    assert_fixture_parity_all_modes("MessageSetLocale", &[]);
+}
+
+#[test]
+fn message_and_choice_parsing_match_openjdk() {
+    assert_fixture_parity_all_modes("MessageParsing", &[]);
+    assert_fixture_parity_all_modes("ChoiceParsing", &[]);
+}
+
+#[test]
+fn text_format_equality_matches_openjdk() {
+    assert_fixture_parity_all_modes("FormatEquals", &[]);
+}
+
+#[test]
+fn text_format_clones_match_openjdk() {
+    assert_fixture_parity_all_modes("FormatClones", &[("TZ", "UTC")]);
+}
+
+#[test]
+fn text_formats_given_null_match_openjdk() {
+    assert_fixture_parity_all_modes("FormatNulls", &[("TZ", "UTC")]);
+}
+
+/// Where the JVM throws `NullPointerException` for a null name, the library mostly reads or refuses
+/// the text; the rest are a standalone month name, a zone name, two hashes and three setters.
+#[test]
+fn text_formats_given_null_differ_from_openjdk_only_where_listed() {
+    assert_differs_only_where_listed(
+        "FormatNullDifferences",
+        include_str!("../../../../tests/fixtures/FormatNullDifferences.differs"),
+    );
+}
+
+#[test]
+fn message_format_refuses_the_compact_number_styles() {
+    assert_eq!(
+        run_fixture_natively("MessageCompact", &[], &[]),
+        include_str!("../../../../tests/fixtures/MessageCompact.out")
+    );
+}
+
+#[test]
+fn log_messages_refuse_date_list_and_compact_elements() {
+    assert_eq!(
+        run_fixture_natively("MessageLogElements", &[], &[]),
+        include_str!("../../../../tests/fixtures/MessageLogElements.out")
+    );
+}
+
+#[test]
+fn list_format_parsing_matches_openjdk() {
+    assert_fixture_parity_all_modes("ListParsing", &[]);
+}
+
+/// A locale without list data, a text with more than one reading and delimiters the JDK reads as
+/// regular expressions are refused.
+#[test]
+fn list_format_refusals_name_what_is_missing() {
+    let shown = run_fixture_natively("ListRefusals", &[], &[]);
+    let lines: Vec<&str> = shown.trim_end().lines().collect();
+    let expected = [
+        "list formatting data for locale fr_FR",
+        "list formatting data for locale fr_FR",
+        "null 0 ListFormat cannot tell how to read text with an empty element",
+        "null 0 ListFormat cannot tell how to read text that two lists format as",
+        "null 0 ListFormat cannot tell how to read text with a delimiter inside an element",
+        "patterns with '|'",
+        "patterns with '.'",
+        "patterns with '\''",
+        "a(b",
+    ];
+    assert_eq!(lines.len(), expected.len(), "{shown}");
+    for (line, part) in lines.iter().zip(expected) {
+        assert!(line.contains(part), "{shown}");
+    }
 }
 
 #[test]
@@ -593,4 +1152,41 @@ fn string_natives_reached_through_method_references_run() {
 #[test]
 fn primality_answers_hold_for_numbers_built_to_pass_fixed_bases() {
     assert_fixture_parity_all_modes("PrimeChecks", &[]);
+}
+
+#[test]
+fn comparing_and_coding_at_every_length_matches_openjdk() {
+    assert_fixture_parity_all_modes("BulkText", &[]);
+}
+
+#[test]
+fn comparing_and_coding_around_a_block_matches_openjdk() {
+    assert_fixture_parity_all_modes("BulkTextEdges", &[]);
+}
+
+#[test]
+fn date_conversions_blame_what_is_no_date_like_openjdk() {
+    assert_fixture_parity_all_modes("FormatDateArguments", &[]);
+}
+
+/// 31 conversions, three forms each and 20 types.
+#[test]
+fn date_conversions_take_every_date_type_like_openjdk() {
+    assert_fixture_parity_all_modes("FormatDateTypes", &[]);
+}
+
+/// The concatenations of a method share one stack array.
+#[test]
+fn a_deep_recursion_with_many_concatenations_fits_the_stack() {
+    assert_fixture_parity_all_modes("ConcatRecursion", &[]);
+}
+
+#[test]
+fn concatenation_pieces_match_openjdk() {
+    assert_fixture_parity_all_modes("ConcatPieces", &[]);
+}
+
+#[test]
+fn concatenation_total_length_overflow_matches_openjdk() {
+    assert_fixture_parity_all_modes("ConcatLengthOverflow", &[]);
 }

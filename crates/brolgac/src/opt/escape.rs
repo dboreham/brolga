@@ -17,6 +17,7 @@ use brolga_frontend::{
         JavaParamFactCheckOp, JavaPutFieldOp, JavaPutStaticOp, JavaRefCmpOp, JavaReturnOp,
         JavaSwitchOp, JavaThrowOp, JavaUnaryOp, JavaUnaryOpKind, JavaUpcastOp, jvm_type_to_pliron,
     },
+    shown_name,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -184,6 +185,15 @@ fn thrown_at(ctx: &Context, new_op: Ptr<Operation>) -> Option<Ptr<Operation>> {
     None
 }
 
+/// Whether `user` only checks that a reference is not null. An allocation never is, so scalar
+/// replacement erases such a check with it.
+pub(super) fn goes_with_allocation(ctx: &Context, user: Ptr<Operation>) -> bool {
+    Operation::is_op::<JavaNonnullReturnCheckOp>(user, ctx)
+        || Operation::is_op::<JavaNonnullFoldCheckOp>(user, ctx)
+        || Operation::is_op::<JavaParamFactCheckOp>(user, ctx)
+        || Operation::is_op::<JavaFieldValueFactCheckOp>(user, ctx)
+}
+
 enum Outcome {
     /// Replaced, and whether the allocation, a field access or a cast it erased had a
     /// `java.check_exception`. `dispatch_checks` are the `java.dispatch_check`s on the allocation
@@ -202,7 +212,10 @@ enum Outcome {
 
 /// How a use of the allocation that scalar replacement cannot rewrite lets it escape.
 fn escaping_use(ctx: &Context, user: Ptr<Operation>) -> EscapeUse {
-    let call = |owner: String, name: String| EscapeUse::PassedToCall { owner, name };
+    let call = |owner: String, name: String| {
+        let name = shown_name(&owner, &name).to_owned();
+        EscapeUse::PassedToCall { owner, name }
+    };
     if let Some(op) = Operation::get_op::<JavaInvokeStaticOp>(user, ctx) {
         call(op.owner(ctx), op.name(ctx))
     } else if let Some(op) = Operation::get_op::<JavaInvokeSpecialOp>(user, ctx) {
@@ -455,11 +468,7 @@ fn try_scalar_replace(
             }
             // An allocation is never null, so its return, fold and value checks go with it and
             // lose nothing.
-            if Operation::is_op::<JavaNonnullReturnCheckOp>(user, ctx)
-                || Operation::is_op::<JavaNonnullFoldCheckOp>(user, ctx)
-                || Operation::is_op::<JavaParamFactCheckOp>(user, ctx)
-                || Operation::is_op::<JavaFieldValueFactCheckOp>(user, ctx)
-            {
+            if goes_with_allocation(ctx, user) {
                 if seen_users.insert(user) {
                     nonnull_checks.push(user);
                 }

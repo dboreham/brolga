@@ -14,4 +14,4 @@ The class library in `classlib/` comes from [TeaVM](https://www.teavm.org/). Its
 
 ## zlib
 
-The decompressor in `jstdlib/brolga/internal/` is [zlib](https://zlib.net/) 1.3.1's `inflate` and `inftrees` translated to Java. zlib is by Jean-loup Gailly and Mark Adler. Its notice is at the top of each translated file and in [`jstdlib/NOTICE`](jstdlib/NOTICE).
+The decompressor and compressor in `jstdlib/brolga/internal/` are [zlib](https://zlib.net/) 1.3.1's `inflate`, `inftrees`, `deflate` and `trees` translated to Java. zlib is by Jean-loup Gailly and Mark Adler. Its notice is at the top of each translated file and in [`jstdlib/NOTICE`](jstdlib/NOTICE).

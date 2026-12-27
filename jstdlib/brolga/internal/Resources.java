@@ -1,5 +1,6 @@
 package brolga.internal;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -29,7 +30,9 @@ public final class Resources {
         }
         byte[] bytes = new byte[size(index)];
         copy(index, bytes);
-        return new ByteArrayInputStream(bytes);
+        // What the JVM gives for a resource in a folder, which refuses reads once closed (fixture
+        // ResourceStreams).
+        return new BufferedInputStream(new ByteArrayInputStream(bytes));
     }
 
     /** The class path's loader, which every class outside {@code java.*} reports. */

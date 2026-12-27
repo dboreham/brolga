@@ -99,5 +99,13 @@ public class FloatParsing {
         t("Double(String)", () -> new Double("1e3") + " " + new Float("2.5") + " " + Double.valueOf("  -7 "));
         t("parseDouble null", () -> Double.parseDouble(null));
         t("parseFloat empty", () -> Float.parseFloat(" "));
+        // Hexadecimal digits by the hundred thousand, which an exponent as large brings back.
+        String zeros = "0".repeat(300_000);
+        for (String text : new String[] {"0x0." + zeros + "1p1200004", "0x0." + zeros + "1p1199000",
+                "0x1" + zeros + "p-1200000", "-0x1" + zeros + ".8p-1200001", "0x0." + zeros + "p1200004",
+                "0x1p99999999999999999999", "0x1p-99999999999999999999",
+                "0x0." + zeros + "1p99999999999999999999", "0x1" + zeros + "p-99999999999999999999"}) {
+            t("long hex", () -> Double.parseDouble(text) + " " + Float.parseFloat(text));
+        }
     }
 }

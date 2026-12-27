@@ -161,6 +161,14 @@ names = [
 
 [[approved]]
 sort = "environment"
+by = "#378"
+why = "A built program writes how often its collections ran and how long they paused it to the file it names."
+names = [
+    "BROLGA_GC_PAUSE_REPORT",
+]
+
+[[approved]]
+sort = "environment"
 by = "0072"
 names = [
     "BROLGAC_TEST_JIT_CACHE",
@@ -555,7 +563,6 @@ sort = "explanation"
 by = "#487"
 names = [
     "AbstractLibraryClass",
-    "AtomicFieldUpdaters",
     "BootstrapSiteMismatch",
     "CircularHierarchy",
     "ClassFileAPI",
@@ -661,7 +668,60 @@ why = "the pages of the two findings of method handle lookups (#379)"
 names = ["DynamicMethodLookup", "MethodLookupReference"]
 
 [[approved]]
+sort = "explanation"
+by = "#718"
+why = "the page of the missing generic signature queries (#718), added with the reflect type interfaces (#717); the implementer proposed the name"
+names = ["GenericSignatures"]
+
+[[approved]]
 sort = "json"
 by = "#437"
 why = "the finding of a field lookup that runs when the program does (#437)"
 names = ["PerfKind.ComputedFieldLookup"]
+
+[[approved]]
+sort = "json"
+by = "#818"
+why = "The finding for a class path file that a needed class cannot be loaded from (#818)."
+names = [
+    "FindingKind.UnusableClassFile", "FindingKind.UnusableClassFile.class", "FindingKind.UnusableClassFile.file",
+    "FindingKind.UnusableClassFile.reason", "UnusableReason.type", "UnusableReason.Malformed",
+    "UnusableReason.Malformed.detail", "UnusableReason.Unreadable", "UnusableReason.Unreadable.detail",
+    "UnusableReason.Misplaced", "UnusableReason.Misplaced.declares",
+]
+
+[[approved]]
+sort = "explanation"
+by = "#818"
+why = "The explanation page of the finding for a needed class path file that cannot be used (#818)."
+names = [
+    "UnusableClassFile",
+]
+
+[[approved]]
+sort = "json"
+by = "#818"
+why = "Why a `--throws` query went unanswered when a needed class path file cannot be loaded (#818); the key is the check report's."
+names = [
+    "ThrowsQueryError.unsupported_program.class_path_findings",
+]
+
+[[approved]]
+sort = "explanation"
+by = "#796"
+names = ["HttpServer"]
+
+[[approved]]
+sort = "json"
+by = "#885"
+names = ["FindingKind.UnprovenAccess.subtype"]
+
+[[approved]]
+sort = "explanation"
+by = "#797"
+names = ["HttpClient"]
+
+[[approved]]
+sort = "option"
+by = "#815"
+names = ["-jar"]

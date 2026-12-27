@@ -21,7 +21,7 @@ package java.util;
 
 
 class ReversedDeque<E> implements Deque<E> {
-    private final Deque<E> base;
+    final Deque<E> base;
 
     ReversedDeque(Deque<E> base) {
         this.base = base;
@@ -115,11 +115,14 @@ class ReversedDeque<E> implements Deque<E> {
         return base.containsAll(c);
     }
 
+    @SuppressWarnings("unchecked")
     @Override
     public boolean addAll(Collection<? extends E> c) {
         boolean changed = false;
-        for (var it = c.iterator(); it.hasNext();) {
-            addLast(it.next());
+        // Taken once, before the first addition: the source may be any view of this deque, whose
+        // walk would meet what is added (fixture BulkSelf).
+        for (Object e : c.toArray()) {
+            addLast((E) e);
             changed = true;
         }
         return changed;

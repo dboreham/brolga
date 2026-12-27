@@ -16,6 +16,10 @@ public class ForeignCallSignals {
     static final MethodHandle THREAD =
             handle("signalled_from_a_thread", FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT));
 
+    static final MethodHandle OBSERVE =
+            handle("observe_signals", FunctionDescriptor.ofVoid(JAVA_INT));
+    static final MethodHandle MERGED = handle("merged_signals", FunctionDescriptor.ofVoid());
+
     static MethodHandle handle(String name, FunctionDescriptor descriptor) {
         return LINKER.downcallHandle(LIBRARY.findOrThrow(name), descriptor);
     }
@@ -29,7 +33,20 @@ public class ForeignCallSignals {
         if (!mode.equals("unhooked")) {
             Runtime.getRuntime().addShutdownHook(new Thread(() -> hook(mode)));
         }
+        if (!mode.equals("unhooked")) {
+            OBSERVE.invokeExact(mode.equals("library") ? 3 : mode.startsWith("gc") ? 2 : 0);
+        }
+        System.gc();
         switch (mode) {
+            case "gcBoth", "gcBetween" -> {
+                allocateGarbage();
+                if (mode.equals("gcBetween")) {
+                    WAIT.invokeExact();
+                }
+                collect();
+            }
+            case "merged" -> MERGED.invokeExact(); // merged in main
+            case "equal" -> FOREVER.invokeExact(); // equal in main
             case "stuck" -> FOREVER.invokeExact(); // stuck in main
             case "deep" -> DEEP.invokeExact(900_000L); // deep in main
             case "exitStuck" -> System.exit(3);
@@ -45,17 +62,44 @@ public class ForeignCallSignals {
                 }
                 say("sorting");
                 Arrays.sort(values);
-                say("sorted " + values[values.length - 1]);
+                sorted = values;
             }
             default -> WAIT.invokeExact();
         }
-        say("returned");
+        System.gc();
+        callReturned = true;
         while (true) {
             Thread.sleep(10);
         }
     }
 
+    static byte[] garbage;
+    static int[] sorted;
+    static boolean collected;
+    static boolean callReturned;
+
+    static void allocateGarbage() {
+        garbage = new byte[32_000_000];
+        say("allocated " + garbage.length);
+    }
+
+    static void collect() {
+        garbage = null;
+        System.gc();
+        collected = true;
+    }
+
     static void hook(String mode) {
+        // A pending stop may prevent a print in main, so report its completion here.
+        if (collected) {
+            say("collected");
+        }
+        if (sorted != null) {
+            say("sorted " + sorted[sorted.length - 1]);
+        }
+        if (callReturned) {
+            say("returned");
+        }
         say("hook");
         try {
             switch (mode) {

@@ -92,7 +92,7 @@ import java.time.temporal.ValueRange;
  */
 public final class JapaneseDate
         extends ChronoDateImpl<JapaneseDate>
-        implements Serializable {
+        implements ChronoLocalDate, Serializable {
 
     /**
      * Minimum date.

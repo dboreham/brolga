@@ -11,7 +11,7 @@ import java.util.stream.Stream;
  * through {@code add} (fixture {@code CollectionsLifoQueue}).
  */
 final class LifoQueue<E> extends AbstractQueue<E> {
-    private final Deque<E> deque;
+    final Deque<E> deque;
 
     LifoQueue(Deque<E> deque) {
         this.deque = Objects.requireNonNull(deque);
@@ -21,6 +21,23 @@ final class LifoQueue<E> extends AbstractQueue<E> {
     public boolean add(E e) {
         deque.addFirst(e);
         return true;
+    }
+
+    // The source is read once, before the first addition: a view of a concurrent deque would meet
+    // what is added without end, and an ArrayDeque's walk refuses what the JVM's takes. A
+    // LinkedList's walk fails fast, as on the JVM (fixture BulkSelf).
+    @SuppressWarnings("unchecked")
+    @Override
+    public boolean addAll(Collection<? extends E> c) {
+        Deque<E> under = deque instanceof ReversedDeque<E> view ? view.base : deque;
+        if (under instanceof LinkedList<?> || c == this) {
+            return super.addAll(c);
+        }
+        Object[] added = c.toArray();
+        for (Object e : added) {
+            add((E) e);
+        }
+        return added.length != 0;
     }
 
     @Override

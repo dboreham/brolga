@@ -1,6 +1,6 @@
 # 0094: On an exactly full heap, implicit exceptions are still built where the JVM throws `OutOfMemoryError`
 
-- Status: adopted (a difference kept on purpose)
+- Status: adopted (a difference kept on purpose); the reserve is described in 0234
 - Date: 2026-12-11; the behaviour dates from the runtime-limits phase and was recorded only in `PROGRESS.md` and the status note until now
 
 ## Decision

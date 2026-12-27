@@ -22,8 +22,24 @@ final class PipeState {
     /** What isParallel() reports. Pipelines always run sequentially. */
     boolean parallel;
 
+    /**
+     * A range or a drawn source holds more elements than an array can. Only then does a sort ask
+     * for the size: asking may call a collection's size() (fixture ListStreamChanges).
+     */
+    boolean pastArraySize;
+
     private ArrayList<Runnable> handlers;
     private boolean handlersRan;
+
+    /** No array holds this many; the JVM's bound (fixture RandomStreamSorted). */
+    static final int ARRAY_BOUND = Integer.MAX_VALUE - 8;
+
+    /** Takes note of the size of a source that knows it without calling the program. */
+    void noteSize(long size) {
+        if (size >= ARRAY_BOUND) {
+            pastArraySize = true;
+        }
+    }
 
     void addHandler(Runnable handler) {
         if (handlers == null) {

@@ -87,6 +87,21 @@ public class ScannerChunks {
             run(delimiter, ",|,", HAS_NEXT, NEXT);
             run(delimiter, "ab|cd", HAS_NEXT, NEXT, HAS_NEXT);
         }
+        // Where no delimiter matches yet, the text belongs to a token, though one could still
+        // form there. A match that more input could change is waited for. So some of these give
+        // other tokens than the same text in one piece does.
+        for (String delimiter : new String[] {"abc|b", "b|abc", "ab+", "ab|a", "a+b"}) {
+            run(delimiter, "a|b|c|1|a|b|c", NEXT, NEXT, NEXT, NEXT);
+            run(delimiter, "abc1abc", NEXT, NEXT, NEXT);
+            run(delimiter, "a|b|c|1|a|b|c", HAS_NEXT, NEXT, HAS_NEXT, NEXT, HAS_NEXT, NEXT);
+            run(delimiter, "a|b|b|b|1|a|b", HAS_NEXT, NEXT, HAS_NEXT, NEXT);
+            run(delimiter, "a|b", HAS_NEXT, NEXT);
+        }
+        for (String delimiter : new String[] {"\\s*,\\s*", "(?=x)", "x*", "z$|,", "(?m)$", "ab(?!c)"}) {
+            run(delimiter, " | |,| |x|1|z| |,|x|\n|a|b|c|a|b", NEXT, NEXT, NEXT, NEXT, NEXT);
+            run(delimiter, " | |,| |x|1|z| |,|x|\n|a|b|c|a|b", HAS_NEXT, NEXT, HAS_NEXT, NEXT, HAS_NEXT);
+        }
+
         // A surrogate pair split between two reads.
         for (String delimiter : new String[] {null, ".", "(?m)^.", "(?s).{3}", ","}) {
             run(delimiter, "\ud83d|\ude00ab", NEXT, NEXT, NEXT);

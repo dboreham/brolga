@@ -243,7 +243,7 @@ None.
 | Program | Outcome | Check findings | Detail |
 | --- | --- | --- | --- |
 | ParseOptions | pass | 0 |  |
-| TypedOptions | compile-gap | 6 | error[UnresolvedMethod:ClassLookup]: org.apache.commons.cli.Converter.<clinit>, line 47: Class.forName(String) is not available |
+| TypedOptions | compile-gap | 3 | error[UnresolvedMethod:ClassLookup]: org.apache.commons.cli.Converter.<clinit>, line 47: Class.forName(String) is not available |
 
 ## jbock
 
@@ -257,4 +257,4 @@ None.
 | --- | --- | --- | --- |
 | StreamJson | pass | 0 |  |
 | TreeJson | pass | 0 |  |
-| MapObject | compile-gap | 263 | error[UnresolvedClass:Reflection]: com.google.gson.FieldAttributes.<init>, line 44: java.lang.reflect.Field is not available |
+| MapObject | compile-gap | 113 | error[UnresolvedClass:Reflection]: com.google.gson.FieldAttributes.<init>, line 44: java.lang.reflect.Field is not available |

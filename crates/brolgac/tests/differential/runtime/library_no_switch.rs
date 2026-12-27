@@ -50,8 +50,10 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ("waitFor", &[PARK]),
         ("put", &[HASH_CODE, FIND_FOR_WRITE, "java/util/concurrent/ConcurrentHashMap.put"]),
         ("putIfAbsent", &["java/util/concurrent/ConcurrentHashMap.put"]),
-        ("remove", &[HASH_CODE, HASH_CODE, FIND_FOR_WRITE, FIND_FOR_WRITE, HOLDS]),
-        ("replace", &[HASH_CODE, HASH_CODE, FIND_FOR_WRITE, FIND_FOR_WRITE, HOLDS]),
+        ("remove", &["java/util/concurrent/ConcurrentHashMap.removeKey", HASH_CODE, FIND_FOR_WRITE, HOLDS]),
+        ("removeKey", &[HASH_CODE, FIND_FOR_WRITE]),
+        ("replace", &["java/util/concurrent/ConcurrentHashMap.replaceHeld", HASH_CODE, FIND_FOR_WRITE]),
+        ("replaceHeld", &[HASH_CODE, FIND_FOR_WRITE, HOLDS]),
         ("computeIfAbsent", &[
             HASH_CODE, COMPUTING, FIND_FOR_WRITE,
             "java/util/concurrent/ConcurrentHashMap.lambda$computeIfAbsent$0",

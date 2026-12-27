@@ -46,7 +46,10 @@ impl<C: Clock> Scheduler<C> {
     /// Walks every list and returns the one each linked task is in. Each task is in at most
     /// one.
     fn check_lists(&self) -> BTreeMap<u32, ListId> {
-        let mut lists = vec![(ListId::Ready, self.ready)];
+        let mut lists = vec![
+            (ListId::Ready, self.ready),
+            (ListId::QueueWaiters, self.queues.waiters),
+        ];
         for (index, rec) in self.monitors.iter() {
             lists.push((ListId::Entry(index), rec.entry));
             lists.push((ListId::WaitSet(index), rec.waiters));
@@ -97,6 +100,7 @@ impl<C: Clock> Scheduler<C> {
                     Block::Wait { monitor, .. } => Some(ListId::WaitSet(monitor)),
                     Block::Enter { monitor, .. } => Some(ListId::Entry(monitor)),
                     Block::ClassInit(key) => Some(ListId::ClassInit(key)),
+                    Block::Queue(_) => Some(ListId::QueueWaiters),
                     Block::Park | Block::Sleep | Block::Io(_) | Block::Stopped(_) => None,
                 },
             };
@@ -151,6 +155,7 @@ impl<C: Clock> Scheduler<C> {
                             | Block::Sleep
                             | Block::Join(_)
                             | Block::Wait { .. }
+                            | Block::Queue(_)
                             | Block::Io(_)
                     )
                 ),

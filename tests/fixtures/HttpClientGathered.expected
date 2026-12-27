@@ -1,0 +1,12 @@
+== the decoder throws IllegalStateException
+  decoder
+  threw IllegalStateException(dec) 
+  failed IllegalStateException(dec) 
+  returned, failed IllegalStateException(dec) 
+  failed IllegalStateException(dec) 
+== the decoder throws AssertionError
+  decoder
+  threw AssertionError(dec) 
+  failed AssertionError(dec) 
+  returned, failed AssertionError(dec) 
+  failed AssertionError(dec) 

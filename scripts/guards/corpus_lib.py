@@ -422,7 +422,8 @@ def describe_kind(kind):
         parent = f"has the final class {kind['superclass']} as its superclass" if kind["superclass"] else "names no superclass"
         return f"{kind['class']} {parent}"
     if t == "UnprovenAccess":
-        return f"changed member {kind['owner']}.{kind['name']} with access not shown"
+        member = f".{kind['name']}" if kind["name"] else ""
+        return f"{kind['owner']}{member} is out of the using class's reach"
     if t == "DynamicServiceLoad":
         return f"ServiceLoader.load{kind['descriptor']} with a service that is not a class literal"
     if t == "ListedLoggerFinder":

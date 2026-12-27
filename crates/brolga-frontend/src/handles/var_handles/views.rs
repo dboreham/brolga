@@ -1,7 +1,9 @@
-//! The views of a `byte[]` as numbers of another type, from
-//! `MethodHandles.byteArrayViewVarHandle`.
+//! The views of the bytes of a `byte[]` or a `ByteBuffer` as numbers of another type, from
+//! `MethodHandles.byteArrayViewVarHandle` and `byteBufferViewVarHandle`.
 
 use ristretto_classfile::ClassFile;
+
+use crate::java_dialect::ViewBound;
 
 use crate::handles::{METHOD_HANDLES, method_references};
 
@@ -10,8 +12,14 @@ pub(crate) const BYTE_VIEWS: &str = "brolga/internal/ByteViews";
 /// The superclass of the handles.
 pub(crate) const BYTE_VIEW: &str = "java/lang/invoke/ByteViewVarHandle";
 pub(crate) const MAKE: &str = "make";
+/// What [`BYTE_VIEWS`] calls the [`MAKE`] of the views of a `ByteBuffer`.
+pub(crate) const MAKE_OVER_BUFFER: &str = "makeOverBuffer";
 pub(crate) const MAKE_DESCRIPTOR: &str = "(Ljava/lang/Class;Z)Ljava/lang/invoke/VarHandle;";
 pub(crate) const FACTORY: &str = "byteArrayViewVarHandle";
+/// The same for a `ByteBuffer`.
+pub(crate) const BUFFER_VIEWS: &str = "java/nio/ByteBufferViews";
+pub(super) const BUFFER_VIEW: &str = "java/lang/invoke/ByteBufferViewVarHandle";
+pub(crate) const BUFFER_FACTORY: &str = "byteBufferViewVarHandle";
 
 /// The type of the numbers and the order of their bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,17 +68,24 @@ impl View {
 pub(crate) struct ViewAccess {
     pub(crate) view: View,
     pub(crate) store: bool,
+    pub(crate) bound: ViewBound,
 }
 
-/// The access that a call of `name` in [`BYTE_VIEWS`] stands for.
-pub(crate) fn placeholder(name: &str) -> Option<ViewAccess> {
+/// The access that a call of `name` in `class` stands for.
+pub(crate) fn placeholder(class: &str, name: &str) -> Option<ViewAccess> {
+    let bound = match class {
+        BYTE_VIEWS => ViewBound::Length,
+        BUFFER_VIEWS => ViewBound::Buffer,
+        _ => return None,
+    };
     View::all()
-        .flat_map(|view| [false, true].map(|store| ViewAccess { view, store }))
+        .flat_map(|view| [false, true].map(|store| ViewAccess { view, store, bound }))
         .find(|a| a.view.method(if a.store { "store" } else { "load" }) == name)
 }
 
-pub(super) fn asks_for_one(cf: &ClassFile) -> bool {
+/// Whether `cf` calls `factory` of `MethodHandles`.
+pub(super) fn asks_for_one(cf: &ClassFile, factory: &str) -> bool {
     method_references(cf)
         .iter()
-        .any(|(class, name, _)| class == METHOD_HANDLES && name == FACTORY)
+        .any(|(class, name, _)| class == METHOD_HANDLES && name == factory)
 }

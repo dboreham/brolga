@@ -11,6 +11,11 @@
 //! base name with a `/` names no class. Properties bundles are resources, embedded by the
 //! resource plan.
 //!
+//! A class of a bundle's name that cannot be loaded, itself or through a supertype, gets a
+//! factory, so a build that can reach the lookup names the file. Where a properties file stands
+//! in for it, the lookup succeeds on the JVM, so the table holds its name instead and creating it
+//! throws, as a direct `newBundle` call does for every such class.
+//!
 //! A direct `ResourceBundle.Control.newBundle` call may name any class, with a name built at run
 //! time, and throws for one that cannot be a bundle. So a program with a class that calls it also
 //! gets a `BundleFactory` whose `declared` lists every program class: a factory for each bundle class
@@ -26,13 +31,16 @@ use brolga_frontend::descriptor::parse_method_descriptor;
 use ristretto_classfile::{
     ClassAccessFlags, ClassFile, Constant, MethodAccessFlags, attributes::Instruction,
 };
+use rustc_hash::FxHashSet;
 
 use crate::{
     CompilerError,
+    resources::ResourceProvider,
     services::{
         Builder, ClassIndex, FACTORY as SERVICE_FACTORY, build_index, bundle_factory_class,
-        is_subtype,
+        cannot_load, is_subtype,
     },
+    unloadable::Unloadable,
 };
 
 /// The classes a compile adds for resource bundles, and what they stand for.
@@ -48,6 +56,8 @@ pub struct BundlePlan {
 pub fn plan(
     program: &[Vec<u8>],
     stdlib: &dyn Fn() -> Result<Vec<Vec<u8>>, CompilerError>,
+    resources: Option<&dyn ResourceProvider>,
+    unloadable: &Unloadable,
 ) -> Result<BundlePlan, CompilerError> {
     let bases = candidate_bases(program);
     let direct = calls_new_bundle(program);
@@ -61,6 +71,8 @@ pub fn plan(
             let name = class.constant_pool.try_get_class(class.this_class).ok()?;
             Some(name.to_str_lossy().into_owned())
         })
+        // A class whose file cannot be loaded may be a bundle the program asks for.
+        .chain(unloadable.names().map(str::to_owned))
         .collect();
     let mut matches: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for base in &bases {
@@ -87,11 +99,28 @@ pub fn plan(
         return Ok(BundlePlan::default());
     }
     let index = build_index(program, &stdlib()?);
-    let mut tables: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut tables: BTreeMap<&str, Vec<Listed>> = BTreeMap::new();
+    // Listed only when some class cannot be loaded.
+    let mut files: Option<FxHashSet<String>> = None;
     for (base, found) in matches {
-        let bundles: Vec<&str> = found
+        let base_name_length = base.len();
+        let bundles: Vec<Listed> = found
             .into_iter()
-            .filter(|class| matches!(kind(&index, class), Kind::Bundle))
+            .filter_map(|class| {
+                if !cannot_load(&index, class, unloadable) {
+                    return matches!(kind(&index, class), Kind::Bundle)
+                        .then_some(Listed::Class(class));
+                }
+                let files = files.get_or_insert_with(|| {
+                    let listing = resources.map(|r| r.listing()).unwrap_or_default();
+                    listing.into_iter().map(|file| file.name).collect()
+                });
+                Some(if has_properties(files, class, base_name_length) {
+                    Listed::Throws(class)
+                } else {
+                    Listed::Class(class)
+                })
+            })
             .collect();
         if !bundles.is_empty() {
             tables.insert(base, bundles);
@@ -106,18 +135,24 @@ pub fn plan(
             .map(String::as_str)
             .filter(|name| !is_library(name) && !name.ends_with("-info"))
         {
+            if cannot_load(&index, class, unloadable) {
+                others.push(listed_name(CANNOT_LOAD, class));
+                continue;
+            }
             match kind(&index, class) {
                 Kind::Bundle => declared.push(class),
-                Kind::Refused(letter) => {
-                    others.push(format!("{letter}{}\n", class.replace('/', ".")));
-                }
+                Kind::Refused(letter) => others.push(listed_name(letter, class)),
             }
         }
     }
     if tables.is_empty() && !direct {
         return Ok(BundlePlan::default());
     }
-    let factories = factory_names(tables.values().flatten().chain(&declared).copied());
+    let created = tables.values().flatten().filter_map(|listed| match listed {
+        Listed::Class(class) => Some(*class),
+        Listed::Throws(_) => None,
+    });
+    let factories = factory_names(created.chain(declared.iter().copied()));
     let mut classes = Vec::new();
     let mut names = BTreeMap::new();
     if !tables.is_empty() {
@@ -150,6 +185,38 @@ pub fn plan(
     Ok(BundlePlan { classes, names })
 }
 
+/// A class in a base name's table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed<'a> {
+    /// Created by its factory.
+    Class(&'a str),
+    /// Cannot be loaded, and a properties file stands in for it.
+    Throws(&'a str),
+}
+
+/// `BundleFactory.declared`'s letter for a class that cannot be loaded.
+const CANNOT_LOAD: char = 'n';
+
+/// One class in a string of names, as `BundleFactory.declared` describes it.
+fn listed_name(letter: char, class: &str) -> String {
+    format!("{letter}{}\n", class.replace('/', "."))
+}
+
+/// Whether a properties file has the name of `class`, or of a parent of it down to the base name,
+/// which is the first `base` bytes. A lookup that tries `class` then finds a bundle without it.
+fn has_properties(files: &FxHashSet<String>, class: &str, base: usize) -> bool {
+    let mut name = class;
+    loop {
+        if files.contains(&format!("{name}.properties")) {
+            return true;
+        }
+        match name.rfind('_') {
+            Some(end) if end >= base => name = &name[..end],
+            _ => return false,
+        }
+    }
+}
+
 /// What a direct `newBundle` call makes of a program class.
 enum Kind {
     Bundle,
@@ -176,9 +243,15 @@ fn kind(index: &ClassIndex, class: &str) -> Kind {
 /// Whether `class` is in one of the library's packages. Loose input class files can hold the
 /// library's own classes, as the differential tests' JIT run does.
 fn is_library(class: &str) -> bool {
-    ["java/", "javax/", "jdk/", "brolga/"]
-        .iter()
-        .any(|package| class.starts_with(package))
+    [
+        "java/",
+        "javax/",
+        "jdk/",
+        "com/sun/net/httpserver/",
+        "brolga/",
+    ]
+    .iter()
+    .any(|package| class.starts_with(package))
 }
 
 /// Whether a program class refers to a method with `newBundle`'s name and descriptor. The
@@ -250,10 +323,10 @@ fn candidate_bases(program: &[Vec<u8>]) -> BTreeSet<String> {
 }
 
 /// The bundle names whose table lists `class`, joined.
-fn bundle_of(tables: &BTreeMap<&str, Vec<&str>>, class: &str) -> String {
+fn bundle_of(tables: &BTreeMap<&str, Vec<Listed>>, class: &str) -> String {
     let bases: Vec<&str> = tables
         .iter()
-        .filter(|(_, classes)| classes.contains(&class))
+        .filter(|(_, classes)| classes.contains(&Listed::Class(class)))
         .map(|(base, _)| *base)
         .collect();
     bases.join(", ")
@@ -290,7 +363,7 @@ fn store_factory(
 
 /// The table class, with one method per base name and `getBundle` descriptor.
 fn table_class(
-    tables: &BTreeMap<&str, Vec<&str>>,
+    tables: &BTreeMap<&str, Vec<Listed>>,
     factories: &BTreeMap<&str, String>,
 ) -> Result<Vec<u8>, CompilerError> {
     let mut table = Builder::new(BUNDLE_TABLE, &[])?;
@@ -312,7 +385,21 @@ fn table_class(
             code.push(table.push_int(classes.len())?);
             code.push(Instruction::Anewarray(object));
             for (i, class) in classes.iter().enumerate() {
-                store_factory(&mut table, &mut code, i, &factories[class])?;
+                match class {
+                    Listed::Class(class) => {
+                        store_factory(&mut table, &mut code, i, &factories[class])?;
+                    }
+                    Listed::Throws(class) => {
+                        let names = format!("\n{}", listed_name(CANNOT_LOAD, class));
+                        let constant = table.string(&names)?;
+                        code.extend([
+                            Instruction::Dup,
+                            table.push_int(i)?,
+                            Instruction::Ldc_w(constant),
+                            Instruction::Aastore,
+                        ]);
+                    }
+                }
             }
             let hidden = table.method_ref(
                 RESOURCE_BUNDLE,
@@ -414,7 +501,12 @@ mod tests {
             class("app/Main", &["app.Messages"]),
             class("app/Messages_fr", &[]),
         ];
-        assert!(plan(&program, &no_stdlib).expect("plan").classes.is_empty());
+        assert!(
+            plan(&program, &no_stdlib, None, &Default::default())
+                .expect("plan")
+                .classes
+                .is_empty()
+        );
     }
 
     /// A constant that names no class gets no table, and reads no library either.
@@ -424,6 +516,11 @@ mod tests {
             "app/Main",
             &["java/util/ResourceBundle", "getBundle", "app.Messages"],
         )];
-        assert!(plan(&program, &no_stdlib).expect("plan").classes.is_empty());
+        assert!(
+            plan(&program, &no_stdlib, None, &Default::default())
+                .expect("plan")
+                .classes
+                .is_empty()
+        );
     }
 }

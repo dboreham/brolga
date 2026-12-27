@@ -103,7 +103,7 @@ import java.time.temporal.ValueRange;
  * This class is immutable and thread-safe.
  */
 public final class YearMonth
-        implements Temporal, TemporalAdjuster, Comparable<YearMonth>, Serializable, TemporalAccessor {
+        implements Temporal, TemporalAdjuster, Comparable<YearMonth>, Serializable {
 
     /**
      * The year.

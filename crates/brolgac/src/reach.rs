@@ -28,7 +28,7 @@
 //! a `NativeMethod` finding, as a direct call to it is in lowering. It sits on the call, or on
 //! the native method when the call is in the class library.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -42,6 +42,7 @@ use brolga_frontend::{
     },
     mangle_method_symbol,
     services::SERVICE_TABLE,
+    shown_name,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -63,6 +64,7 @@ use crate::{
         classify_virtual, native_method,
     },
     lowering::{SYSTEM_STREAM_FIELDS, UNCAUGHT_HANDLER},
+    platform::Platform,
     program_facts::{self, ProgramFact, ProgramFacts},
     shutdown, upcalls,
     why::{DispatchPair, EdgeKind, GraphNode, ReachGraph},
@@ -119,6 +121,19 @@ enum DispatchSite {
         interface_id: u32,
         slot: usize,
     },
+}
+
+/// The `site_type` of a call on an array.
+const ARRAY: &str = "[";
+
+/// The type whose instances `site` can call. All arrays count as one type, because they are no
+/// class of their own: a call on one selects from `Object`'s table.
+fn site_type(site: &DispatchSite) -> &str {
+    match site {
+        DispatchSite::VTable { receiver, .. } if receiver.starts_with('[') => ARRAY,
+        DispatchSite::VTable { receiver, .. } => receiver,
+        DispatchSite::ITable { interface, .. } => interface,
+    }
 }
 
 /// A node of the graph while it is recorded.
@@ -272,14 +287,18 @@ fn roots(metadata: &ProgramMetadata) -> Vec<Root> {
 /// every dispatch site so far, so the work is bounded by the size of the reachable code plus
 /// dispatch sites times instantiated classes.
 ///
+/// A body is lifted for `platform`, the system the program is built for.
+///
 /// With `record`, it also keeps every edge it follows in [`Reachability::graph`], for `--why`
 /// and `--size-drivers`.
-pub fn analyze(
+pub(crate) fn analyze(
     ctx: &mut Context,
     program: &mut LiftedProgram,
     layout: &ProgramLayout,
+    platform: &dyn Platform,
     record: bool,
 ) -> Result<Reachability, FrontendError> {
+    program.metadata.composes_file_names = platform.composes_file_names();
     let roots = roots(&program.metadata);
     analyze_from(ctx, program, layout, roots, record)
 }
@@ -317,7 +336,8 @@ fn analyze_from(
             defined: lifter.concrete_methods(),
             removed: &removed,
         },
-        supertypes: FxHashMap::default(),
+        instances_by_type: FxHashMap::default(),
+        sites_by_type: FxHashMap::default(),
         sites: Vec::new(),
         site_set: FxHashSet::default(),
         worklist: Vec::new(),
@@ -392,6 +412,14 @@ fn analyze_from(
         sites,
         ..
     } = analysis;
+    // A folded query must agree with the final method set, including late discoveries.
+    for fact in ProgramFact::ALL {
+        assert_eq!(
+            holding.holds(fact),
+            fact.triggers().iter().any(|s| result.methods.contains(s)),
+            "a program fact disagrees with its reachable sources: {fact:?}"
+        );
+    }
     result.facts = holding;
     if let Some(mut log) = edges {
         mark_fact_arms(ctx, &mut log, holding);
@@ -591,8 +619,9 @@ fn finish_graph(ctx: &Context, program: &LiftedProgram, log: EdgeLog) -> ReachGr
 
 /// What an op names: the method it calls, the class it creates or initializes, or the field.
 fn referenced(ctx: &Context, op: Ptr<Operation>) -> String {
-    let member =
-        |owner: String, name: String, descriptor: String| format!("{owner}.{name}{descriptor}");
+    let member = |owner: String, name: String, descriptor: String| {
+        format!("{owner}.{}{descriptor}", shown_name(&owner, &name))
+    };
     if let Some(call) = Operation::get_op::<JavaInvokeStaticOp>(op, ctx) {
         member(call.owner(ctx), call.name(ctx), call.descriptor(ctx))
     } else if let Some(call) = Operation::get_op::<JavaInvokeSpecialOp>(op, ctx) {
@@ -819,8 +848,10 @@ struct Analysis<'a> {
     metadata: &'a ProgramMetadata,
     layout: Layouts<'a>,
     funcs: CallableFuncs<'a>,
-    /// Every superclass and superinterface of a class, computed on first use.
-    supertypes: FxHashMap<String, FxHashSet<String>>,
+    /// The instantiated classes whose objects a call on a type can meet, by `site_type`.
+    instances_by_type: FxHashMap<String, BTreeSet<String>>,
+    /// The places in `sites` of the calls on a type, by `site_type`.
+    sites_by_type: FxHashMap<String, Vec<usize>>,
     sites: Vec<DispatchSite>,
     site_set: FxHashSet<DispatchSite>,
     worklist: Vec<String>,
@@ -949,7 +980,7 @@ impl Analysis<'_> {
                 self.reach(&upcalls::RUN_SYMBOL);
             }
             // The runtime calls the hooks' runner, in a program that can register a hook.
-            if symbol == *shutdown::ADD_SYMBOL {
+            if symbol == *shutdown::ADD_SYMBOL || symbol == *shutdown::AT_END_SYMBOL {
                 self.reach(&shutdown::RUNNER_SYMBOL);
             }
             if symbol == *shutdown::DELETE_ADD_SYMBOL {
@@ -1024,7 +1055,22 @@ impl Analysis<'_> {
         if !self.result.instantiated.insert(class.to_owned()) {
             return;
         }
-        for site in self.sites.clone() {
+        let types = self.types_of(class);
+        let mut places: Vec<usize> = types
+            .iter()
+            .filter_map(|name| self.sites_by_type.get(name))
+            .flatten()
+            .copied()
+            .collect();
+        places.sort_unstable();
+        for name in types {
+            self.instances_by_type
+                .entry(name)
+                .or_default()
+                .insert(class.to_owned());
+        }
+        for place in places {
+            let site = self.sites[place].clone();
             self.dispatch(class, &site);
         }
     }
@@ -1034,28 +1080,32 @@ impl Analysis<'_> {
         if !self.site_set.insert(site.clone()) {
             return;
         }
+        let place = self.sites.len();
         self.sites.push(site.clone());
+        self.sites_by_type
+            .entry(site_type(&site).to_owned())
+            .or_default()
+            .push(place);
         let op = self
             .current_op
             .expect("dispatch sites are added while a call is scanned");
         let origin = (self.current_func.clone(), op);
         self.site_origins.insert(site.clone(), origin);
-        let mut classes: Vec<String> = self.result.instantiated.iter().cloned().collect();
-        classes.sort();
+        let classes = self
+            .instances_by_type
+            .get(site_type(&site))
+            .cloned()
+            .unwrap_or_default();
         for class in classes {
             self.dispatch(&class, &site);
         }
     }
 
-    /// Reaches the function that `site` calls on an instance of exactly `class`.
+    /// Reaches the function that `site` calls on an instance of exactly `class`, which is one of
+    /// `instances_by_type` for the site.
     fn dispatch(&mut self, class: &str, site: &DispatchSite) {
         let entry = match site {
-            DispatchSite::VTable { receiver, slot } => {
-                // Arrays are no class of their own: a call on one selects from `Object`'s table.
-                let array = class == CLS_OBJECT && receiver.starts_with('[');
-                if !array && !self.is_subtype(class, receiver) {
-                    return;
-                }
+            DispatchSite::VTable { slot, .. } => {
                 let entry = &self.class_layout(class).vtable[*slot];
                 entry.impl_symbol.clone().map(|s| (s, entry.is_runtime))
             }
@@ -1064,15 +1114,6 @@ impl Analysis<'_> {
                 interface_id,
                 slot,
             } => {
-                // The runtime implements `BuiltinCore` classes, and the layout gives them no
-                // itables, so no compiled method is reached through one.
-                let builtin_core = self
-                    .metadata
-                    .get(class)
-                    .is_some_and(|c| c.origin == ClassOrigin::BuiltinCore);
-                if builtin_core || !self.is_subtype(class, interface) {
-                    return;
-                }
                 let itable = self
                     .class_layout(class)
                     .itables
@@ -1158,26 +1199,24 @@ impl Analysis<'_> {
             .unwrap_or_else(|| panic!("instantiated class {class} has no layout"))
     }
 
-    fn is_subtype(&mut self, class: &str, sup: &str) -> bool {
-        if class == sup || sup == CLS_OBJECT {
-            return true;
+    /// The types a call may name to meet an object of `class`, as `site_type` gives them.
+    fn types_of(&self, class: &str) -> FxHashSet<String> {
+        let mut all = FxHashSet::from_iter([class.to_owned(), CLS_OBJECT.to_owned()]);
+        if class == CLS_OBJECT {
+            all.insert(ARRAY.to_owned());
         }
-        if !self.supertypes.contains_key(class) {
-            let mut all = FxHashSet::default();
-            let mut stack = vec![class.to_owned()];
-            while let Some(name) = stack.pop() {
-                let Some(info) = self.metadata.get(&name) else {
-                    continue;
-                };
-                for next in info.super_name.iter().chain(&info.interfaces) {
-                    if all.insert(next.clone()) {
-                        stack.push(next.clone());
-                    }
+        let mut stack = vec![class.to_owned()];
+        while let Some(name) = stack.pop() {
+            let Some(info) = self.metadata.get(&name) else {
+                continue;
+            };
+            for next in info.super_name.iter().chain(&info.interfaces) {
+                if all.insert(next.clone()) {
+                    stack.push(next.clone());
                 }
             }
-            self.supertypes.insert(class.to_owned(), all);
         }
-        self.supertypes[class].contains(sup)
+        all
     }
 
     fn follow(&mut self, target: CallTarget) {

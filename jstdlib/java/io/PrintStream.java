@@ -15,8 +15,8 @@ import java.util.Objects;
  * and so does any print whose text contains a newline.
  *
  * <p>Every method but {@link #charset} locks this stream for its whole output, so a line and its
- * end are one step to another thread. An object's {@code toString} runs before the lock, as the
- * JVM's lock map shows.
+ * end are one step to another thread. In print and println an object's {@code toString} runs
+ * before the lock, as the JVM's lock map shows. In format it runs under it.
  */
 public class PrintStream extends FilterOutputStream implements Appendable, Closeable {
     private final boolean autoFlush;
@@ -421,23 +421,37 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
         return format(l, format, args);
     }
 
+    // format(String, ...) does not call format(Locale, ...), which a subclass may override.
     public PrintStream format(String format, Object... args) {
-        return format(Locale.getDefault(Locale.Category.FORMAT), format, args);
+        Formatter.__jrtDates();
+        return __jrtFormat(format, args);
     }
 
-    /**
-     * Formats into this stream through a Formatter that appends here. A closed stream only notes the
-     * error: by probe it asks no argument for its text and reads no format (fixture IoText).
-     */
     public PrintStream format(Locale l, String format, Object... args) {
+        Formatter.__jrtDates();
+        return __jrtFormat(l, format, args);
+    }
+
+    public PrintStream __jrtPrintf(String format, Object... args) {
+        return __jrtFormat(format, args);
+    }
+
+    public PrintStream __jrtPrintf(Locale l, String format, Object... args) {
+        return __jrtFormat(l, format, args);
+    }
+
+    public PrintStream __jrtFormat(String format, Object... args) {
+        return __jrtFormat(Locale.getDefault(Locale.Category.FORMAT), format, args);
+    }
+
+    public PrintStream __jrtFormat(Locale l, String format, Object... args) {
         synchronized (this) {
-            if (out == null) {
-                failed = true;
-                return this;
+            // FormatTargets: a closed stream only notes the error. Each write does the flushing.
+            if (writable()) {
+                new Formatter(this, l).__jrtFormat(format, args);
             }
-            new Formatter((Appendable) this, l).format(l, format, args);
-            return this;
         }
+        return this;
     }
 
     public Charset charset() {

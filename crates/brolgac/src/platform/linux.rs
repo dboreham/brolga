@@ -3,7 +3,8 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -21,6 +22,10 @@ const SETTINGS_SECTION: &str = ".brolga.settings";
 impl Platform for Linux {
     fn without_sockets(&self) -> Option<&'static str> {
         None
+    }
+
+    fn composes_file_names(&self) -> bool {
+        false
     }
 
     fn binary_format(&self) -> BinaryFormat {
@@ -86,12 +91,19 @@ impl Platform for Linux {
         Ok(dropped_sections(printed))
     }
 
-    fn missing_linker(&self) -> &'static str {
-        "on Debian or Ubuntu, install the packages gcc and libc6-dev"
+    fn linker_not_started(&self, error: &io::Error) -> CompilerError {
+        match error.kind() {
+            io::ErrorKind::NotFound => {
+                CompilerError::NoCCompiler(no_c_compiler(read_os_release().as_deref()))
+            }
+            _ => CompilerError::Linker(format!(
+                "cannot run the C compiler `cc`: {error}. brolgac links with it"
+            )),
+        }
     }
 
     fn explain_link_failure(&self, printed: &str) -> String {
-        explain_missing_c_library(printed)
+        explain_missing_c_library(printed, read_os_release)
     }
 }
 
@@ -167,15 +179,105 @@ fn dropped_sections(stderr: &str) -> Vec<String> {
         .collect()
 }
 
+/// The command that installs a C compiler, by the names `os-release` gives a system.
+const INSTALL_COMMANDS: &[(&[&str], &str)] = &[
+    (&["debian", "ubuntu"], "sudo apt install gcc libc6-dev"),
+    (&["fedora", "rhel", "centos"], "sudo dnf install gcc"),
+    (&["arch"], "sudo pacman -S gcc"),
+    (&["suse", "opensuse"], "sudo zypper install gcc"),
+];
+
+/// What a build says of a system it has no command for.
+const NEEDS_C_COMPILER: &str = "A C compiler (cc, from gcc or clang) and the C library's \
+     development files are needed.";
+
+/// What a build says without `cc`, after `brolgac: `.
+fn no_c_compiler(os_release: Option<&str>) -> String {
+    format!(
+        "no C compiler (cc) found to link the program.\n  {}",
+        install_advice(os_release)
+    )
+}
+
+/// What to install for linking. `os_release` is the text of the system's `os-release` file, which
+/// is only compared and never printed.
+fn install_advice(os_release: Option<&str>) -> &'static str {
+    let (mut id, mut id_like) = (None, None);
+    for line in os_release.unwrap_or_default().lines() {
+        match line.split_once('=') {
+            Some(("ID", value)) => id = os_release_value(value),
+            Some(("ID_LIKE", value)) => id_like = os_release_value(value),
+            _ => {}
+        }
+    }
+    let command = id
+        .iter()
+        .map(String::as_str)
+        .chain(
+            id_like
+                .iter()
+                .flat_map(|names| names.split_ascii_whitespace()),
+        )
+        .find_map(|name| {
+            INSTALL_COMMANDS
+                .iter()
+                .find(|(names, _)| names.contains(&name))
+                .map(|(_, command)| *command)
+        });
+    command.unwrap_or(NEEDS_C_COMPILER)
+}
+
+/// The value of an `os-release` assignment, as os-release(5) writes it: bare, in single quotes,
+/// or in double quotes with `\\` before `$`, `"`, `` ` `` and `\\`. `None` when it is none of these.
+fn os_release_value(written: &str) -> Option<String> {
+    let written = written.trim_end_matches([' ', '\t']);
+    if let Some(rest) = written.strip_prefix('\'') {
+        let inner = rest.strip_suffix('\'')?;
+        return (!inner.contains('\'')).then(|| inner.to_owned());
+    }
+    if let Some(rest) = written.strip_prefix('"') {
+        let mut chars = rest.strip_suffix('"')?.chars();
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => value.push(chars.next().filter(|c| "$\"`\\".contains(*c))?),
+                '$' | '"' | '`' => return None,
+                _ => value.push(c),
+            }
+        }
+        return Some(value);
+    }
+    written
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        .then(|| written.to_owned())
+}
+
+/// The first of the system's `os-release` files that can be read, to a bounded length.
+fn read_os_release() -> Option<String> {
+    ["/etc/os-release", "/usr/lib/os-release"]
+        .iter()
+        .find_map(|path| {
+            // Opening a FIFO would wait for a writer.
+            if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            let file = fs::File::open(path).ok()?;
+            file.take(1 << 16).read_to_end(&mut bytes).ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        })
+}
+
 /// The linker's output, led by what to install when it lacks the C library's startup files.
-fn explain_missing_c_library(stderr: &str) -> String {
+fn explain_missing_c_library(stderr: &str, os_release: impl FnOnce() -> Option<String>) -> String {
     let no_c_library = ["Scrt1.o", "crt1.o", "crti.o"]
         .iter()
         .any(|file| stderr.contains(&format!("cannot find {file}")));
     if no_c_library {
         format!(
-            "the C library's development files are missing; on Debian or Ubuntu, install the \
-             package libc6-dev\n{stderr}"
+            "the C library's development files are missing.\n  {}\n{stderr}",
+            install_advice(os_release().as_deref())
         )
     } else {
         stderr.to_owned()
@@ -185,6 +287,64 @@ fn explain_missing_c_library(stderr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HEADER: &str = "no C compiler (cc) found to link the program.\n  ";
+
+    #[test]
+    fn each_system_is_given_its_own_command() {
+        let apt = "sudo apt install gcc libc6-dev";
+        let dnf = "sudo dnf install gcc";
+        let pacman = "sudo pacman -S gcc";
+        let zypper = "sudo zypper install gcc";
+        for (text, command) in [
+            ("ID=debian\n", apt),
+            ("NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n", apt),
+            ("ID=fedora\n", dnf),
+            ("ID=\"rhel\"\n", dnf),
+            ("ID='centos'\n", dnf),
+            ("ID=arch\n", pacman),
+            ("ID=suse\n", zypper),
+            ("ID=opensuse\n", zypper),
+            ("ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n", zypper),
+            ("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n", apt),
+            ("ID=rocky\nID_LIKE=\"rhel centos fedora\"\n", dnf),
+            ("ID=manjaro\nID_LIKE=arch\n", pacman),
+            // `ID` decides before `ID_LIKE`, and `ID_LIKE` in its own order.
+            ("ID_LIKE=debian\nID=arch\n", pacman),
+            ("ID=other\nID_LIKE=\"unknown arch debian\"\n", pacman),
+            ("# ID=debian\nID=arch  \n", pacman),
+            ("ID=arch\nID=fedora\n", dnf),
+        ] {
+            assert_eq!(
+                no_c_compiler(Some(text)),
+                format!("{HEADER}{command}"),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_system_without_a_command_is_told_what_it_needs() {
+        let needs = format!(
+            "{HEADER}A C compiler (cc, from gcc or clang) and the C library's development files \
+             are needed."
+        );
+        for text in [
+            None,
+            Some(""),
+            Some("ID=alpine\n"),
+            Some("ID=\"debian\n"),
+            Some("ID='de'bian'\n"),
+            Some("ID=de bian\n"),
+            Some("ID=$(debian)\n"),
+            Some("ID=\"de\\bian\"\n"),
+            Some("ID = debian\n"),
+            Some("  ID=debian\n"),
+            Some("ID=Debian\n"),
+        ] {
+            assert_eq!(no_c_compiler(text), needs, "{text:?}");
+        }
+    }
 
     /// Each linker's `--print-gc-sections` line names the function of the section it drops.
     #[test]
@@ -201,11 +361,14 @@ mod tests {
     #[test]
     fn a_link_without_the_c_library_says_what_to_install() {
         let ld = "/usr/bin/ld.bfd: cannot find Scrt1.o: No such file or directory\n";
-        let explained = explain_missing_c_library(ld);
-        assert!(explained.starts_with("the C library's development files are missing"));
-        assert!(explained.ends_with(ld));
+        let explained = explain_missing_c_library(ld, || Some("ID=fedora\n".to_owned()));
+        assert_eq!(
+            explained,
+            format!("the C library's development files are missing.\n  sudo dnf install gcc\n{ld}")
+        );
         let other = "undefined reference to `jrt_missing'\n";
-        assert_eq!(explain_missing_c_library(other), other);
+        let unread = || panic!("os-release is read only for a missing C library");
+        assert_eq!(explain_missing_c_library(other, unread), other);
     }
 
     fn arguments(symbols: Symbols, listing: bool, address_sanitizer: bool) -> Vec<OsString> {

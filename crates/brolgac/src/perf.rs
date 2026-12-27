@@ -16,10 +16,10 @@ use brolga_frontend::{
     FindingCategory, FindingLocation, LiftedProgram, MethodId,
     java_dialect::{
         ElemKind, JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaCheckCastOp,
-        JavaConstIntOp, JavaConstLongOp, JavaConstStringOp, JavaGetFieldOp, JavaInstanceOfOp,
-        JavaInvokeInterfaceOp, JavaInvokeSpecialOp, JavaInvokeStaticOp, JavaInvokeVirtualOp,
-        JavaNewOp, JavaPutFieldOp,
+        JavaConstIntOp, JavaConstLongOp, JavaGetFieldOp, JavaInstanceOfOp, JavaInvokeInterfaceOp,
+        JavaInvokeSpecialOp, JavaInvokeStaticOp, JavaInvokeVirtualOp, JavaNewOp, JavaPutFieldOp,
     },
+    shown_name,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -46,7 +46,7 @@ use crate::opt::{
 /// What a performance finding is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum PerfKind {
-    /// An allocation that escapes, so it is not scalar-replaced. There is no stack allocation.
+    /// An allocation that escapes, so it is on the heap: neither scalar-replaced nor in the frame.
     AllocationEscapes,
     /// A virtual or interface call in a loop that CHA left dispatched.
     CallNotDevirtualized,
@@ -105,8 +105,9 @@ pub const FEATURE_TABLE: &[FeatureEntry] = &[
         kind: PerfKind::Boxing,
         category: FindingCategory::Unoptimized,
         reason: "boxing calls valueOf, which allocates for values outside the box cache (always, \
-                 for Float and Double); there is no box elimination, and escape analysis cannot \
-                 remove a box that valueOf may store in its cache. A constant inside the cache \
+                 for Float and Double); the box is not removed. Where valueOf is inlined and \
+                 nothing keeps the box, it lives in the frame instead of the heap, unless the method is on a \
+                 cycle of calls or its frame's budget for such objects is spent. A constant inside the cache \
                  range the API documentation guarantees is not reported, because it never \
                  allocates",
     },
@@ -114,10 +115,10 @@ pub const FEATURE_TABLE: &[FeatureEntry] = &[
         kind: PerfKind::RegexCompiledPerCall,
         category: FindingCategory::InherentlySlow,
         reason: "String.matches, replaceAll, replaceFirst, splitWithDelimiters and \
-                 Pattern.matches compile the regular expression on every call, here and on the \
-                 JVM, and so does split when its pattern is more than one literal character; \
-                 compile it once into a static final Pattern. A judgment: a compiler could \
-                 cache a constant pattern, but the program asks for the work and the fix is local",
+                 Pattern.matches compile a regular expression that is not a constant where they \
+                 are called on every call; compile it once and keep the Pattern. A judgment: the \
+                 program asks for the work and the fix is local. A constant one is kept and used \
+                 again while it is among the 64 the table holds",
     },
     FeatureEntry {
         kind: PerfKind::FormatParsedPerCall,
@@ -138,11 +139,12 @@ pub const FEATURE_TABLE: &[FeatureEntry] = &[
     FeatureEntry {
         kind: PerfKind::ComputedFieldLookup,
         category: FindingCategory::InherentlySlow,
-        reason: "Lookup.findVarHandle and findStaticVarHandle with a class, name or type that is \
-                 not a constant search a table when the program runs, which keeps every field \
-                 they could name, and each access through the handle is an interface call. A \
-                 judgment: constant arguments and a static final handle compile to the field \
-                 access",
+        reason: "Lookup.findVarHandle and findStaticVarHandle, and the newUpdater of an atomic \
+                 field updater, with a class, name or type that is not a constant search a table \
+                 when the program runs, which keeps every field they could name, and each access \
+                 through the handle or updater is a call that is not resolved at build time. A \
+                 judgment: with constant arguments and a static final field, an access compiles \
+                 to the field access",
     },
 ];
 
@@ -344,38 +346,25 @@ fn written_feature(owner: &str, name: &str, descriptor: &str) -> Option<PerfKind
         ("java/lang/Float", "(F)Ljava/lang/Float;"),
         ("java/lang/Double", "(D)Ljava/lang/Double;"),
     ];
+    // A format method's twin does what the method does.
+    let format_method = brolga_frontend::shown_name(owner, name);
+    if matches!(
+        (owner, format_method),
+        ("java/lang/String", "format" | "formatted")
+            | (
+                "java/io/PrintStream" | "java/io/PrintWriter",
+                "printf" | "format"
+            )
+    ) {
+        return Some(PerfKind::FormatParsedPerCall);
+    }
     match (owner, name) {
         (_, "valueOf") if BOXES.contains(&(owner, descriptor)) => Some(PerfKind::Boxing),
+        // The lifter renames the calls with a constant expression, which keep their pattern.
         ("java/lang/String", "matches" | "replaceAll" | "replaceFirst" | "splitWithDelimiters")
         | ("java/util/regex/Pattern", "matches") => Some(PerfKind::RegexCompiledPerCall),
-        ("java/lang/String", "format" | "formatted")
-        | ("java/io/PrintStream" | "java/io/PrintWriter", "printf" | "format") => {
-            Some(PerfKind::FormatParsedPerCall)
-        }
         _ => None,
     }
-}
-
-/// Whether `split` compiles its pattern: true when the pattern is a constant other than one
-/// literal character. Mirrors `String.literalChar` in the class library, which splits on one
-/// literal character without a regular expression. A pattern that is not a constant is not
-/// reported.
-fn split_compiles(ctx: &Context, call: Ptr<Operation>) -> bool {
-    let pattern = call.deref(ctx).get_operand(1);
-    let DefiningEntity::Op(def) = pattern.defining_entity() else {
-        return false;
-    };
-    let Some(constant) = Operation::get_op::<JavaConstStringOp>(def, ctx) else {
-        return false;
-    };
-    const BACKSLASH: u16 = b'\\' as u16;
-    let units = constant.units(ctx);
-    let literal = match units[..] {
-        [c] => char::from_u32(u32::from(c)).is_some_and(|c| !".$|()[{^?*+\\".contains(c)),
-        [BACKSLASH, c] => u8::try_from(c).is_ok_and(|c| c.is_ascii() && !c.is_ascii_alphanumeric()),
-        _ => false,
-    };
-    !literal
 }
 
 /// Whether the `valueOf` call `call` of box class `owner` boxes a constant that the class's
@@ -438,14 +427,20 @@ pub(crate) fn written_features(ctx: &Context, lifted: &LiftedProgram) -> Vec<Raw
                     continue;
                 };
                 if brolga_frontend::handles::is_search_class(&owner) {
+                    let reason = if brolga_frontend::handles::is_updater_search_class(&owner) {
+                        "the class, field name or value class of this updater is computed, so the \
+                         field is found when the program runs, and every field it could be loses \
+                         what the build knows about it"
+                    } else {
+                        "the class, name or type of this lookup is computed, so the field is found \
+                         when the program runs and each access through the handle is an interface \
+                         call"
+                    };
                     sites.push(RawSite {
                         kind: PerfKind::ComputedFieldLookup,
                         location: location_of(lifted, &func_sym, op),
                         loop_depth: depth,
-                        reason: "the class, name or type of this lookup is computed, so the field \
-                                 is found when the program runs and each access through the \
-                                 handle is an interface call"
-                            .to_owned(),
+                        reason: reason.to_owned(),
                         blocker: None,
                     });
                     continue;
@@ -460,19 +455,13 @@ pub(crate) fn written_features(ctx: &Context, lifted: &LiftedProgram) -> Vec<Raw
                     });
                     continue;
                 }
-                let split =
-                    owner == "java/lang/String" && name == "split" && split_compiles(ctx, op);
-                let kind = if split {
-                    PerfKind::RegexCompiledPerCall
-                } else if let Some(kind) = written_feature(&owner, &name, &descriptor) {
-                    kind
-                } else {
+                let Some(kind) = written_feature(&owner, &name, &descriptor) else {
                     continue;
                 };
                 if kind == PerfKind::Boxing && boxes_a_cached_constant(ctx, op, &owner) {
                     continue;
                 }
-                let call = format!("{}.{name}", java_name(&owner));
+                let call = format!("{}.{}", java_name(&owner), shown_name(&owner, &name));
                 let reason = match kind {
                     PerfKind::Boxing => format!("boxing through {call}"),
                     PerfKind::RegexCompiledPerCall => {
@@ -550,6 +539,9 @@ pub(crate) fn final_findings(
     let mut sites = Vec::new();
     for func in functions(ctx, lifted) {
         let func_sym = func.get_symbol_name(ctx).to_string();
+        if log.gone.contains(&func_sym) {
+            continue;
+        }
         let loops = Loops::of(ctx, func);
         for bb in func.get_region(ctx).deref(ctx).iter(ctx) {
             let depth = loops.depth(bb);
@@ -595,6 +587,7 @@ pub(crate) fn final_findings(
                 }
 
                 if let Some((owner, name, _)) = callee(ctx, op) {
+                    let name = shown_name(&owner, &name);
                     let call = format!("{}.{name}", java_name(&owner));
                     if Operation::is_op::<JavaInvokeInterfaceOp>(op, ctx) {
                         push(

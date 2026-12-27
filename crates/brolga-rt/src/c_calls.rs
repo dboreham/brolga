@@ -7,7 +7,9 @@
 //!
 //! A call to C costs nothing for this. Whether one runs is read from the stack as the signal finds
 //! it, by unwinding to the first return address that the compiler listed, so C code built without
-//! unwind tables is not seen. Only a program that calls C and can register a hook links this.
+//! unwind tables is not seen. Compiled Java has none either, so in a program that makes stubs the
+//! call to C is then read from what such a program records of it. Only a program that calls C and
+//! can register a hook links this.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -37,7 +39,10 @@ static POLLS: AtomicU64 = AtomicU64::new(0);
 /// one calls, so the code of the poll that other programs link stays as it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_signal_poll_c_calls() {
-    POLLS.fetch_add(1, Ordering::Relaxed);
+    // In a callback the call to C has still not returned, however often its Java polls.
+    if !crate::gc::in_callback() {
+        POLLS.fetch_add(1, Ordering::Relaxed);
+    }
     crate::shutdown::jrt_signal_poll();
 }
 
@@ -67,7 +72,7 @@ mod linux {
     };
 
     use super::{CCallSite, CCallSites, POLLS};
-    use crate::{console, native_libraries, shutdown};
+    use crate::{console, native_libraries, shutdown, upcalls};
 
     static SITES: AtomicPtr<CCallSites> = AtomicPtr::new(ptr::null_mut());
     /// The thread that runs Java.
@@ -216,6 +221,8 @@ mod linux {
             _Unwind_Backtrace(visit, (&raw mut search).cast());
             search
                 .found
+                // The unwinder stops at a callback's Java frame, and at the entry to one.
+                .or_else(|| upcalls::running_call().and_then(|at| site_at(search.sites, at)))
                 .map(|site| slice::from_raw_parts(site.line, site.line_len))
         }
     }
@@ -224,6 +231,12 @@ mod linux {
         sites: &'static [CCallSite],
         found: Option<&'static CCallSite>,
         frames: u32,
+    }
+
+    fn site_at(sites: &'static [CCallSite], return_address: usize) -> Option<&'static CCallSite> {
+        sites
+            .iter()
+            .find(|site| site.function as usize + site.return_offset as usize == return_address)
     }
 
     extern "C" fn stop_at_once(_context: *mut c_void, _argument: *mut c_void) -> c_int {
@@ -242,10 +255,7 @@ mod linux {
         // A frame a signal interrupted stands at an instruction it has not run: at the return
         // address, C has returned.
         if before_instruction == 0 {
-            search.found = search
-                .sites
-                .iter()
-                .find(|site| site.function as usize + site.return_offset as usize == address);
+            search.found = site_at(search.sites, address);
         }
         search.frames += 1;
         if search.found.is_some() || search.frames == MOST_FRAMES {

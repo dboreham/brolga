@@ -26,6 +26,7 @@ use brolga_frontend::{
         JavaMonitorExitOp, JavaMultiNewArrayOp, JavaNewArrayOp, JavaNewOp, JavaNullCheckOp,
         JavaPutFieldOp, JavaPutStaticOp, JavaThrowOp, JavaUnwindReturnOp,
     },
+    shown_name,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -870,8 +871,8 @@ fn build_local_method_model(
                 total_mask.union_with(&universe.unchecked_mask);
                 calls.push(LocalCall {
                     declared: MethodRef {
+                        method: shown_name(&owner, &name).to_owned(),
                         class: owner,
-                        method: name,
                         descriptor,
                     },
                     checked_mask,

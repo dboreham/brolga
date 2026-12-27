@@ -95,6 +95,11 @@ pub trait ResourceProvider {
         Ok(vec![Vec::new(); services.len()])
     }
 
+    /// Warnings about what stands for `name`, for a resource the program asks for.
+    fn resource_notes(&self, _name: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Every `provides` of every module descriptor, in class path order.
     fn module_provides(&self) -> Vec<ModuleProvides> {
         Vec::new()
@@ -366,7 +371,7 @@ fn resolve(lookup: &Lookup, text: &str) -> Result<Option<String>, Warning> {
     } else {
         Err(Warning::Unrepairable(format!(
             "looks up \"{text}\", which has a `.`, `..` or empty segment, so the compiled program \
-             finds nothing; the JVM resolves such a name in a class path directory but not in a jar"
+             finds nothing; the JVM may find a file or folder by such a name"
         )))
     }
 }
@@ -556,8 +561,25 @@ pub(crate) fn plan(resources: Resources<'_>, lookups: &Lookups) -> ResourcePlan 
             }));
         }
     }
+    // What a constant lookup or a bundle names is asked for. With every resource embedded so
+    // is what is embedded, except the archives' own files.
+    let mut asked: BTreeSet<&str> = lookups.names.keys().map(String::as_str).collect();
+    asked.extend(
+        listing
+            .iter()
+            .map(|r| r.name.as_str())
+            .filter(|name| lookups.bundle_file(name) || !name.starts_with("META-INF/")),
+    );
+    let mut noted = BTreeSet::new();
+    for name in asked {
+        let notes = resources.provider.resource_notes(name);
+        if !notes.is_empty() {
+            noted.insert(name.to_owned());
+            warnings.extend(notes);
+        }
+    }
     for (name, callers) in &lookups.names {
-        if !listed.contains(name) {
+        if !listed.contains(name) && !noted.contains(name) {
             for caller in callers {
                 warnings.push(format!(
                     "{caller} looks up resource \"{name}\", which is not on the class path"

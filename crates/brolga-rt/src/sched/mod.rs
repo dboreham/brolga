@@ -9,7 +9,8 @@
 //! # Wake protocol
 //!
 //! A blocked task waits for one or more causes: a timer, a notification, an interrupt, an
-//! unpark, a joined task's end, a monitor grant, progress of an I/O operation. The first cause commits. Committing removes the
+//! unpark, a joined task's end, a monitor grant, progress of an I/O operation, a reference for its
+//! queue. The first cause commits. Committing removes the
 //! task from every list it waits in and cancels its timer before the task becomes ready, so no
 //! later cause can end the operation twice or end the next one.
 //! - A list membership is removed at once.
@@ -36,6 +37,7 @@
 mod init;
 mod list;
 mod monitor;
+mod queue;
 mod shutdown;
 mod slab;
 mod timers;
@@ -139,14 +141,16 @@ pub(crate) enum Wake {
     InitEnded,
     /// The I/O operation may have made progress, or it is the task's turn to make one.
     Io,
+    /// No task could run, so this waiter of a reference queue collects, which may fill a queue.
+    Collect,
 }
 
 /// How a task waits for I/O, as `Thread` shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Hash))]
 #[cfg_attr(
-    not(target_os = "linux"),
-    allow(dead_code, reason = "only the sockets of Linux wait for I/O")
+    windows,
+    allow(dead_code, reason = "no backend waits for I/O on this system")
 )]
 pub(crate) enum IoWait {
     /// A platform thread is `RUNNABLE` and keeps waiting when it is interrupted.
@@ -196,6 +200,8 @@ pub(crate) struct IdsExhausted;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waiting {
     Park,
+    /// In `ReferenceQueue.remove`.
+    Queue,
     Sleep,
     /// A `join` that waits in the scheduler.
     Join(TaskRef),
@@ -263,6 +269,8 @@ enum Block {
     },
     ClassInit(InitKey),
     Io(IoWait),
+    /// In `ReferenceQueue.remove` on this queue.
+    Queue(ObjRef),
     Stopped(Stop),
 }
 
@@ -313,6 +321,7 @@ pub(crate) struct Scheduler<C> {
     round: usize,
     /// The last answer was [`Next::Idle`], so the caller's wait has since polled.
     slept: bool,
+    queues: queue::Queues,
 }
 
 #[cfg_attr(
@@ -349,6 +358,7 @@ impl<C: Clock> Scheduler<C> {
             io_blocked: 0,
             round: 0,
             slept: false,
+            queues: queue::Queues::default(),
         };
         let main = scheduler
             .spawn(false)
@@ -529,6 +539,7 @@ impl<C: Clock> Scheduler<C> {
             | Block::Sleep
             | Block::Join(_)
             | Block::Wait { .. }
+            | Block::Queue(_)
             | Block::Io(IoWait::Virtual),
         ) = task.state
         {
@@ -576,7 +587,9 @@ impl<C: Clock> Scheduler<C> {
             // runnable (probe `EndedToString`).
             State::Blocked(Block::ClassInit(_)) => ThreadState::Runnable,
             State::Blocked(Block::Sleep) => ThreadState::TimedWaiting,
-            State::Blocked(Block::Park | Block::Join(_) | Block::Wait { .. }) => timed,
+            State::Blocked(Block::Park | Block::Join(_) | Block::Wait { .. } | Block::Queue(_)) => {
+                timed
+            }
             // As the JVM reports them (probe `Events`).
             State::Blocked(Block::Io(IoWait::Platform)) => ThreadState::Runnable,
             State::Blocked(Block::Io(IoWait::Virtual | IoWait::Queued)) => timed,
@@ -658,6 +671,7 @@ impl<C: Clock> Scheduler<C> {
             self.round = self.ready.len();
             return Next::Poll;
         }
+        self.wake_to_collect();
         if let Some(id) = self.ready.pop_front(ListId::Ready, &mut self.tasks) {
             self.round = self.round.saturating_sub(1);
             let task = &mut self.tasks[id];
@@ -736,6 +750,7 @@ impl<C: Clock> Scheduler<C> {
                     }
                     Block::ClassInit(key) => Waiting::ClassInit(key),
                     Block::Io(_) => Waiting::Io,
+                    Block::Queue(_) => Waiting::Queue,
                     Block::Stopped(stop) => Waiting::Stopped(stop),
                 };
                 let task = TaskRef {
@@ -797,6 +812,10 @@ impl<C: Clock> Scheduler<C> {
         let State::Blocked(block) = self.tasks[id].state else {
             panic!("task {id} commits a wake while not blocked");
         };
+        if cause != Wake::Collect {
+            // What this task does may let a collection clear more.
+            self.queues.collected_at_rest = false;
+        }
         let clears = cause == Wake::Interrupted;
         match block {
             Block::Park => {
@@ -824,6 +843,13 @@ impl<C: Clock> Scheduler<C> {
             }
             Block::Io(_) => {
                 self.io_blocked -= 1;
+                self.make_ready(id, cause);
+            }
+            Block::Queue(_) => {
+                self.queues
+                    .waiters
+                    .unlink(ListId::QueueWaiters, &mut self.tasks, id);
+                self.tasks[id].clear_interrupt = clears;
                 self.make_ready(id, cause);
             }
             Block::Enter { .. } | Block::ClassInit(_) | Block::Stopped(_) => {

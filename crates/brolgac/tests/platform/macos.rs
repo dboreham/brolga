@@ -272,6 +272,16 @@ pub const LISTS_PROCESSES: bool = true;
 /// Whether the host's own runtime has the waits of macOS.
 pub const HOST_WAITS_ARE_MACOS: bool = true;
 
+/// Whether a test that opens thousands of loopback connections can leave none for the others. The
+/// system has 16,384 ports for connections, and one that is closed keeps its port for 30 seconds.
+pub const PORTS_RUN_OUT: bool = true;
+
+/// Whether a connection to a server whose queue is full is reset. The queue holds 128 at most.
+pub const QUEUE_RESETS: bool = true;
+
+/// What a program reads as `os.name`.
+pub const OS_NAME: &str = "Mac OS X";
+
 /// Every pid from `proc_listallpids`.
 fn all_pids() -> Vec<u32> {
     let mut pids: Vec<libc::pid_t> = vec![0; 4096];
@@ -329,6 +339,49 @@ pub fn processes() -> Vec<(u32, u32)> {
         "proc_listallpids and proc_pidinfo do not list this process"
     );
     found
+}
+
+/// What `pid` was started with, its name first. None when it is gone, is ending or belongs to
+/// another user.
+pub fn arguments(pid: u32) -> Option<Vec<Vec<u8>>> {
+    let mut query = [libc::CTL_KERN, libc::KERN_PROCARGS2, native(pid)];
+    // <sys/sysctl.h>: no process has more than `kern.argmax`, which is 1 MiB.
+    let mut record = vec![0_u8; 1 << 20];
+    let mut len = record.len();
+    // SAFETY: `query` holds three numbers, and `record` has room for `len` bytes.
+    let status = unsafe {
+        libc::sysctl(
+            query.as_mut_ptr(),
+            3,
+            record.as_mut_ptr().cast(),
+            &raw mut len,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        // The call says EINVAL for a process that is gone and for one of another user, and EIO for
+        // one that is ending.
+        let errno = last_errno();
+        assert!(
+            matches!(errno, libc::EINVAL | libc::EIO),
+            "sysctl(KERN_PROCARGS2) of {pid}: errno {errno}"
+        );
+        return None;
+    }
+    record.truncate(len);
+    // The number of arguments, the path of the program, NULs up to a boundary, the arguments.
+    let (count, rest) = record.split_first_chunk::<4>()?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let path = rest.iter().position(|&byte| byte == 0)?;
+    let start = path + rest[path..].iter().position(|&byte| byte != 0)?;
+    Some(
+        rest[start..]
+            .split(|&byte| byte == 0)
+            .take(count)
+            .map(<[u8]>::to_vec)
+            .collect(),
+    )
 }
 
 /// The command name of `pid`, or None when it is gone.

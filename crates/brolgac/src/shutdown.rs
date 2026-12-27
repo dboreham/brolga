@@ -44,6 +44,10 @@ pub(crate) const HOOKS_CLASS: &str = "brolga/internal/ShutdownHooks";
 pub(crate) static ADD_SYMBOL: LazyLock<String> =
     LazyLock::new(|| mangle_method_symbol(HOOKS_CLASS, "add", "(Ljava/lang/Thread;)V"));
 
+/// The registration of logging's closing of its handlers, which the runner runs too.
+pub(crate) static AT_END_SYMBOL: LazyLock<String> =
+    LazyLock::new(|| mangle_method_symbol(HOOKS_CLASS, "atEnd", "(Ljava/lang/Runnable;)V"));
+
 /// The method the runtime calls to run the hooks. A program that has it polls for signals.
 pub(crate) static RUNNER_SYMBOL: LazyLock<String> =
     LazyLock::new(|| mangle_method_symbol(HOOKS_CLASS, "__jrtRun", "()V"));

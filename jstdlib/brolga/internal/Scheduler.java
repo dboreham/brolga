@@ -39,6 +39,20 @@ public final class Scheduler {
     /** Lets the ready tasks run, then returns. Returns at once when none is ready. */
     public static native void yieldNow();
 
+    /** What {@link #awaitQueue} reports besides {@link #TIMED_OUT} and {@link #INTERRUPTED}. */
+    public static final int WOKEN = 0;
+
+    /**
+     * Waits for something to be added to the {@code ReferenceQueue} {@code queue}, or for
+     * references the collector has cleared, for {@code nanos} or with no time limit when it is 0.
+     * It may also wake for nothing: {@link #WOKEN}, {@link #TIMED_OUT}, or {@link #INTERRUPTED}
+     * with the status cleared.
+     */
+    public static native int awaitQueue(Object queue, long nanos);
+
+    /** Wakes the threads that wait on {@code queue}, after something was added to it. */
+    public static native void queueFilled(Object queue);
+
     /** Sleeps for {@code nanos}: {@link #DONE}, or {@link #INTERRUPTED} with the status cleared. */
     public static native int sleep(long nanos);
 

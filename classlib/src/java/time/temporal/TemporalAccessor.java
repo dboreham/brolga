@@ -255,4 +255,59 @@ public interface TemporalAccessor {
         }
         return query.queryFrom(this);
     }
+
+    /**
+     * The number behind one suffix of a {@code %t} conversion, checked against its field's range:
+     * the month from 0, the day of the week from Sunday as 1, {@code z} in milliseconds. {@code F}
+     * is the year of the ISO chronology, and of any other chronology or none the year of the era.
+     */
+    default long __jrtDateField(char suffix) {
+        return switch (suffix) {
+            case 'H', 'k' -> __jrtChecked(ChronoField.HOUR_OF_DAY);
+            case 'I', 'l' -> __jrtChecked(ChronoField.CLOCK_HOUR_OF_AMPM);
+            case 'M' -> __jrtChecked(ChronoField.MINUTE_OF_HOUR);
+            case 'S' -> __jrtChecked(ChronoField.SECOND_OF_MINUTE);
+            case 'L' -> __jrtChecked(ChronoField.MILLI_OF_SECOND);
+            case 'N' -> isSupported(ChronoField.NANO_OF_SECOND)
+                    ? ChronoField.NANO_OF_SECOND.checkValidValue(getLong(ChronoField.NANO_OF_SECOND))
+                    : __jrtChecked(ChronoField.MILLI_OF_SECOND) * 1_000_000;
+            case 'p' -> __jrtChecked(ChronoField.AMPM_OF_DAY);
+            case 'z' -> __jrtChecked(ChronoField.OFFSET_SECONDS) * 1000;
+            case 's' -> getLong(ChronoField.INSTANT_SECONDS);
+            case 'Q' -> getLong(ChronoField.INSTANT_SECONDS) * 1000 + getLong(ChronoField.MILLI_OF_SECOND);
+            case 'B', 'b', 'h' -> __jrtChecked(ChronoField.MONTH_OF_YEAR) - 1;
+            case 'm' -> __jrtChecked(ChronoField.MONTH_OF_YEAR);
+            case 'A', 'a' -> __jrtChecked(ChronoField.DAY_OF_WEEK) % 7 + 1;
+            case 'C', 'Y', 'y' -> __jrtChecked(ChronoField.YEAR_OF_ERA);
+            case 'j' -> __jrtChecked(ChronoField.DAY_OF_YEAR);
+            case 'd', 'e' -> __jrtChecked(ChronoField.DAY_OF_MONTH);
+            case 'F' -> __jrtChecked(query(TemporalQueries.chronology()) instanceof java.time.chrono.IsoChronology
+                    ? ChronoField.YEAR : ChronoField.YEAR_OF_ERA);
+            default -> throw new AssertionError(suffix);
+        };
+    }
+
+    private long __jrtChecked(ChronoField field) {
+        if (!isSupported(field)) {
+            throw new java.time.DateTimeException("Unsupported field: " + field);
+        }
+        return field.checkValidValue(getLong(field));
+    }
+
+    /**
+     * What {@code %tZ} prints: an offset's ID, and for any other zone the short name its ID has in
+     * {@code TimeZone}, or the ID itself when there is no instant to say whether daylight time applies.
+     */
+    default String __jrtZoneText(java.util.Locale locale) {
+        java.time.ZoneId zone = query(TemporalQueries.zone());
+        if (zone == null) {
+            throw new java.time.DateTimeException("No zone");
+        }
+        if (zone instanceof java.time.ZoneOffset || !isSupported(ChronoField.INSTANT_SECONDS)) {
+            return zone.getId();
+        }
+        long second = getLong(ChronoField.INSTANT_SECONDS);
+        long nano = __jrtChecked(ChronoField.NANO_OF_SECOND);
+        return zone.__jrtShortName(second, nano, locale);
+    }
 }

@@ -123,6 +123,12 @@ impl<R: Read + AsFd> Screen<R> {
         }
     }
 
+    /// All that has appeared once the program has closed the terminal.
+    pub(crate) fn rest(mut self) -> String {
+        while self.read_more() {}
+        String::from_utf8_lossy(&self.seen).into_owned()
+    }
+
     /// The side of the terminal the screen reads.
     pub(crate) fn output(&self) -> &R {
         &self.output

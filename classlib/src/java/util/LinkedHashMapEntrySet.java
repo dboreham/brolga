@@ -113,14 +113,14 @@ class LinkedHashMapEntrySet<K, V> extends AbstractSet<Map.Entry<K, V>>
     @Override
     public final Map.Entry<K, V> removeFirst() {
         var e = LinkedHashMap.checkNotNull(reversed ? base.tail : base.head);
-        base.remove(e.key);
+        base.removeByKey(e.key);
         return e;
     }
 
     @Override
     public final Map.Entry<K, V> removeLast() {
         var e = LinkedHashMap.checkNotNull(reversed ? base.head : base.tail);
-        base.remove(e.key);
+        base.removeByKey(e.key);
         return e;
     }
 

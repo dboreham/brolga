@@ -26,7 +26,7 @@ use std::{
 
 use brolga_frontend::bundles::BUNDLE_FACTORY;
 use brolga_frontend::{
-    Finding, FindingKind, FindingLocation, ProvidesRemedy,
+    Finding, FindingKind, FindingLocation, ProvidesRemedy, is_jdk_class,
     services::{
         CLASS_PATH_PROVIDERS, HOOKED_SERVICES, LISTED_LOGGER_FINDER, LISTED_PROVIDERS,
         LOAD_DESCRIPTORS, LOGGER_FINDER, PROVIDER_HOOKS, SERVICE_LOADER, SERVICE_TABLE,
@@ -42,6 +42,7 @@ use serde::Serialize;
 use crate::{
     CompilerError,
     resources::{ResourceProvider, ServiceFile},
+    unloadable::Unloadable,
 };
 
 pub(crate) const FACTORY: &str = "brolga/internal/ServiceFactory";
@@ -153,6 +154,7 @@ pub fn plan(
     program: &[Vec<u8>],
     stdlib: &dyn Fn() -> Result<Vec<Vec<u8>>, CompilerError>,
     provider: Option<&dyn ResourceProvider>,
+    unloadable: &Unloadable,
 ) -> Result<ServicePlan, CompilerError> {
     let mut services = candidate_services(program);
     let findings = match provider {
@@ -277,7 +279,14 @@ pub fn plan(
                             });
                             continue;
                         }
-                        let entry = classify(&index, service, name);
+                        // A provider that cannot be loaded gets a factory, so a build that can
+                        // reach it finds the class missing and names the file.
+                        let internal = name.replace('.', "/");
+                        let entry = if cannot_load(&index, &internal, unloadable) {
+                            Entry::Factory(internal)
+                        } else {
+                            classify(&index, service, name)
+                        };
                         if let Entry::Factory(provider) = &entry {
                             let files = listed_in.entry(provider.clone()).or_default();
                             if !files.contains(origin) {
@@ -587,6 +596,33 @@ pub(crate) fn build_index(program: &[Vec<u8>], stdlib: &[Vec<u8>]) -> ClassIndex
         }
         index
     }
+}
+
+/// Whether loading `class`, a provider or a bundle, fails for a file on the class path: its own,
+/// or that of a supertype at any distance. A JVM throws the error of that file before it looks at
+/// whether the class fits.
+pub(crate) fn cannot_load<'i>(index: &'i ClassIndex, class: &str, unloadable: &Unloadable) -> bool {
+    let Some(summary) = index.get(class) else {
+        return unloadable.finding(class).is_some();
+    };
+    let supertypes = |summary: &'i ClassSummary| {
+        let superclass = summary.superclass.iter();
+        superclass.chain(&summary.interfaces).map(String::as_str)
+    };
+    let mut seen = FxHashSet::default();
+    let mut pending: Vec<&str> = supertypes(summary).collect();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        match index.get(name) {
+            Some(summary) => pending.extend(supertypes(summary)),
+            // A JDK type that is nowhere is one the compiler builds in or the library lacks.
+            None if unloadable.finding(name).is_some() || !is_jdk_class(name) => return true,
+            None => {}
+        }
+    }
+    false
 }
 
 /// Whether `class` is `service` or extends or implements it. A supertype missing from the
@@ -997,6 +1033,7 @@ mod tests {
                         "java.time.zone.ZoneRulesProvider",
                         "java.time.chrono.Chronology",
                         "java.nio.file.spi.FileTypeDetector",
+                        "com.sun.net.httpserver.spi.HttpServerProvider",
                         "java.lang.System$LoggerFinder",
                     ]
                 );
@@ -1004,7 +1041,13 @@ mod tests {
             }
         }
         let hello = Builder::new("Hello", &[]).unwrap().finish().unwrap();
-        let plan = plan(&[hello], &|| Ok(Vec::new()), Some(&Unreadable)).unwrap();
+        let plan = plan(
+            &[hello],
+            &|| Ok(Vec::new()),
+            Some(&Unreadable),
+            &Default::default(),
+        )
+        .unwrap();
         assert!(plan.classes.is_empty() && plan.problems.is_empty());
 
         let mut user = Builder::new("User", &[]).unwrap();
@@ -1044,7 +1087,13 @@ mod tests {
             }
         }
         let hello = Builder::new("Hello", &[]).unwrap().finish().unwrap();
-        let plan = plan(&[hello], &|| Ok(Vec::new()), Some(&Chronologies)).unwrap();
+        let plan = plan(
+            &[hello],
+            &|| Ok(Vec::new()),
+            Some(&Chronologies),
+            &Default::default(),
+        )
+        .unwrap();
         assert!(plan.problems.is_empty());
         let classes: Vec<ClassFile> = plan
             .classes
@@ -1107,7 +1156,13 @@ mod tests {
     }
 
     fn plan_for(class: &[u8]) -> ServicePlan {
-        plan(&[class.to_vec()], &|| Ok(Vec::new()), None).unwrap()
+        plan(
+            &[class.to_vec()],
+            &|| Ok(Vec::new()),
+            None,
+            &Default::default(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1162,6 +1217,7 @@ mod tests {
                 std::slice::from_ref(&user),
                 &|| Ok(Vec::new()),
                 Some(&Files(text.into_bytes())),
+                &Default::default(),
             )
             .unwrap();
             assert!(!plan.problems.is_empty());

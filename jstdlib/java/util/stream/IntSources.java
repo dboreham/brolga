@@ -88,6 +88,7 @@ final class IntSources {
         Range(int start, long end) {
             this.start = start;
             this.end = end;
+            state.noteSize(end - start);
         }
 
         @Override
@@ -124,6 +125,9 @@ final class IntSources {
     static final class Chars extends Source {
         private final CharSequence text;
         private final boolean codePoints;
+        /** The length once the source was bound, or -1, and a builder's array then. */
+        private int bound = -1;
+        private char[] array;
 
         Chars(CharSequence text, boolean codePoints) {
             this.text = text;
@@ -141,15 +145,44 @@ final class IntSources {
         /** The char count is the length; the code point count takes a traversal. */
         @Override
         long knownSize() {
-            return codePoints ? -1 : text.length();
+            return codePoints ? -1 : length();
+        }
+
+        private int length() {
+            return bound >= 0 ? bound : text.length();
+        }
+
+        // The JVM reads on in a builder's array, past a later setLength (fixture ConcatBinding).
+        @Override
+        void bindSource() {
+            if (bound >= 0) {
+                return;
+            }
+            if (text instanceof StringBuilder builder) {
+                array = builder.__jrtBuffer();
+                bound = builder.length();
+            } else if (text instanceof StringBuffer buffer) {
+                array = buffer.__jrtBuffer();
+                bound = buffer.length();
+            } else if (!codePoints) {
+                bound = text.length();
+            }
+        }
+
+        private int valueAt(int i, int length) {
+            if (array != null) {
+                return codePoints ? Character.codePointAt(array, i, length) : array[i];
+            }
+            return codePoints ? Character.codePointAt(text, i) : text.charAt(i);
         }
 
         @Override
         void push(IntReceiver r) {
-            int length = text.length();
+            bindSource();
+            int length = length();
             int i = 0;
             while (i < length) {
-                int value = codePoints ? Character.codePointAt(text, i) : text.charAt(i);
+                int value = valueAt(i, length);
                 i += codePoints ? Character.charCount(value) : 1;
                 if (!r.take(value)) {
                     break;
@@ -165,10 +198,12 @@ final class IntSources {
 
                 @Override
                 boolean advance() {
-                    if (i >= text.length()) {
+                    bindSource();
+                    int length = length();
+                    if (i >= length) {
                         return false;
                     }
-                    int value = codePoints ? Character.codePointAt(text, i) : text.charAt(i);
+                    int value = valueAt(i, length);
                     i += codePoints ? Character.charCount(value) : 1;
                     return r.take(value);
                 }
@@ -307,21 +342,36 @@ final class IntSources {
         }
     }
 
+    /**
+     * generate, and the streams that random generators report a size for (fixture
+     * RandomStreamCharacteristics).
+     */
     static final class Generate extends Source {
         private final IntSupplier supplier;
+        /** How many values there are; negative for the endless stream of generate. */
+        private final long size;
 
-        Generate(IntSupplier supplier) {
+        Generate(IntSupplier supplier, long size) {
             this.supplier = supplier;
+            this.size = size;
+            state.noteSize(size);
         }
 
         @Override
         int ownCharacteristics() {
-            return Spliterator.IMMUTABLE;
+            return size < 0 ? Spliterator.IMMUTABLE
+                    : Spliterator.IMMUTABLE | Spliterator.NONNULL | Spliterator.SUBSIZED;
+        }
+
+        @Override
+        long knownSize() {
+            return size;
         }
 
         @Override
         void push(IntReceiver r) {
-            while (r.take(supplier.getAsInt())) {
+            // A negative count never reaches 0.
+            for (long left = size; left != 0 && r.take(supplier.getAsInt()); left--) {
             }
             r.done();
         }
@@ -329,8 +379,14 @@ final class IntSources {
         @Override
         Cursor cursor(IntReceiver r) {
             return new ObjSources.Step(r::done) {
+                private long left = size;
+
                 @Override
                 boolean advance() {
+                    if (left == 0) {
+                        return false;
+                    }
+                    left--;
                     return r.take(supplier.getAsInt());
                 }
             };
@@ -374,8 +430,15 @@ final class IntSources {
         Concat c = new Concat(a, b);
         // Read once, here: a later change to an input does not show (probe ConcatParallelMode).
         c.state.parallel = a.isParallel() || b.isParallel();
+        c.state.pastArraySize = Pipe.pastArraySize(a) || Pipe.pastArraySize(b);
         c.state.addHandler(a::close);
         c.state.addHandler(b::close);
+        if (a instanceof IntPipe pipe) {
+            pipe.bindAsHalf();
+        }
+        if (b instanceof IntPipe pipe) {
+            pipe.bindAsHalf();
+        }
         return c;
     }
 
@@ -396,6 +459,17 @@ final class IntSources {
                 return sa < 0 || sb < 0 ? -1 : sa + sb;
             }
             return -1;
+        }
+
+        // An outer concat asks the halves of an inner one again, as the JVM does.
+        @Override
+        void bindAsHalf() {
+            if (a instanceof IntPipe pipe) {
+                pipe.bindAsHalf();
+            }
+            if (b instanceof IntPipe pipe) {
+                pipe.bindAsHalf();
+            }
         }
 
         /** What both inputs report, less DISTINCT and SORTED. */
@@ -467,6 +541,7 @@ final class IntSources {
                 @Override
                 public boolean step() {
                     if (!ended) {
+                        drainHalf(second ? b : a);
                         if (current.step()) {
                             return true;
                         }
@@ -482,6 +557,13 @@ final class IntSources {
                     return false;
                 }
             };
+        }
+
+        /** A forEachRemaining of the joined stream is one of the half being read. */
+        private void drainHalf(IntStream s) {
+            if (s instanceof IntPipe pipe) {
+                pipe.state.draining = state.draining && !pipe.state.shortCircuit;
+            }
         }
 
         private static Cursor start(IntStream s, IntStages.Forward forward) {
@@ -546,6 +628,12 @@ final class IntSources {
         @Override
         void forEachNull() {
             bind().forEachRemaining((IntConsumer) null);
+        }
+
+        /** A supplier is asked for its spliterator here, and the spliterator for its size. */
+        @Override
+        void bindAsHalf() {
+            bind().estimateSize();
         }
 
         /** With no operation on it, the stream hands back the spliterator it was given. */

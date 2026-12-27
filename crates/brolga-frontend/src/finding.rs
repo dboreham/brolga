@@ -8,7 +8,7 @@ use ristretto_classfile::{
 };
 use serde::Serialize;
 
-use crate::{FrontendError, MAX_CLASS_FILE_MAJOR, java_release, locking::LockingFault};
+use crate::{FrontendError, MAX_CLASS_FILE_MAJOR, java_release, locking::LockingFault, shown_name};
 
 /// The packages of Java SE that are outside `java/` and `javax/`. Libraries add packages beside
 /// these, such as `org/w3c/dom/svg`, so each is matched whole.
@@ -345,6 +345,14 @@ pub enum FindingKind {
     /// which the JVM refuses with `SecurityException`, or the compiler's runtime glue package.
     /// A trace would print such a class's frames as library frames.
     ReservedPackage { class: String },
+    /// The class path holds a file for `class` that no JVM would load it from. A file the
+    /// program does not need is not reported.
+    UnusableClassFile {
+        class: String,
+        /// The file, as `dir/pkg/Name.class` or `jar!pkg/Name.class`.
+        file: String,
+        reason: UnusableReason,
+    },
     /// A class of the program refers to `target`, a class in the compiler's runtime glue package.
     /// No JVM has that class, so the program would stop there with `NoClassDefFoundError`.
     ReservedPackageReference { class: String, target: String },
@@ -382,8 +390,7 @@ pub enum FindingKind {
     /// A `provides` of a `module-info.class` on the class path, for a service the program can
     /// load, whose provider no `META-INF/services` file lists. `ServiceLoader` does not find it,
     /// on the class path of a JVM or in the built program, though a JVM running the module path
-    /// would. `source` is the folder or jar holding the descriptor. Class files named as
-    /// arguments are not on the class path, so their descriptors are not read.
+    /// would. `source` is the folder or jar holding the descriptor.
     UnreadModuleProvides {
         source: String,
         module: String,
@@ -430,13 +437,15 @@ pub enum FindingKind {
     /// which is final, or which names no superclass, or a subtype of such a class. javac writes
     /// neither, and the JVM refuses to load both.
     UnloadableSuperclass(UnloadableSuperclass),
-    /// A member instruction that contradicts the kind of what it names, where the compiler
-    /// cannot show that the caller has access. The JVM checks access first (JVMS 5.4.4), so it
-    /// may throw `IllegalAccessError` in place of `IncompatibleClassChangeError`.
+    /// A use of a class or member that the class using it may not access (JVMS 5.4.4), which
+    /// takes classes compiled apart. The JVM throws `IllegalAccessError` or `VerifyError`.
     UnprovenAccess {
         owner: String,
-        name: String,
-        descriptor: String,
+        /// The member's name and descriptor, both `None` when the class itself is used.
+        name: Option<String>,
+        descriptor: Option<String>,
+        /// The class that declares `owner` as a supertype, which the JVM therefore cannot load.
+        subtype: Option<String>,
     },
     /// An `ObjectMethods`, `StringConcatFactory` or `SwitchBootstraps` call site whose bootstrap
     /// data do not fit its descriptor or its class. The compiler expands these sites itself, and
@@ -679,6 +688,7 @@ pub enum LoadFailure {
     WrongSupertype(WrongSupertype),
     MissingSupertype(MissingSupertype),
     UnloadableSuperclass(UnloadableSuperclass),
+    InaccessibleSupertype { class: String, supertype: String },
 }
 
 impl From<LoadFailure> for FindingKind {
@@ -687,8 +697,27 @@ impl From<LoadFailure> for FindingKind {
             LoadFailure::WrongSupertype(found) => Self::WrongSupertype(found),
             LoadFailure::MissingSupertype(found) => Self::MissingSupertype(found),
             LoadFailure::UnloadableSuperclass(found) => Self::UnloadableSuperclass(found),
+            LoadFailure::InaccessibleSupertype { class, supertype } => Self::UnprovenAccess {
+                owner: supertype,
+                name: None,
+                descriptor: None,
+                subtype: Some(class),
+            },
         }
     }
+}
+
+/// Why a class path file cannot supply a class.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(tag = "type")]
+pub enum UnusableReason {
+    /// The bytes are not a class file.
+    Malformed { detail: String },
+    /// The file or jar entry cannot be read.
+    Unreadable { detail: String },
+    /// The file declares another class than its path names, in folder, name or case.
+    Misplaced { declares: String },
 }
 
 /// Where a class names a supertype.
@@ -828,7 +857,7 @@ impl fmt::Display for FindingKind {
             ),
             Self::SocketsUnsupported { system } => write!(
                 f,
-                "sockets are not supported on {system} yet; java.net works on Linux"
+                "sockets are not supported on {system} yet; java.net works on Linux and macOS"
             ),
             Self::UnresolvedField {
                 owner,
@@ -902,6 +931,27 @@ impl fmt::Display for FindingKind {
                 f,
                 "the class path defines {class} in a package reserved for the standard library"
             ),
+            Self::UnusableClassFile {
+                class,
+                file,
+                reason,
+            } => match reason {
+                UnusableReason::Malformed { detail } => write!(
+                    f,
+                    "{class} cannot be loaded: {file} is not a readable class file: {detail}"
+                ),
+                UnusableReason::Unreadable { detail } => {
+                    write!(
+                        f,
+                        "{class} cannot be loaded: {file} cannot be read: {detail}"
+                    )
+                }
+                UnusableReason::Misplaced { declares } => write!(
+                    f,
+                    "{class} cannot be loaded: {file} declares {declares}, which is only loaded \
+                     from {declares}.class below a class path entry"
+                ),
+            },
             Self::ReservedPackageReference { class, target } => write!(
                 f,
                 "{class} refers to {target}, a class in a package reserved for the standard \
@@ -1028,15 +1078,19 @@ impl fmt::Display for FindingKind {
                 owner,
                 name,
                 descriptor,
+                subtype,
             } => {
-                // A method's descriptor opens with its parameter list. A field's does not.
-                let separator = if descriptor.starts_with('(') { "" } else { ":" };
-                write!(
-                    f,
-                    "{owner}.{name}{separator}{descriptor} no longer matches this instruction, \
-                     and the compiler cannot show that this class may access it, which the JVM \
-                     checks first"
-                )
+                match subtype {
+                    Some(subtype) => write!(f, "{subtype} may not access its supertype ")?,
+                    None => f.write_str("this class may not access ")?,
+                }
+                f.write_str(owner)?;
+                if let (Some(name), Some(descriptor)) = (name, descriptor) {
+                    // A method's descriptor opens with its parameter list. A field's does not.
+                    let separator = if descriptor.starts_with('(') { "" } else { ":" };
+                    write!(f, ".{name}{separator}{descriptor}")?;
+                }
+                f.write_str(", which was changed after its user was compiled")
             }
             Self::DynamicServiceLoad { descriptor } => write!(
                 f,
@@ -1139,7 +1193,7 @@ impl FindingLocation {
     pub fn from_method_site(method: &MethodId, site: Option<BytecodeSite>) -> Self {
         Self {
             class: method.class.clone(),
-            method_name: method.name.clone(),
+            method_name: shown_name(&method.class, &method.name).to_owned(),
             method_descriptor: method.descriptor.clone(),
             bytecode_offset: site.map(|s| s.bytecode_offset),
             line: site.and_then(|s| s.line),
@@ -1511,7 +1565,9 @@ mod tests {
                 name: s("n"),
                 descriptor: s("()I"),
             },
-            FindingKind::SocketsUnsupported { system: s("macOS") },
+            FindingKind::SocketsUnsupported {
+                system: s("Windows"),
+            },
             FindingKind::UnresolvedField {
                 owner: s("app/C"),
                 name: s("f"),
@@ -1537,6 +1593,13 @@ mod tests {
             FindingKind::CircularHierarchy { class: s("app/C") },
             FindingKind::ReservedPackage {
                 class: s("java/foo/A"),
+            },
+            FindingKind::UnusableClassFile {
+                class: s("app/C"),
+                file: s("cp/app/C.class"),
+                reason: UnusableReason::Malformed {
+                    detail: s("Unexpected end of input"),
+                },
             },
             FindingKind::ReservedPackageReference {
                 class: s("app/C"),
@@ -1604,8 +1667,9 @@ mod tests {
             }),
             FindingKind::UnprovenAccess {
                 owner: s("lib/C"),
-                name: s("f"),
-                descriptor: s("I"),
+                name: Some(s("f")),
+                descriptor: Some(s("I")),
+                subtype: None,
             },
             FindingKind::BootstrapSiteMismatch {
                 site: BootstrapMismatch::SwitchLabel {

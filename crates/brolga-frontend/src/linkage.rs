@@ -32,6 +32,7 @@ use pliron::{
 use rustc_hash::FxHashMap;
 
 use crate::{
+    access::Access,
     descriptor::{JvmType, parse_method_descriptor},
     finding::BytecodeSite,
     frames::is_library_class,
@@ -41,7 +42,6 @@ use crate::{
         JavaUnwindReturnOp, jvm_type_to_pliron,
     },
     mangle_empty_slot_symbol,
-    resolve::package_of,
 };
 
 const OBJECT: &str = "java/lang/Object";
@@ -60,9 +60,6 @@ pub(crate) enum Invoke {
 pub(crate) enum Mismatch {
     /// It throws `IncompatibleClassChangeError` with this message, worded as HotSpot words it.
     Throws(String),
-    /// The JVM checks access before it sees the contradiction (JVMS §5.4.3, §5.4.4), and the
-    /// compiler cannot show that the caller has it, so the instruction is a finding.
-    UnprovenAccess,
     /// The compiler does not model what the JVM does, so the instruction is a finding.
     Refused,
 }
@@ -78,26 +75,18 @@ pub(crate) struct AbstractSpecial {
     pub overpass: Option<String>,
 }
 
-/// Whether JVMS §5.4.4 certainly lets `caller` use `class`.
-fn class_access_shown(caller: &str, class: &ClassInfo) -> bool {
-    class.is_public || package_of(&class.name) == package_of(caller)
-}
-
-/// Whether JVMS §5.4.4 certainly lets `caller` use a member of `declarer`. The metadata has no
-/// nests, so a private member is shown only to its own class, and the `protected` rules for
-/// subclasses are not followed.
-fn member_access_shown(caller: &str, declarer: &ClassInfo, visibility: Visibility) -> bool {
-    match visibility {
-        Visibility::Public => true,
-        Visibility::Protected | Visibility::Package => {
-            package_of(&declarer.name) == package_of(caller)
-        }
-        Visibility::Private => declarer.name == caller,
-    }
-}
-
 impl ProgramMetadata {
-    /// How the method instruction `invoke` of `caller` contradicts `owner`, if it does.
+    /// Whether a method constant names the program's `owner` as a class where it is an
+    /// interface, or the reverse. Resolving it fails before the method is looked up
+    /// (JVMS §5.4.3.3, §5.4.3.4), so no access to a method is checked.
+    pub(crate) fn wrong_kind(&self, owner: &str, interface_ref: bool) -> bool {
+        !is_library_class(owner)
+            && self
+                .get(owner)
+                .is_some_and(|class| class.is_interface != interface_ref)
+    }
+
+    /// How the method instruction `invoke` contradicts `owner`, if it does.
     /// `interface_ref` says its constant is an `InterfaceMethodref`.
     ///
     /// A constant of the wrong kind fails resolution before the method is looked up
@@ -106,7 +95,6 @@ impl ProgramMetadata {
     /// is not a mismatch.
     pub(crate) fn method_mismatch(
         &self,
-        caller: &str,
         invoke: Invoke,
         interface_ref: bool,
         owner: &str,
@@ -119,9 +107,6 @@ impl ProgramMetadata {
             // names a superclass or superinterface of the wrong kind does not load on the JVM.
             if is_library_class(owner) || invoke == Invoke::Special {
                 return Some(Mismatch::Refused);
-            }
-            if !class_access_shown(caller, class) {
-                return Some(Mismatch::UnprovenAccess);
             }
             return Some(Mismatch::Throws(match invoke {
                 Invoke::Virtual => format!(
@@ -149,12 +134,6 @@ impl ProgramMetadata {
         // A library method that differs is a gap in the library, which lowering reports.
         if resolved.method.is_static == needs_static || is_library_class(&resolved.declarer.name) {
             return None;
-        }
-        let visibility = resolved.method.visibility;
-        if !class_access_shown(caller, class)
-            || !member_access_shown(caller, resolved.declarer, visibility)
-        {
-            return Some(Mismatch::UnprovenAccess);
         }
         let wanted = if needs_static {
             "Expected static"
@@ -187,13 +166,17 @@ impl ProgramMetadata {
         let visibility = resolved.method.visibility;
         // The JVM checks access before it looks for the method to run. A private method is
         // never the abstract one.
-        let accessible = member_access_shown(caller, resolved.declarer, visibility)
-            || (visibility == Visibility::Protected
-                && self.is_subtype(caller, &resolved.declarer.name));
+        let access = self.member_access(
+            caller,
+            owner,
+            &resolved.declarer.name,
+            visibility,
+            resolved.method.is_static,
+        );
         if resolved.method.is_static
             || visibility == Visibility::Private
-            || !accessible
-            || !class_access_shown(caller, self.get(owner)?)
+            || access == Access::Denied
+            || !self.class_accessible(caller, self.get(owner)?)
         {
             return None;
         }
@@ -238,13 +221,12 @@ impl ProgramMetadata {
         Some(plain(self.hotspot_order(class, &declarers)[0]))
     }
 
-    /// How a field instruction of `caller` contradicts the field it resolves to, if it does
+    /// How a field instruction contradicts the field it resolves to, if it does
     /// (JVMS §6.5): `getstatic` and `putstatic` need a static field, `getfield` and `putfield`
     /// an instance field. The message names `owner`, the class the instruction names, where a
     /// method's names the declaring class.
     pub(crate) fn field_mismatch(
         &self,
-        caller: &str,
         needs_static: bool,
         owner: &str,
         name: &str,
@@ -254,14 +236,6 @@ impl ProgramMetadata {
         // A library field that differs is a gap in the library, which lowering reports.
         if resolved.is_static == needs_static || is_library_class(&resolved.declarer.name) {
             return None;
-        }
-        let class = self
-            .get(owner)
-            .expect("a field resolves only through a class in the program");
-        if !class_access_shown(caller, class)
-            || !member_access_shown(caller, resolved.declarer, resolved.field.visibility)
-        {
-            return Some(Mismatch::UnprovenAccess);
         }
         let wanted = if needs_static { "static" } else { "non-static" };
         Some(Mismatch::Throws(format!(

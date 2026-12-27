@@ -21,7 +21,7 @@ libc = "0.2.192"
 # On Windows the runtime's `libc` is this crate, which gives it the POSIX calls it makes
 # (`lib.rs` names it so).
 [target.'cfg(windows)'.dependencies]
-brolga-winposix = { path = "../brolga-winposix", version = "0.2.0" }
+brolga-winposix = { path = "../brolga-winposix", version = "0.3.0" }
 
 [lints]
 workspace = true

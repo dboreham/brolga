@@ -27,23 +27,32 @@ public final class Pattern implements Serializable {
 
     private static final int ALL_FLAGS = 0x1FF;
 
+    private static final int KEPT = 64;
+
+    /** The patterns that {@link #__jrtKept} holds, in sets of two with the newer one first. */
+    private static Pattern[] kept;
+
     private final String pattern;
     private final int flags;
     final transient RegexCode code;
     private final transient HashMap<String, Integer> names;
+    /** The names of every pattern without a named group. Nothing writes to it. */
+    private static final HashMap<String, Integer> NO_NAMES = new HashMap<>();
 
     private Pattern(String pattern, int flags) {
         if ((flags & ~ALL_FLAGS) != 0) {
-            throw new IllegalArgumentException("Unknown flag 0x" + Integer.toHexString(flags & ~ALL_FLAGS));
+            throw new IllegalArgumentException("Unknown flag 0x" + Integer.toHexString(flags));
         }
         if ((flags & UNICODE_CHARACTER_CLASS) != 0) {
             flags |= UNICODE_CASE;
         }
-        this.pattern = pattern;
+        // Unknown flags are reported before a null pattern (fixture RegexFlags).
+        this.pattern = Objects.requireNonNull(pattern);
         RegexParser parser = new RegexParser(pattern, flags);
         Rx tree = parser.parse();
         this.flags = parser.flags();
-        this.names = parser.names();
+        HashMap<String, Integer> named = parser.names();
+        this.names = named == null ? NO_NAMES : named;
         this.code = RegexCompiler.compile(tree, parser.groupCount(), parser.anchored(), parser.hasSurrogates(),
                 parser.hasWideClasses());
     }
@@ -53,7 +62,36 @@ public final class Pattern implements Serializable {
     }
 
     public static Pattern compile(String regex, int flags) {
-        return new Pattern(Objects.requireNonNull(regex), flags);
+        return new Pattern(regex, flags);
+    }
+
+    /**
+     * The pattern without flags for a constant {@code regex}, for a caller that does not let it
+     * escape. The same object may serve many calls. A constant is one string object, so the
+     * lookup compares by identity.
+     */
+    public static Pattern __jrtKept(String regex) {
+        // Two tasks in here at once can only compile twice or drop an entry: each returns its own
+        // local, and a slot is null or a finished pattern.
+        int hash = Objects.requireNonNull(regex).hashCode();
+        Pattern[] table = kept;
+        if (table == null) {
+            // Made here and not in a class initializer, which an OutOfMemoryError would leave failed.
+            kept = table = new Pattern[KEPT];
+        }
+        int set = (hash ^ (hash >>> 16)) & (KEPT - 2);
+        Pattern newer = table[set];
+        if (newer != null && newer.pattern == regex) {
+            return newer;
+        }
+        Pattern older = table[set + 1];
+        if (older != null && older.pattern == regex) {
+            return older;
+        }
+        Pattern compiled = compile(regex);
+        table[set + 1] = newer;
+        table[set] = compiled;
+        return compiled;
     }
 
     public String pattern() {
@@ -83,6 +121,17 @@ public final class Pattern implements Serializable {
 
     public static boolean matches(String regex, CharSequence input) {
         return compile(regex).matcher(input).matches();
+    }
+
+    /** {@link #matches} for a constant expression: the lifter renames such calls. */
+    public static boolean __jrtMatches(String regex, CharSequence input) {
+        return __jrtKept(regex).matcher(input).matches();
+    }
+
+    /** {@link #matches} for an expression that matches only {@code regex} itself. */
+    public static boolean __jrtPlainMatches(String regex, CharSequence input) {
+        Objects.requireNonNull(input);
+        return regex.contentEquals(input);
     }
 
     public String[] split(CharSequence input, int limit) {

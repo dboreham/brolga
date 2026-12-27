@@ -1,10 +1,12 @@
 //! The loaded classes as a lookup sees them: who is a subclass or nest mate of whom.
 
+use crate::{
+    ClassFacts,
+    hierarchy::{nest_host_of, nests},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use ristretto_classfile::{ClassFile, attributes::Attribute};
-
-use crate::{FrontendError, hierarchy::ClassInfo};
+use crate::hierarchy::ClassInfo;
 
 const OBJECT: &str = "java/lang/Object";
 
@@ -106,19 +108,14 @@ impl Classes<'_> {
     }
 }
 
-/// The nest host that `cf` names, if it names one.
-pub(crate) fn nest_host(cf: &ClassFile) -> Result<Option<(String, String)>, FrontendError> {
-    let cp = &cf.constant_pool;
-    for attribute in &cf.attributes {
-        if let Attribute::NestHost {
-            host_class_index, ..
-        } = attribute
-        {
-            return Ok(Some((
-                cf.class_name()?.to_rust_string(),
-                cp.try_get_class(*host_class_index)?.to_rust_string(),
-            )));
-        }
-    }
-    Ok(None)
+/// The host of each class that is in another class's nest.
+pub(crate) fn nest_hosts(facts: &[ClassFacts]) -> FxHashMap<String, String> {
+    let nests = nests(facts);
+    nests
+        .keys()
+        .filter_map(|class| {
+            let host = nest_host_of(&nests, class);
+            (host != class).then(|| (class.clone(), host.to_owned()))
+        })
+        .collect()
 }

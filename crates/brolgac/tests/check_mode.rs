@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     os::unix::fs::PermissionsExt,
@@ -31,8 +32,6 @@ mod javac_cache;
 mod oracle;
 mod platform;
 mod test_stdlib;
-
-use platform::on_linux;
 
 use gated::{
     check_program_bytes_with_stdlib, check_reachable_program_bytes_with_stdlib,
@@ -127,6 +126,7 @@ mod gated {
         };
         brolgac::check_reachable_program_with_options_with_stdlib(
             program,
+            Default::default(),
             stdlib,
             entry_class,
             false,
@@ -434,6 +434,39 @@ fn a_lookup_of_an_unnamed_class_is_a_finding() {
     );
 }
 
+/// The members of the reflect type interfaces that read an annotation, or a variable's
+/// declaration, are findings.
+#[test]
+fn members_left_out_of_the_reflect_type_interfaces_are_findings() {
+    let source = workspace_root().join("tests/fixtures/findings/ReflectTypeMembers.java");
+    let (_dir, paths) = compile_java_sources(&[source], &[]);
+    let report = check_program_bytes_with_stdlib(&read_classes(&paths), stdlib_classes())
+        .expect("the check runs");
+    let mut found: Vec<String> = all_program_findings(&report)
+        .iter()
+        .map(|finding| match &finding.kind {
+            FindingKind::UnresolvedMethod { owner, name, .. } => format!("{owner}.{name}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    found.sort();
+    let element = |name: &str| format!("java/lang/reflect/AnnotatedElement.{name}");
+    assert_eq!(
+        found,
+        [
+            element("getAnnotation"),
+            element("getAnnotations"),
+            element("getAnnotationsByType"),
+            element("getDeclaredAnnotation"),
+            element("getDeclaredAnnotations"),
+            element("getDeclaredAnnotationsByType"),
+            element("isAnnotationPresent"),
+            "java/lang/reflect/TypeVariable.getAnnotatedBounds".to_owned(),
+            "java/lang/reflect/TypeVariable.getGenericDeclaration".to_owned(),
+        ]
+    );
+}
+
 /// A helper that a handle, a method reference or a lambda can also call has callers that name
 /// any class, so its lookup names none.
 #[test]
@@ -559,6 +592,50 @@ fn a_computed_field_lookup_is_a_performance_finding() {
     };
     assert_ne!(computed("VarHandleSearch"), 0);
     assert_eq!(computed("VarHandleModes"), 0);
+}
+
+/// A `newUpdater` with a computed argument is a performance finding, and one with constants is
+/// not.
+#[test]
+fn a_computed_field_updater_is_a_performance_finding() {
+    let computed = |fixture: &str| {
+        let source = workspace_root().join(format!("tests/fixtures/{fixture}.java"));
+        let (_dir, paths) = compile_java_sources(&[source], &[]);
+        let report = check_reachable_program_performance_with_stdlib(
+            &read_classes(&paths),
+            stdlib_classes(),
+            fixture,
+        )
+        .expect("the check runs");
+        let Some(PerformanceSection::Analyzed(performance)) = &report.performance else {
+            panic!("{fixture}: the program is analyzed");
+        };
+        performance
+            .program_findings
+            .iter()
+            .filter(|finding| finding.kind == PerfKind::ComputedFieldLookup)
+            .count()
+    };
+    assert_ne!(computed("FieldUpdaterChecks"), 0);
+    assert_eq!(computed("FieldUpdaterOperations"), 0);
+}
+
+/// A method reference to `newUpdater` has nothing to run.
+#[test]
+fn a_method_reference_to_new_updater_is_a_finding() {
+    let source = workspace_root().join("tests/fixtures/findings/FieldUpdaterReference.java");
+    let (_dir, paths) = compile_java_sources(&[source], &[]);
+    let report = check_program_bytes_with_stdlib(&read_classes(&paths), stdlib_classes())
+        .expect("the check runs");
+    let mut found: Vec<String> = all_program_findings(&report)
+        .iter()
+        .map(|finding| format!("{:?}", finding.kind))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [r#"MethodLookupReference { method: "AtomicIntegerFieldUpdater.newUpdater" }"#; 2]
+    );
 }
 
 /// With constant arguments, a lookup of a JDK field the library lacks is a finding at build time.
@@ -737,10 +814,6 @@ fn assert_only_refused(report: &CheckReport, what: &str, expected: impl Fn(&Find
     );
 }
 
-fn is_socket_refusal(kind: &FindingKind) -> bool {
-    matches!(kind, FindingKind::SocketsUnsupported { .. })
-}
-
 /// C calls back into Java on x86-64 only.
 fn is_callback_refusal(kind: &FindingKind) -> bool {
     matches!(kind, FindingKind::MissingImplementation { owner, name, .. }
@@ -823,7 +896,7 @@ fn check_mode_reports_all_gaps_across_methods_and_classes() {
         ObservedFinding {
             category: FindingCategory::Unsupported,
             class: "CheckModeGaps".to_owned(),
-            method_name: "callMissingSystemAndModifier".to_owned(),
+            method_name: "callMissingSystemAndSourceVersion".to_owned(),
             method_descriptor: "(I)J".to_owned(),
             line: Some(12),
             kind: FindingKind::UnresolvedMethod {
@@ -837,29 +910,29 @@ fn check_mode_reports_all_gaps_across_methods_and_classes() {
         ObservedFinding {
             category: FindingCategory::Unsupported,
             class: "CheckModeGaps".to_owned(),
-            method_name: "callMissingSystemAndModifier".to_owned(),
+            method_name: "callMissingSystemAndSourceVersion".to_owned(),
             method_descriptor: "(I)J".to_owned(),
             line: Some(13),
             kind: FindingKind::UnresolvedMethod {
                 call_kind: CallKind::Static,
-                owner: "java/lang/reflect/Modifier".to_owned(),
-                name: "isPublic".to_owned(),
-                descriptor: "(I)Z".to_owned(),
-                missing_class: Some("java/lang/reflect/Modifier".to_owned()),
+                owner: "javax/lang/model/SourceVersion".to_owned(),
+                name: "isKeyword".to_owned(),
+                descriptor: "(Ljava/lang/CharSequence;)Z".to_owned(),
+                missing_class: Some("javax/lang/model/SourceVersion".to_owned()),
             },
         },
         ObservedFinding {
             category: FindingCategory::Unsupported,
             class: "CheckModeGaps".to_owned(),
-            method_name: "callMissingSystemAndModifier".to_owned(),
+            method_name: "callMissingSystemAndSourceVersion".to_owned(),
             method_descriptor: "(I)J".to_owned(),
             line: Some(14),
             kind: FindingKind::UnresolvedMethod {
                 call_kind: CallKind::Static,
-                owner: "java/lang/reflect/Modifier".to_owned(),
-                name: "isStatic".to_owned(),
-                descriptor: "(I)Z".to_owned(),
-                missing_class: Some("java/lang/reflect/Modifier".to_owned()),
+                owner: "javax/lang/model/SourceVersion".to_owned(),
+                name: "isIdentifier".to_owned(),
+                descriptor: "(Ljava/lang/CharSequence;)Z".to_owned(),
+                missing_class: Some("javax/lang/model/SourceVersion".to_owned()),
             },
         },
         ObservedFinding {
@@ -898,10 +971,10 @@ fn check_mode_reports_all_gaps_across_methods_and_classes() {
             line: Some(25),
             kind: FindingKind::UnresolvedMethod {
                 call_kind: CallKind::Static,
-                owner: "java/lang/reflect/Modifier".to_owned(),
-                name: "isPublic".to_owned(),
-                descriptor: "(I)Z".to_owned(),
-                missing_class: Some("java/lang/reflect/Modifier".to_owned()),
+                owner: "javax/lang/model/SourceVersion".to_owned(),
+                name: "isKeyword".to_owned(),
+                descriptor: "(Ljava/lang/CharSequence;)Z".to_owned(),
+                missing_class: Some("javax/lang/model/SourceVersion".to_owned()),
             },
         },
         ObservedFinding {
@@ -945,21 +1018,21 @@ fn check_mode_reports_all_gaps_across_methods_and_classes() {
         !main_cls
             .methods
             .iter()
-            .find(|m| m.name == "callMissingSystemAndModifier")
+            .find(|m| m.name == "callMissingSystemAndSourceVersion")
             .unwrap()
             .partially_analyzed
     );
 
-    // Ranked gaps operate at member granularity: Modifier.isPublic(I)Z affects 2 distinct program
-    // classes and ranks #1, while Modifier.isStatic(I)Z is its own 1-class gap.
+    // Ranked gaps operate at member granularity: SourceVersion.isKeyword affects 2 distinct program
+    // classes and ranks #1, while SourceVersion.isIdentifier is its own 1-class gap.
     assert_eq!(
         report.ranked_gaps[0].kind,
         FindingKind::UnresolvedMethod {
             call_kind: CallKind::Static,
-            owner: "java/lang/reflect/Modifier".to_owned(),
-            name: "isPublic".to_owned(),
-            descriptor: "(I)Z".to_owned(),
-            missing_class: Some("java/lang/reflect/Modifier".to_owned()),
+            owner: "javax/lang/model/SourceVersion".to_owned(),
+            name: "isKeyword".to_owned(),
+            descriptor: "(Ljava/lang/CharSequence;)Z".to_owned(),
+            missing_class: Some("javax/lang/model/SourceVersion".to_owned()),
         }
     );
     assert_eq!(report.ranked_gaps[0].program_classes, 2);
@@ -969,10 +1042,10 @@ fn check_mode_reports_all_gaps_across_methods_and_classes() {
         g.kind
             == FindingKind::UnresolvedMethod {
                 call_kind: CallKind::Static,
-                owner: "java/lang/reflect/Modifier".to_owned(),
-                name: "isStatic".to_owned(),
-                descriptor: "(I)Z".to_owned(),
-                missing_class: Some("java/lang/reflect/Modifier".to_owned()),
+                owner: "javax/lang/model/SourceVersion".to_owned(),
+                name: "isIdentifier".to_owned(),
+                descriptor: "(Ljava/lang/CharSequence;)Z".to_owned(),
+                missing_class: Some("javax/lang/model/SourceVersion".to_owned()),
             }
             && g.program_classes == 1
     }));
@@ -984,35 +1057,35 @@ fn check_mode_attributes_missing_dependency_and_separates_stdlib_bugs() {
     let report = check_program_bytes_with_stdlib(&program_binaries, stdlib_classes())
         .expect("check mode must succeed");
 
-    // Verify missing JDK class (java/lang/reflect/Modifier) is separated from third-party
-    // missing_dependencies and lists both distinct Modifier members with their counts.
+    // Verify missing JDK class (javax/lang/model/SourceVersion) is separated from third-party
+    // missing_dependencies and lists both distinct SourceVersion members with their counts.
     assert_eq!(report.missing_jdk_classes.len(), 1);
-    let modifier_dep = &report.missing_jdk_classes[0];
-    assert_eq!(modifier_dep.class, "java/lang/reflect/Modifier");
-    assert_eq!(modifier_dep.program_classes, 2);
-    assert_eq!(modifier_dep.program_methods, 2);
-    assert_eq!(modifier_dep.direct_references, 0);
-    assert_eq!(modifier_dep.members.len(), 2);
+    let source_version_dep = &report.missing_jdk_classes[0];
+    assert_eq!(source_version_dep.class, "javax/lang/model/SourceVersion");
+    assert_eq!(source_version_dep.program_classes, 2);
+    assert_eq!(source_version_dep.program_methods, 2);
+    assert_eq!(source_version_dep.direct_references, 0);
+    assert_eq!(source_version_dep.members.len(), 2);
     assert_eq!(
-        modifier_dep.members[0].member,
+        source_version_dep.members[0].member,
         MissingMemberKind::Method {
             call_kind: CallKind::Static,
-            owner: "java/lang/reflect/Modifier".to_owned(),
-            name: "isPublic".to_owned(),
-            descriptor: "(I)Z".to_owned(),
+            owner: "javax/lang/model/SourceVersion".to_owned(),
+            name: "isKeyword".to_owned(),
+            descriptor: "(Ljava/lang/CharSequence;)Z".to_owned(),
         }
     );
-    assert_eq!(modifier_dep.members[0].program_classes, 2);
+    assert_eq!(source_version_dep.members[0].program_classes, 2);
     assert_eq!(
-        modifier_dep.members[1].member,
+        source_version_dep.members[1].member,
         MissingMemberKind::Method {
             call_kind: CallKind::Static,
-            owner: "java/lang/reflect/Modifier".to_owned(),
-            name: "isStatic".to_owned(),
-            descriptor: "(I)Z".to_owned(),
+            owner: "javax/lang/model/SourceVersion".to_owned(),
+            name: "isIdentifier".to_owned(),
+            descriptor: "(Ljava/lang/CharSequence;)Z".to_owned(),
         }
     );
-    assert_eq!(modifier_dep.members[1].program_classes, 1);
+    assert_eq!(source_version_dep.members[1].program_classes, 1);
 
     // Verify third-party MissingDep attribution: 1 direct checkcast + 1 static method call.
     assert_eq!(report.missing_dependencies.len(), 1);
@@ -1228,9 +1301,9 @@ fn check_mode_cli_text_and_json_layout() {
     assert!(text.contains("Missing JDK classes: 1 unresolved class"));
     assert!(text.contains("Missing class-path dependencies: 1 unresolved class"));
     assert!(text.contains(
-        "1. [Unsupported] UnresolvedMethod:ClassMetadata — java.lang.reflect.Modifier.isPublic(int) (2 classes, 2 methods, 2 sites)"
+        "1. [Unsupported] UnresolvedMethod:LanguageModel — javax.lang.model.SourceVersion.isKeyword(CharSequence) (2 classes, 2 methods, 2 sites)"
     ));
-    assert!(text.contains("Class metadata, Package and ClassValue: missing. Planned: #451."));
+    assert!(text.contains("javax.lang.model: missing. Planned: #444."));
     assert!(text.contains("\nMissing JDK classes:\n"));
     assert!(text.contains("\nMissing class-path dependencies:\n"));
     assert!(text.contains("[checking stopped at the first unsupported operation]"));
@@ -1286,16 +1359,16 @@ fn check_mode_cli_text_and_json_layout() {
         data["ranked_gaps"][0],
         serde_json::json!({
             "category": "Unsupported",
-            "cause": "ClassMetadata",
-            "feature_line": "Class metadata, Package and ClassValue: missing. Planned: #451.",
+            "cause": "LanguageModel",
+            "feature_line": "javax.lang.model: missing. Planned: #444.",
             "gap": "planned",
             "kind": {
                 "type": "UnresolvedMethod",
                 "call_kind": "static",
-                "owner": "java/lang/reflect/Modifier",
-                "name": "isPublic",
-                "descriptor": "(I)Z",
-                "missing_class": "java/lang/reflect/Modifier"
+                "owner": "javax/lang/model/SourceVersion",
+                "name": "isKeyword",
+                "descriptor": "(Ljava/lang/CharSequence;)Z",
+                "missing_class": "javax/lang/model/SourceVersion"
             },
             "program_classes": 2,
             "program_methods": 2,
@@ -1305,7 +1378,7 @@ fn check_mode_cli_text_and_json_layout() {
 
     assert_eq!(
         data["missing_jdk_classes"][0]["class"],
-        "java/lang/reflect/Modifier"
+        "javax/lang/model/SourceVersion"
     );
     assert_eq!(
         data["missing_jdk_classes"][0]["members"]
@@ -1463,13 +1536,14 @@ fn check_mode_clean_on_all_differential_fixtures() {
     // Task fixtures compile with `lib/Tasks` and against the JVM's `TestHooks`, whose class the
     // library's replaces.
     let tasks_dir = fixtures_dir.join("tasks");
+    // So do the fixtures under `httpserver/`, which call one of the hooks.
+    let httpserver_dir = fixtures_dir.join("httpserver");
     let task_sources = [
         tasks_dir.join("lib/Tasks.java"),
         tasks_dir.join("jvm/brolga/internal/TestHooks.java"),
     ];
-    let sockets = on_linux("needs a macOS port: sockets are refused there");
     let check_fixture = |fixture: &Path| {
-        let task = fixture.starts_with(&tasks_dir);
+        let task = fixture.starts_with(&tasks_dir) || fixture.starts_with(&httpserver_dir);
         let mut sources = vec![fixture.to_path_buf()];
         if task {
             sources.extend(task_sources.iter().cloned());
@@ -1488,8 +1562,6 @@ fn check_mode_clean_on_all_differential_fixtures() {
             && fs::read_to_string(fixture)
                 .expect("a fixture's source")
                 .contains("upcallStub");
-        let opens_sockets =
-            !sockets && (entry.starts_with("Socket") || entry == "ForeignUpcallSockets");
         // Fixtures under `gaps/` have gaps only in code that cannot execute.
         if !fixture.starts_with(&gaps_dir) {
             let whole = check_program_bytes_with_stdlib(&binaries, stdlib_classes())
@@ -1506,10 +1578,8 @@ fn check_mode_clean_on_all_differential_fixtures() {
             check_reachable_program_why_with_stdlib(&binaries, stdlib_classes(), entry, entry)
                 .expect("reachable check must not fail with hard error");
         let what_reached = format!("{what} (reachable)");
-        if calls_back || opens_sockets {
-            assert_only_refused(&reachable, &what_reached, |kind| {
-                calls_back && is_callback_refusal(kind) || opens_sockets && is_socket_refusal(kind)
-            });
+        if calls_back {
+            assert_only_refused(&reachable, &what_reached, is_callback_refusal);
         } else {
             assert_report_clean(&reachable, &what_reached);
         }
@@ -1536,7 +1606,12 @@ fn check_mode_clean_on_all_differential_fixtures() {
         })
         .map(|f| Box::new(move || check_fixture(f)) as Box<dyn Fn() + Sync>)
         .collect();
-    for name in ["ChangedMembers", "FieldLookupOrder", "SlotSelection"] {
+    for name in [
+        "AccessStillAllowed",
+        "ChangedMembers",
+        "FieldLookupOrder",
+        "SlotSelection",
+    ] {
         jobs.push(Box::new(move || assert_staged_fixture_check_clean(name)));
     }
     // Each folder under `packages/` is one program whose classes span several packages.
@@ -1651,6 +1726,7 @@ fn finding_programs(path: &Path) -> Vec<FindingProgram> {
         // The libraries that other fixtures compile against.
         "changed-library" | "patched-jdk" => Vec::new(),
         "ChangedAccess" | "ChangedSupertypes" | "VersionSkew" => vec![staged(path, name)],
+        "ChangedKinds" | "ChangedVisibility" | "NestHostFailure" => vec![staged(path, "b/Main")],
         "ChangedLibraryMembers" => vec![patched("changed-library")],
         "NewAbstractLibraryClass" | "NewAbstractLibraryClassRef" => vec![patched("patched-jdk")],
         "staged" => [
@@ -1974,16 +2050,25 @@ fn class_path_classes_in_reserved_packages_are_refused() {
         paths.push(path);
     }
     let (workdir, _class_paths) = compile_java_sources(&paths, &[]);
-    let out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
-        .arg("--check")
-        .arg("--stdlib")
-        .arg(stdlib_classes_dir())
-        .arg("-cp")
-        .arg(workdir.path())
-        .arg("--main")
-        .arg("app.Main")
-        .output()
-        .expect("failed to invoke brolgac --check");
+    let check = |main: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_brolgac"))
+            .arg("--check")
+            .arg("--stdlib")
+            .arg(stdlib_classes_dir())
+            .arg("-cp")
+            .arg(workdir.path())
+            .args(main)
+            .output()
+            .expect("failed to invoke brolgac --check")
+    };
+    // The program needs neither class, so the check of what it reaches is clean.
+    let needed = check(&["--main", "app.Main"]);
+    assert!(
+        needed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&needed.stderr)
+    );
+    let out = check(&[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
@@ -2128,7 +2213,7 @@ fn class_file_redefining_the_stdlib_string_is_a_finding() {
 }
 
 #[test]
-fn compiling_without_a_standard_library_names_the_missing_class() {
+fn a_library_folder_without_an_index_is_refused() {
     let src_dir = TempDir::new().expect("temp source dir");
     let source = src_dir.path().join("Sum.java");
     fs::write(
@@ -2136,64 +2221,31 @@ fn compiling_without_a_standard_library_names_the_missing_class() {
         "public class Sum { public static void main(String[] args) { int sum = 1 + 2; } }",
     )
     .expect("write Sum.java");
-    let (workdir, classes) = compile_java_sources(&[source], &[]);
+    let (workdir, _) = compile_java_sources(&[source], &[]);
     let empty = workdir.path().join("empty");
     fs::create_dir(&empty).expect("empty input dir");
     let empty = empty.to_str().expect("UTF-8 path");
     let cli = env!("CARGO_BIN_EXE_brolgac");
-    let class = classes[0].to_str().expect("UTF-8 class path");
     let class_dir = workdir.path().to_str().expect("UTF-8 class directory");
 
     // A `--stdlib` folder is read through its index, so a folder without one is refused before
     // any class is looked up, with a message that says how to make one.
     let no_index = format!("{empty} has no library index");
-    let cases: [(&[&str], &[&str]); 4] = [
-        (
-            &[class],
-            &[
-                "standard library class java/lang/String is missing",
-                "--stdlib <dir>",
-            ],
-        ),
-        (
-            &[class, "--main", "Sum"],
-            &[
-                "standard library class java/lang/String is missing",
-                "--stdlib <dir>",
-            ],
-        ),
-        (
-            &[class, "-cp", empty, "--main", "Sum"],
-            &[
-                "standard library class java/lang/String is missing",
-                "--stdlib <dir>",
-            ],
-        ),
-        (
-            &["-cp", class_dir, "--main", "Sum", "--stdlib", empty],
-            &[&no_index, "build one with --build-stdlib"],
-        ),
-    ];
-    for (input, expected) in cases {
-        for mode in [&["-o", "out"][..], &["--run"][..], &["--check"][..]] {
-            // Check mode reads `--stdlib` folders through the index as well.
-            if mode == ["--check"] && !input.contains(&"--stdlib") {
-                continue;
-            }
-            let out = Command::new(cli)
-                .current_dir(workdir.path())
-                .arg("--no-project")
-                .args(input)
-                .args(mode)
-                .output()
-                .expect("run brolgac");
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert_eq!(out.status.code(), Some(1), "{input:?} {mode:?}: {stderr}");
-            assert!(
-                expected.iter().all(|text| stderr.contains(text)),
-                "{input:?} {mode:?}: {stderr}"
-            );
-        }
+    let input = ["-cp", class_dir, "--main", "Sum", "--stdlib", empty];
+    for mode in [&["-o", "out"][..], &["--run"], &["--check"]] {
+        let out = Command::new(cli)
+            .current_dir(workdir.path())
+            .arg("--no-project")
+            .args(input)
+            .args(mode)
+            .output()
+            .expect("run brolgac");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{mode:?}: {stderr}");
+        assert!(
+            stderr.contains(&no_index) && stderr.contains("build one with --build-stdlib"),
+            "{mode:?}: {stderr}"
+        );
     }
     assert!(!workdir.path().join("out").exists());
 }
@@ -2224,37 +2276,30 @@ fn first_mistakes_say_what_to_do() {
     let empty = workdir.path().join("empty");
     fs::create_dir(&empty).expect("empty input dir");
     let empty = empty.to_str().expect("UTF-8 path");
-    let build = |input: &[&str], path: Option<&str>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_brolgac"));
-        command
+    let build = |input: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
             .current_dir(workdir.path())
             .args(["--no-project", "-o", "out", "--runtime", "no-runtime.a"])
-            .args(input);
-        if let Some(path) = path {
-            command.env("PATH", path);
-        }
-        let out = command.output().expect("run brolgac");
+            .args(input)
+            .output()
+            .expect("run brolgac");
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(!out.status.success(), "{input:?}: {stderr}");
         stderr
     };
-    let with_library =
-        |main: &str| build(&["--stdlib", stdlib, "-cp", classes, "--main", main], None);
+    let with_library = |main: &str| build(&["--stdlib", stdlib, "-cp", classes, "--main", main]);
 
     let cases = [
         (
-            build(&["Greets.java"], None),
+            build(&["Greets.java"]),
             "Greets.java is Java source, and brolgac compiles class files",
         ),
         (
-            build(&["-cp", classes, "--main", "Greets.class"], None),
+            build(&["-cp", classes, "--main", "Greets.class"]),
             "not the file name Greets.class",
         ),
         (
-            build(
-                &["--stdlib", stdlib, "-cp", empty, "--main", "Greets"],
-                None,
-            ),
+            build(&["--stdlib", stdlib, "-cp", empty, "--main", "Greets"]),
             "no class files to compile",
         ),
         (
@@ -2265,17 +2310,6 @@ fn first_mistakes_say_what_to_do() {
             with_library("Connects"),
             "--check in place of -o lists everything",
         ),
-        (
-            build(&["Greets.class", "--main", "Greets"], None),
-            "pass their folder with -cp instead",
-        ),
-        (
-            build(
-                &["--stdlib", stdlib, "-cp", classes, "--main", "Greets"],
-                Some(empty),
-            ),
-            "cannot run the C compiler `cc`",
-        ),
     ];
     for (stderr, expected) in cases {
         assert!(
@@ -2283,6 +2317,71 @@ fn first_mistakes_say_what_to_do() {
             "expected {expected:?} in: {stderr}"
         );
     }
+}
+
+/// A build that cannot link says what to install, by the command of the system it runs on.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "Linux only: elsewhere one vendor supplies the compiler and the C library"
+)]
+fn a_build_without_a_c_compiler_or_library_says_what_to_install() {
+    let src_dir = TempDir::new().expect("failed to create temp dir");
+    let source = src_dir.path().join("Greets.java");
+    fs::write(
+        &source,
+        "public class Greets { public static void main(String[] args) { System.out.println(1); } }",
+    )
+    .expect("write source");
+    let (workdir, _) = compile_java_sources(&[source], &[]);
+    let tools = workdir.path().join("tools");
+    fs::create_dir(&tools).expect("tools dir");
+    let build = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
+            .current_dir(workdir.path())
+            .args(["--no-project", "-o", "out", "--runtime", "no-runtime.a"])
+            .args(["--main", "Greets", "--stdlib"])
+            .arg(stdlib_classes_dir())
+            .arg("-cp")
+            .arg(workdir.path())
+            .env("PATH", &tools)
+            .output()
+            .expect("run brolgac");
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let one_of = |stderr: &str, before: &str, after: &str| {
+        let known = [
+            "sudo apt install gcc libc6-dev",
+            "sudo dnf install gcc",
+            "sudo pacman -S gcc",
+            "sudo zypper install gcc",
+            "A C compiler (cc, from gcc or clang) and the C library's development files are \
+             needed.",
+        ];
+        assert!(
+            known
+                .iter()
+                .any(|advice| stderr == format!("{before}\n  {advice}\n{after}")),
+            "{stderr:?}"
+        );
+    };
+    one_of(
+        &build(),
+        "brolgac: no C compiler (cc) found to link the program.",
+        "",
+    );
+
+    // A `cc` that fails as GNU ld does without the C library's startup files.
+    let ld = "/usr/bin/ld: cannot find Scrt1.o: No such file or directory";
+    let cc = tools.join("cc");
+    fs::write(&cc, format!("#!/bin/sh\necho '{ld}' >&2\nexit 1\n")).expect("write cc");
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("make cc runnable");
+    one_of(
+        &build(),
+        "compilation failed: linker failed: the C library's development files are missing.",
+        &format!("{ld}\n\n"),
+    );
 }
 
 /// A class path file the compiler cannot read is named with the I/O error, both when a build
@@ -2450,7 +2549,7 @@ class InheritsFromFine extends Fine implements GoneFace {}
                 String::from_utf8_lossy(&out.stderr)
             );
             assert!(
-                said.contains(&format!("missing class {missing}, the super"))
+                said.contains(&format!("class {missing} was not found ("))
                     && !said.contains("panicked"),
                 "{class} {mode:?}: {said}"
             );
@@ -4008,6 +4107,81 @@ fn line_of(lines: &[String], text: &str) -> u32 {
         .collect();
     assert_eq!(found.len(), 1, "expected one line containing {text:?}");
     found[0] as u32 + 1
+}
+
+/// A method inlined into its one call leaves no finding that says it is not, or that what was
+/// passed to it escapes, also in the copies that are left without a caller. A method with two
+/// calls keeps both findings.
+#[test]
+fn a_method_inlined_into_its_one_call_has_no_finding_that_says_otherwise() {
+    let filler: String = (0..14)
+        .map(|i| {
+            format!(
+                "        h = h * {} + p.a;\n        h ^= h >>> {};\n",
+                31 + 2 * i,
+                i + 3
+            )
+        })
+        .collect();
+    let source = format!(
+        "\
+public class SoleCallerFindings {{
+    // Too large for a frame, so that one passed to a call has to be allocated.
+    record P(int a, int b, long c, long d, long e, long f, long g, long h) {{
+        P(int a, int b) {{
+            this(a, b, 0, 0, 0, 0, 0, 0);
+        }}
+    }}
+    static int once(P p) {{
+        int h = p.b;
+{filler}        return h;
+    }}
+    static int twice(P p) {{
+        int h = p.a;
+{filler}        return h;
+    }}
+    static int run(int n) {{
+        int s = 0;
+        for (int i = 0; i < n; i++) {{
+            s += once(new P(i, s));
+            s += twice(new P(s, 1));
+            s += twice(new P(s, 2));
+        }}
+        return s;
+    }}
+    public static void main(String[] args) {{
+        System.out.println(run(args.length + 100));
+    }}
+}}
+"
+    );
+    let dir = TempDir::new().expect("failed to create temp dir");
+    let path = dir.path().join("SoleCallerFindings.java");
+    fs::write(&path, &source).expect("write generated source");
+    let (_out, class_paths) = compile_java_sources(&[path], &[]);
+    let binaries: Vec<Vec<u8>> = class_paths.iter().map(|p| fs::read(p).unwrap()).collect();
+    let report = check_reachable_program_performance_with_stdlib(
+        &binaries,
+        stdlib_classes(),
+        "SoleCallerFindings",
+    )
+    .expect("performance check succeeds");
+    let lines: Vec<String> = source.lines().map(str::to_owned).collect();
+    let kinds_at = |text: &str| {
+        let line = line_of(&lines, text);
+        analyzed(&report)
+            .program_findings
+            .iter()
+            .filter(|f| f.location.line == Some(line))
+            .map(|f| f.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds_at("s += once(new P(i, s));"), []);
+    for text in ["s += twice(new P(s, 1));", "s += twice(new P(s, 2));"] {
+        let kinds = kinds_at(text);
+        assert!(kinds.contains(&PerfKind::CallNotInlined), "{kinds:?}");
+        assert!(kinds.contains(&PerfKind::AllocationEscapes), "{kinds:?}");
+    }
 }
 
 /// Every program finding of the paired fixture is on a line whose `perf:` comment lists its
@@ -5864,19 +6038,20 @@ fn changed_members_out_of_reach_are_findings() {
             assert!(finding.location.line.is_some(), "{finding}");
             (
                 finding.location.method_name.as_str(),
-                format!("{owner}.{name}"),
+                name.as_ref()
+                    .map_or_else(|| owner.clone(), |name| format!("{owner}.{name}")),
             )
         })
         .collect();
     found.sort();
     let expected = [
-        ("classNowHidden", "other/Narrowed.go"),
-        ("classNowHiddenInterface", "other/Open.go"),
+        ("classNowHidden", "other/Narrowed"),
+        ("classNowHiddenInterface", "other/Open"),
         ("fieldNowPackageElsewhere", "other/Wide.value"),
         ("fieldNowStaticPrivate", "Members.field"),
         ("instanceNowStaticPrivate", "Members.instance"),
         ("methodNowPackageElsewhere", "other/Wide.go"),
-        ("nestedFlagCleared", "other/Nest$Open.go"),
+        ("nestedFlagCleared", "other/Nest$Open"),
         ("staticFieldNowPrivate", "Members.shared"),
         ("staticNowInstancePrivate", "Members.fixed"),
     ];
@@ -5884,6 +6059,236 @@ fn changed_members_out_of_reach_are_findings() {
         found,
         expected.map(|(method, member)| (method, member.to_owned()))
     );
+}
+
+/// Every kind of use of a class or member that stopped being accessible after its user was
+/// compiled: one class of `ChangedVisibility` each. The JVM says which uses it refuses. The
+/// uses it allows are in the same file, so that they stay free of findings.
+#[test]
+fn uses_that_lost_their_access_are_findings_where_the_jvm_throws() {
+    /// Uses that are refused here although the JVM runs them: it resolves no class for a `null`
+    /// or for a handler that nothing throws to, and its verifier sees that a local declared as
+    /// the superclass holds the subclass.
+    const ONLY_REFUSED_HERE: [&str; 4] = [
+        "CNullCheckcast",
+        "CNullInstanceof",
+        "CSubInBaseLocal",
+        "CUnthrownCatch",
+    ];
+    let (dir, class_paths) =
+        compile_staged(&workspace_root().join("tests/fixtures/findings/ChangedVisibility"));
+    let jvm = oracle::java()
+        .current_dir(dir.path())
+        .args(["-cp", ".", "b.Main"])
+        .output()
+        .expect("failed to run java");
+    assert!(jvm.status.success(), "{jvm:?}");
+    let outcomes: BTreeMap<String, String> = String::from_utf8_lossy(&jvm.stdout)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(class, _)| class.starts_with('C'))
+        .map(|(class, outcome)| (class.to_owned(), outcome.to_owned()))
+        .collect();
+    let errors = [
+        "BootstrapMethodError",
+        "IllegalAccessError",
+        "VerifyError",
+        "ok",
+    ];
+    for (class, outcome) in &outcomes {
+        assert!(errors.contains(&outcome.as_str()), "{class}: {outcome}");
+    }
+
+    let binaries: Vec<Vec<u8>> = class_paths
+        .iter()
+        .map(|p| fs::read(p).expect("failed to read .class"))
+        .collect();
+    let report = check_reachable_program_bytes_with_stdlib(&binaries, stdlib_classes(), "b/Main")
+        .expect("findings, not a failure");
+    let refused: BTreeSet<String> = all_program_findings(&report)
+        .into_iter()
+        .map(|finding| {
+            assert!(
+                matches!(finding.kind, FindingKind::UnprovenAccess { .. }),
+                "{finding}"
+            );
+            // A use in a nested class is one of the case around it.
+            let class = finding.location.class.trim_start_matches("b/");
+            class.split('$').next().unwrap_or(class).to_owned()
+        })
+        // A class that cannot be loaded is also refused in its own constructor.
+        .filter(|class| outcomes.contains_key(class))
+        .collect();
+    let expected: BTreeSet<String> = outcomes
+        .iter()
+        .filter(|(class, outcome)| *outcome != "ok" || ONLY_REFUSED_HERE.contains(&class.as_str()))
+        .map(|(class, _)| class.clone())
+        .collect();
+    assert_eq!(refused, expected);
+}
+
+/// Every private use between two classes of a nest, in one program of `NestHostFailure` for each
+/// way their host can fail, and one with a sound host. The JVM says which uses it refuses, and
+/// those are the findings. A damaged file is the command line's to set aside, so this runs it.
+#[test]
+fn private_uses_through_a_failed_nest_host_are_findings_where_the_jvm_throws() {
+    let fixture = workspace_root().join("tests/fixtures/findings/NestHostFailure");
+    let (dir, _) = compile_staged(&fixture);
+    let classes = dir.path();
+
+    // These hosts are replaced by ones that list only some of the classes that claim them.
+    let hosts = TempDir::new().expect("temp dir");
+    let mut sources = Vec::new();
+    collect_files_with_ext(&fixture.join("hosts"), "java", &mut sources);
+    sources.sort();
+    let javac = javac_command()
+        .arg("-d")
+        .arg(hosts.path())
+        .args(&sources)
+        .cached_output()
+        .expect("failed to invoke javac");
+    assert!(javac.status.success(), "{javac:?}");
+    for host in ["UnlistedBoth", "UnlistedOwner", "UnlistedUser"] {
+        let file = format!("b/{host}.class");
+        fs::copy(hosts.path().join(&file), classes.join(&file)).expect("replace a host");
+    }
+    for gone in ["a/Gone", "a/Gone2", "b/Missing"] {
+        fs::remove_file(classes.join(format!("{gone}.class"))).expect("remove a class");
+    }
+    for damaged in ["a/Broken", "b/Damaged"] {
+        let path = classes.join(format!("{damaged}.class"));
+        let bytes = fs::read(&path).expect("read a class");
+        fs::write(&path, &bytes[..bytes.len() / 2]).expect("truncate a class");
+    }
+    // `b/Moved` and the classes that claim it name a host in another package, `c/Moved`.
+    fs::create_dir(classes.join("c")).expect("a package folder");
+    for entry in fs::read_dir(classes.join("b")).expect("the package") {
+        let path = entry.expect("a class").path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("Moved"))
+        {
+            let mut bytes = fs::read(&path).expect("read a class");
+            // The constant pool entry of the name `b/Moved`: tag, length and text.
+            let entry = b"\x01\x00\x07b/Moved";
+            while let Some(at) = bytes.windows(entry.len()).position(|w| w == entry) {
+                bytes[at + 3] = b'c';
+            }
+            fs::write(&path, bytes).expect("rename a host");
+        }
+    }
+    fs::rename(classes.join("b/Moved.class"), classes.join("c/Moved.class")).expect("move");
+
+    let jvm = oracle::java()
+        .current_dir(classes)
+        .args(["-cp", ".", "b.Main"])
+        .output()
+        .expect("failed to run java");
+    assert!(jvm.status.success(), "{jvm:?}");
+    let mut uses = BTreeSet::new();
+    let mut thrown = BTreeSet::new();
+    for line in String::from_utf8_lossy(&jvm.stdout).lines() {
+        let [host, method, outcome] = line.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        let found = (format!("b/{host}$Y"), method.to_owned());
+        match outcome {
+            // The use on `null` passed the access check.
+            "ok" | "NullPointerException" => {}
+            "IllegalAccessError" => {
+                thrown.insert(found.clone());
+            }
+            _ => panic!("{line}"),
+        }
+        uses.insert(found);
+    }
+    assert!(!thrown.is_empty() && thrown.len() < uses.len());
+
+    let check = Command::new(env!("CARGO_BIN_EXE_brolgac"))
+        .args([
+            "--no-project",
+            "--check",
+            "--format=json",
+            "--main",
+            "b.Main",
+        ])
+        .arg("--stdlib")
+        .arg(stdlib_classes_dir())
+        .arg("-cp")
+        .arg(classes)
+        .output()
+        .expect("run brolgac");
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout).expect("a JSON report");
+    let mut refused = BTreeSet::new();
+    for class in report["program_classes"].as_array().expect("classes") {
+        for method in class["methods"].as_array().expect("methods") {
+            let found = (
+                class["class"].as_str().expect("a name").to_owned(),
+                method["name"].as_str().expect("a name").to_owned(),
+            );
+            let findings = method["findings"].as_array().expect("findings");
+            if !findings.is_empty() && uses.contains(&found) {
+                refused.insert(found);
+            }
+        }
+    }
+    assert_eq!(refused, thrown);
+}
+
+/// Uses of a class that became an interface, or the other way round, and of a method that
+/// changed between static and instance: one method of `ChangedKinds` each. A wrong kind stops
+/// the JVM before it looks for the method, so a call on a class it may access is no finding,
+/// whatever became of the method. A method reference there is one, for the kind alone.
+#[test]
+fn a_class_of_the_other_kind_is_not_refused_for_access_to_its_methods() {
+    let (dir, class_paths) =
+        compile_staged(&workspace_root().join("tests/fixtures/findings/ChangedKinds"));
+    let jvm = oracle::java()
+        .current_dir(dir.path())
+        .args(["-cp", ".", "b.Main"])
+        .output()
+        .expect("failed to run java");
+    assert!(jvm.status.success(), "{jvm:?}");
+    let mut expected = BTreeMap::new();
+    let mut uses = 0;
+    for line in String::from_utf8_lossy(&jvm.stdout).lines() {
+        let (name, outcome) = line.split_once(' ').expect("a use and its outcome");
+        let method = name[..1].to_lowercase() + &name[1..];
+        let kind = match outcome {
+            "IllegalAccessError" => Some("UnprovenAccess"),
+            "IncompatibleClassChangeError" if name.ends_with("Ref") => {
+                Some("LambdaImplementationMismatch")
+            }
+            // A `new` of an interface throws `InstantiationError`.
+            "IncompatibleClassChangeError" | "InstantiationError" | "NullPointerException" => None,
+            "ok" => None,
+            _ => panic!("{line}"),
+        };
+        uses += 1;
+        if let Some(kind) = kind {
+            expected.insert(method, kind);
+        }
+    }
+    assert!(!expected.is_empty() && expected.len() < uses);
+
+    let report = check_reachable_program_bytes_with_stdlib(
+        &read_classes(&class_paths),
+        stdlib_classes(),
+        "b/Main",
+    )
+    .expect("findings, not a failure");
+    let found: BTreeMap<String, &str> = all_program_findings(&report)
+        .into_iter()
+        .map(|finding| {
+            let kind = match finding.kind {
+                FindingKind::UnprovenAccess { .. } => "UnprovenAccess",
+                FindingKind::LambdaImplementationMismatch { .. } => "LambdaImplementationMismatch",
+                _ => panic!("{finding}"),
+            };
+            (finding.location.method_name.clone(), kind)
+        })
+        .collect();
+    assert_eq!(found, expected);
 }
 
 /// The findings of both check modes on a fixture, the one from `main` first.
@@ -8725,4 +9130,67 @@ fn check_and_run_exit_3_exactly_when_the_build_would_be_refused() {
         .output()
         .expect("run brolgac");
     assert_eq!(out.status.code(), Some(3), "{out:?}");
+}
+
+#[test]
+fn resource_listing_reuses_the_checked_program_without_changing_its_report() {
+    let source_dir = TempDir::new().unwrap();
+    let source = source_dir.path().join("ResourceApp.java");
+    fs::write(
+        &source,
+        r#"
+public class ResourceApp {
+    public static void main(String[] args) {
+        System.out.println(ResourceApp.class.getResourceAsStream("/data.txt"));
+        System.out.println(ResourceApp.class.getResourceAsStream(args[0]));
+        Gone.away();
+    }
+}
+class Gone { static void away() {} }
+"#,
+    )
+    .unwrap();
+    let (classes, paths) = compile_java_sources(&[source], &[]);
+    fs::write(classes.path().join("data.txt"), "data").unwrap();
+    fs::write(classes.path().join(".hidden"), "hidden").unwrap();
+    for missing in [false, true] {
+        let binaries: Vec<Vec<u8>> = paths
+            .iter()
+            .filter(|path| !missing || path.file_name().unwrap() != "Gone.class")
+            .map(|path| fs::read(path).unwrap())
+            .collect();
+        let provider = brolgac::classpath::Classpath::load(&[classes.path().to_path_buf()]);
+        for selection in [
+            brolgac::ResourceSelection::Referenced,
+            brolgac::ResourceSelection::All,
+        ] {
+            let resources = brolgac::Resources {
+                provider: &provider,
+                selection,
+            };
+            let mut expected = check_reachable_program_bytes_with_stdlib(
+                &binaries,
+                stdlib_classes(),
+                "ResourceApp",
+            )
+            .unwrap();
+            expected.resources = Some(
+                brolgac::plan_resources(&binaries, stdlib_classes(), "ResourceApp", resources)
+                    .unwrap(),
+            );
+            let actual = brolgac::check_reachable_program_with_sections(
+                &binaries,
+                Default::default(),
+                stdlib_classes(),
+                "ResourceApp",
+                brolgac::CheckSections {
+                    resources: Some(resources),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(actual.format_text(), expected.format_text());
+            assert_eq!(actual.format_json(), expected.format_json());
+        }
+    }
 }

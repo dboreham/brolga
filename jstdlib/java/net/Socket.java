@@ -8,13 +8,15 @@ import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
 import brolga.internal.NativeSockets;
+import brolga.internal.ReadWait;
+import brolga.internal.SocksCheck;
 
 /**
  * A TCP connection. The system's socket is opened by the first method that needs it, so that
  * making a {@code Socket} cannot fail.
  */
 public class Socket implements java.io.Closeable {
-    private final SocketHandle socket = new SocketHandle();
+    private final SocketHandle socket;
     /** One connect at a time: another waits here, however long, and no interrupt ends that. */
     private final ReentrantLock connecting = new ReentrantLock();
     private boolean bound;
@@ -29,9 +31,12 @@ public class Socket implements java.io.Closeable {
     private InputStream input;
     private OutputStream output;
 
-    public Socket() {}
+    public Socket() {
+        socket = new SocketHandle();
+    }
 
     public Socket(String host, int port) throws UnknownHostException, IOException {
+        this();
         InetSocketAddress to = named(host, port);
         try {
             open(to, 0);
@@ -42,6 +47,7 @@ public class Socket implements java.io.Closeable {
     }
 
     public Socket(String host, int port, InetAddress localAddr, int localPort) throws IOException {
+        this();
         InetSocketAddress to = named(host, port);
         InetSocketAddress from = new InetSocketAddress(localAddr, localPort);
         try {
@@ -70,6 +76,7 @@ public class Socket implements java.io.Closeable {
     }
 
     public Socket(InetAddress address, int port) throws IOException {
+        this();
         InetSocketAddress to = new InetSocketAddress(Objects.requireNonNull(address), port);
         try {
             open(to, 0);
@@ -81,6 +88,7 @@ public class Socket implements java.io.Closeable {
 
     public Socket(InetAddress address, int port, InetAddress localAddr, int localPort)
             throws IOException {
+        this();
         InetSocketAddress to = new InetSocketAddress(Objects.requireNonNull(address), port);
         InetSocketAddress from = new InetSocketAddress(localAddr, localPort);
         try {
@@ -92,14 +100,19 @@ public class Socket implements java.io.Closeable {
         }
     }
 
-    /** The socket of a connection that {@link ServerSocket#accept} took. */
-    Socket(long handle, InetAddress remote, int remotePort) throws SocketException {
-        socket.adopt(handle);
-        this.remote = remote;
-        this.remotePort = remotePort;
-        connected = true;
-        bound = true;
-        readLocalName();
+    /** Shares the accepted handle's owner until construction finishes or cleanup closes it. */
+    Socket(SocketHandle socket, InetAddress remote, int remotePort) throws SocketException {
+        this.socket = socket;
+        try {
+            this.remote = remote;
+            this.remotePort = remotePort;
+            connected = true;
+            bound = true;
+            readLocalName();
+        } catch (Throwable failed) {
+            socket.closeAfterFailure(failed);
+            throw failed;
+        }
     }
 
     private void readLocalName() throws SocketException {
@@ -169,6 +182,14 @@ public class Socket implements java.io.Closeable {
                 // does not count (probe `Wild`).
                 target = InetAddress.getLocalHost();
             }
+            SocksCheck check = SocksCheck.installed;
+            if (!(this instanceof SocksCheck.Direct)) {
+                if (check != null) {
+                    check.check(to);
+                } else {
+                    refuseSocksProperty(to.getHostString());
+                }
+            }
             socket.connect(target, to.getPort(), timeout);
         } catch (IOException failed) {
             socket.close();
@@ -179,6 +200,19 @@ public class Socket implements java.io.Closeable {
         remote = target;
         remotePort = to.getPort();
         readLocalName();
+    }
+
+    /**
+     * A set {@code socksProxyHost} is refused and not passed by, except to loopback. The name the
+     * target goes by decides, not its address (probe `HcSocks`, fixture {@code SocketSocks}).
+     */
+    private static void refuseSocksProperty(String name) throws SocketException {
+        String proxy = System.getProperty("socksProxyHost");
+        if (proxy != null && !proxy.isEmpty() && !name.startsWith("127.")
+                && !name.equals("0:0:0:0:0:0:0:1") && !name.equals("0.0.0.0")
+                && !name.equalsIgnoreCase("localhost")) {
+            throw new SocketException("SOCKS proxies are not supported yet: socksProxyHost is set");
+        }
     }
 
     public InetAddress getInetAddress() {
@@ -409,7 +443,7 @@ public class Socket implements java.io.Closeable {
                 : "Socket[unconnected]";
     }
 
-    private final class Input extends InputStream {
+    private final class Input extends InputStream implements ReadWait {
         /** Set by the end of the stream, which reads go on reporting after a close. */
         private boolean ended;
 
@@ -452,6 +486,21 @@ public class Socket implements java.io.Closeable {
                 return -1;
             }
             return count;
+        }
+
+        @Override
+        public void awaitReadable() throws IOException {
+            if (ended) {
+                return;
+            }
+            socket.ensureReadable();
+            if (reset || inputShutdown) {
+                return;
+            }
+            int result = socket.awaitReadable(timeout);
+            if (result < 0) {
+                throw socket.failure(result, "Read timed out");
+            }
         }
 
         @Override

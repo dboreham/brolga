@@ -8,13 +8,23 @@
 
 pub(crate) mod calls;
 #[cfg(target_os = "linux")]
-pub(crate) mod epoll;
+mod epoll;
 #[cfg(test)]
 pub(crate) mod fake;
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 mod helper;
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+mod kqueue;
+#[cfg(not(windows))]
 pub(crate) mod paths;
+#[cfg(not(windows))]
+pub(crate) mod ready;
+
+/// The system's backend.
+#[cfg(target_os = "linux")]
+pub(crate) type Poller = ready::Ready<epoll::Epoll>;
+#[cfg(target_os = "macos")]
+pub(crate) type Poller = ready::Ready<kqueue::Kqueue>;
 
 use std::{
     net::SocketAddr,
@@ -198,6 +208,8 @@ pub(crate) enum Request {
     Connect(SocketAddr),
     /// Ends with the first bytes that arrive.
     Read(Buffer),
+    /// Ends once a read would not wait, and takes nothing.
+    Readable,
     /// Ends when every byte is written. What cannot be written at once is copied, so later
     /// stores into the array are not written.
     Write(Buffer),

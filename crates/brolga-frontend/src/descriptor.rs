@@ -137,7 +137,9 @@ fn parse_one_type(input: &str) -> Result<(JvmType, &str), FrontendError> {
             Ok((JvmType::Reference(class_name), &input[semi + 1..]))
         }
         b'[' => {
-            let (_elem, rest) = parse_one_type(&input[1..])?;
+            // In a loop, so that no number of dimensions takes stack.
+            let element = input.trim_start_matches('[');
+            let (_elem, rest) = parse_one_type(element)?;
             let consumed = input.len() - rest.len();
             Ok((JvmType::Reference(input[..consumed].to_owned()), rest))
         }

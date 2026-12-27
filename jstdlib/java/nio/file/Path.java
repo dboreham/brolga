@@ -7,7 +7,7 @@ import java.util.Iterator;
 import java.util.NoSuchElementException;
 
 /** A file path on the one file system there is: the host's, with `/` separators. */
-public interface Path extends Comparable<Path>, Iterable<Path> {
+public interface Path extends Comparable<Path>, Iterable<Path>, Watchable {
     static Path of(String first, String... more) {
         return UnixPath.of(first, more);
     }

@@ -1,12 +1,23 @@
+import java.util.AbstractMap;
+import java.util.AbstractSet;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.NavigableMap;
 import java.util.SequencedCollection;
 import java.util.SequencedMap;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 
-/** Writes through the sequenced views of unmodifiable sorted, navigable and sequenced maps. */
+/**
+ * Writes through the sequenced views of unmodifiable sorted, navigable and sequenced maps, and through
+ * the arguments of an unmodifiable entry set's queries.
+ */
 public class UnmodifiableMapViews {
     static void attempt(String label, Runnable action) {
         try {
@@ -49,7 +60,83 @@ public class UnmodifiableMapViews {
         return map;
     }
 
+    /** A map whose entry set is a plain AbstractSet, which asks the argument of contains whether it equals an entry. */
+    static final class PlainEntries extends AbstractMap<String, Integer> {
+        final Map<String, Integer> items = new LinkedHashMap<>(Map.of("a", 1));
+
+        @Override
+        public Set<Map.Entry<String, Integer>> entrySet() {
+            return new AbstractSet<>() {
+                public Iterator<Map.Entry<String, Integer>> iterator() {
+                    return items.entrySet().iterator();
+                }
+
+                public int size() {
+                    return items.size();
+                }
+            };
+        }
+    }
+
+    /** An entry whose equals writes to whatever entry it is handed. */
+    static final class Writer implements Map.Entry<String, Integer> {
+        public String getKey() {
+            return "a";
+        }
+
+        public Integer getValue() {
+            return 1;
+        }
+
+        public Integer setValue(Integer value) {
+            return null;
+        }
+
+        @SuppressWarnings("unchecked")
+        @Override
+        public boolean equals(Object o) {
+            if (o instanceof Map.Entry<?, ?> entry) {
+                attempt("write through equals", () -> ((Map.Entry<String, Integer>) entry).setValue(99));
+            }
+            return false;
+        }
+
+        @Override
+        public int hashCode() {
+            return 0;
+        }
+    }
+
+    /** No argument of an entry set's contains, containsAll or equals is handed an entry it can write to. */
+    static void entryArguments() {
+        PlainEntries map = new PlainEntries();
+        Set<Map.Entry<String, Integer>> entries = Collections.unmodifiableMap(map).entrySet();
+        System.out.println("contains " + entries.contains(new Writer()) + " " + entries.contains(null)
+                + " " + entries.contains("a"));
+        System.out.println("containsAll " + entries.containsAll(List.of(new Writer())) + " "
+                + entries.containsAll(List.of("a")) + " " + entries.containsAll(List.of()));
+        try {
+            entries.containsAll(null);
+        } catch (NullPointerException e) {
+            System.out.println("containsAll null NullPointerException");
+        }
+        System.out.println("equals " + entries.equals(new HashSet<>(List.of(Map.entry("a", 1)))) + " "
+                + entries.equals(entries) + " " + entries.equals(null) + " " + entries.equals(List.of())
+                + " " + entries.equals(Set.of()));
+        System.out.println("equals writer " + entries.equals(new AbstractSet<Object>() {
+            public Iterator<Object> iterator() {
+                return List.<Object>of(new Writer()).iterator();
+            }
+
+            public int size() {
+                return 1;
+            }
+        }));
+        System.out.println(map.items);
+    }
+
     public static void main(String[] args) {
+        entryArguments();
         for (boolean full : new boolean[] {false, true}) {
             String name = full ? "full" : "empty";
             SortedMap<Integer, String> sorted = Collections.unmodifiableSortedMap(source(full));

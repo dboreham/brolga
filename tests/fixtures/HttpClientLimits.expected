@@ -1,0 +1,23 @@
+short head: ok
+blanks before a value: ProtocolException: Header size too big: 257 > 256
+blanks after a value: ProtocolException: Header size too big: 257 > 256
+folded blanks: ProtocolException: Header size too big: 259 > 256
+long reason: ProtocolException: Header size too big: 257 > 256
+two interim answers: ok
+four interim answers: ProtocolException: Header size too big: 292 > 256
+short trailer: ok
+blanks in a trailer: ProtocolException: malformed chunked body
+chunk extension: ok
+long chunk extension: ProtocolException: malformed chunked body
+blanks in a chunk line: ProtocolException: malformed chunked body
+zeros in a chunk size: ProtocolException: malformed chunked body
+version with a line end: IllegalArgumentException: invalid java.version: "1<CR><LF>X-Injected: 1"
+own User-Agent: ok
+whole body: ok
+whole body: closes 1
+declared length: ok
+declared length: closes 1
+too many bytes: IOException: Too many bytes in request body. Expected: 4, got: 16384
+too many bytes: closes 1
+too few bytes: IOException: Too few bytes returned by the publisher (8/9)
+too few bytes: closes 1

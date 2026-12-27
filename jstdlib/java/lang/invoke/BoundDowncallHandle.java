@@ -26,7 +26,8 @@ final class BoundDowncallHandle extends DowncallHandle {
         if (given == null) {
             throw new NullPointerException();
         }
-        return passedFunction(given);
+        requireSymbol(given);
+        return Region.argument(given);
     }
 
     // A call asks for the address first, so the segment is one here.

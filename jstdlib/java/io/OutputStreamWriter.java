@@ -66,9 +66,13 @@ public class OutputStreamWriter extends Writer {
 
     @Override
     public void write(char[] cbuf, int off, int len) throws IOException {
+        // The order of the checks and the exceptions are the JVM's, one way for an array and another
+        // for a string (WriterRanges).
         synchronized (this) {
-            Objects.checkFromIndexSize(off, len, cbuf.length);
             ensureOpen();
+            if (off < 0 || len < 0 || len > cbuf.length - off) {
+                throw new IndexOutOfBoundsException();
+            }
             text.encode(CharBuffer.wrap(cbuf, off, len), out);
         }
     }
@@ -76,7 +80,13 @@ public class OutputStreamWriter extends Writer {
     @Override
     public void write(String str, int off, int len) throws IOException {
         synchronized (this) {
-            Objects.checkFromIndexSize(off, len, str.length());
+            if (len < 0) {
+                throw new IndexOutOfBoundsException();
+            }
+            if (off < 0 || len > str.length() - off) {
+                throw new StringIndexOutOfBoundsException(
+                        "Range [" + off + ", " + (off + len) + ") out of bounds for length " + str.length());
+            }
             ensureOpen();
             text.encode(CharBuffer.wrap(str, off, off + len), out);
         }

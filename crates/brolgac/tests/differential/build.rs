@@ -436,7 +436,10 @@ fn library_index_round_trips_every_class() {
     for (i, facts) in index.facts.iter().enumerate() {
         let bytes = index.files.read(i).unwrap_or_else(|e| panic!("{e}"));
         let cf = ristretto_classfile::ClassFile::from_slice(&bytes).unwrap();
-        let parsed = ClassFacts::from_class_file(&cf).unwrap();
+        let mut parsed = ClassFacts::from_class_file(&cf).unwrap();
+        // The index leaves out nests, because no program class is in one with a library class.
+        parsed.nest_host = None;
+        parsed.nest_members.clear();
         assert!(
             *facts == parsed,
             "{}: the index's facts differ from a parse of the file",
@@ -600,6 +603,7 @@ fn library_index_compiles_match_full_parse() {
                         facts,
                     }),
                     &program,
+                    Default::default(),
                     entry,
                     runtime,
                     &indexed,
@@ -713,6 +717,15 @@ fn compiling_against_a_stale_library_index_is_refused() {
             "changed after its library index",
         ],
     );
+    // Named beside the program, the changed folder is class files: it does not replace the
+    // library the build has.
+    compiles(
+        brolgac(
+            &[lib.as_os_str(), "-cp".as_ref(), hello.path().as_os_str()],
+            "positional",
+        ),
+        "the changed folder as class files",
+    );
     let run = Command::new(env!("CARGO_BIN_EXE_brolgac"))
         .current_dir(work.path())
         .arg("--no-project")
@@ -758,13 +771,6 @@ fn compiling_against_a_stale_library_index_is_refused() {
     assert!(
         error.contains("changed after its library index") && stderr.contains(error),
         "{report}"
-    );
-    compiles(
-        brolgac(
-            &[lib.as_os_str(), "-cp".as_ref(), hello.path().as_os_str()],
-            "positional",
-        ),
-        "the changed folder as class files",
     );
     fs::write(&string, &original).unwrap();
 
@@ -1217,6 +1223,63 @@ fn a_stale_library_is_not_replaced_while_a_reader_holds_it() {
     assert!(out.status.success(), "{stderr}");
     assert!(stderr.contains("built the standard library"), "{stderr}");
     assert_ne!(fs::read_to_string(&stamp).expect("stamp"), "1 2 3 4\n");
+}
+
+/// The data that only `Class.getInterfaces`, the members about nesting and `Array.newInstance`
+/// give a binary, by the symbols of `fixture` built with its symbols kept.
+fn class_metadata_symbols(fixture: &str) -> Vec<String> {
+    use object::{Object, ObjectSymbol};
+
+    let work = TempDir::new().expect("temp dir");
+    compile_java_stages(
+        &[vec![fixtures_dir().join(format!("{fixture}.java"))]],
+        work.path(),
+    );
+    let exe = work.path().join("program");
+    let out = Command::new(env!("CARGO_BIN_EXE_brolgac"))
+        .arg("--no-strip")
+        .arg("-cp")
+        .arg(work.path())
+        .args(["--main", fixture, "--no-project", "-o"])
+        .arg(&exe)
+        .arg("--stdlib")
+        .arg(stdlib_dir())
+        .arg("--runtime")
+        .arg(runtime_staticlib())
+        .output()
+        .expect("brolgac");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bytes = fs::read(exe).expect("the binary is readable");
+    let file = object::File::parse(&*bytes).expect("the binary is an object file");
+    file.symbols()
+        .filter_map(|symbol| symbol.name().ok())
+        // `_R` begins a function of the runtime's, which an unoptimized one keeps.
+        .filter(|name| !name.starts_with("_R"))
+        .filter(|name| name.ends_with("_relations") || name.ends_with("jrt_array_records"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_program_that_asks_for_no_class_metadata_carries_none() {
+    assert_eq!(
+        class_metadata_symbols("ClassMetadataUnused"),
+        Vec::<String>::new()
+    );
+    let asked = class_metadata_symbols("ClassKinds");
+    assert!(
+        asked.iter().any(|name| name.ends_with("_relations")),
+        "{asked:?}"
+    );
+    let made = class_metadata_symbols("ReflectArrayClasses");
+    assert!(
+        made.iter().any(|name| name.ends_with("jrt_array_records")),
+        "{made:?}"
+    );
 }
 
 /// Whether the binary at `exe` has a static symbol table, and whether it names the program's
@@ -3175,6 +3238,58 @@ public class Main {
     assert_eq!(why["status"], "not_reached", "{why}");
 }
 
+/// Only macOS composes the names that `java.io.File` gives and a glob compares, so a program built
+/// for Linux links no normalization tables for them.
+#[test]
+fn a_program_that_lists_files_links_normalization_only_where_names_are_composed() {
+    let work = TempDir::new().expect("temp dir");
+    let work = work.path();
+    let main = r#"package app;
+import java.io.File;
+import java.nio.file.FileSystems;
+import java.nio.file.Path;
+public class Main {
+    public static void main(String[] args) throws Exception {
+        System.out.println(new File(".").list().length + new File(".").getCanonicalPath());
+        System.out.println(FileSystems.getDefault().getPathMatcher("glob:*").matches(Path.of(".")));
+    }
+}
+"#;
+    why_sources(work, "names", &[("Main", main)], &[]);
+    let why = why_report(work, "names", "brolga.internal.Normalization");
+    let linked = why["status"] != "not_reached";
+    let composes = !on_linux("Linux only: names stay as the folder stores them");
+    assert_eq!(linked, composes, "{why}");
+}
+
+/// What a program is built for decides whether it composes names, and not the machine that builds
+/// it.
+#[test]
+fn an_object_for_macos_composes_file_names_on_any_host() {
+    use object::{Object, ObjectSymbol};
+
+    let class = "ListedNamesExist";
+    let (_classes, binaries) = javac_with_stdlib(&[fixture(&format!("{class}.java"))]);
+    let dir = TempDir::new().unwrap();
+    let object_path = dir.path().join("apple.o");
+    brolgac::testing::compile_program_to_apple_object(
+        &binaries,
+        class,
+        &object_path,
+        test_build(OptConfig::default()),
+        b"",
+    )
+    .expect("the Apple object");
+    let bytes = fs::read(&object_path).unwrap();
+    let object = object::File::parse(&*bytes).expect("an object");
+    let composes = object.symbols().any(|symbol| {
+        symbol
+            .name()
+            .is_ok_and(|name| name.contains("Normalization"))
+    });
+    assert!(composes);
+}
+
 /// Every generated factory implements one `create`, so each call to it dispatches to every
 /// provider and bundle class. A chain to a provider or a bundle's neighbour still runs through
 /// the lookup that lists it, and names no shared call beside it: with two services, one
@@ -3589,10 +3704,6 @@ fn an_unwritable_standard_stream_never_ends_the_run_with_a_panic() {
 /// A program with sockets and no threads makes blocking calls, so it takes nothing of the poller
 /// from the system. One with threads does.
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "needs a macOS port: sockets are refused there"
-)]
 fn a_program_with_sockets_links_only_what_it_uses() {
     use object::{Object, ObjectSymbol};
 
@@ -3622,11 +3733,17 @@ fn a_program_with_sockets_links_only_what_it_uses() {
         .expect("the program builds");
         let bytes = fs::read(&exe).unwrap();
         let file = object::File::parse(&*bytes).expect("the binary is an object file");
-        let imports = |name| {
-            file.dynamic_symbols()
-                .any(|symbol| symbol.is_undefined() && symbol.name() == Ok(name))
+        // Mach-O puts `_` before every name, and lists what it imports among its other symbols.
+        let (prefix, poller) = match file.format() {
+            object::BinaryFormat::MachO => ("_", "_kqueue"),
+            object::BinaryFormat::Elf => ("", "epoll_create1"),
+            format => panic!("an executable has an unsupported format: {format:?}"),
         };
-        assert_eq!(imports("epoll_create1"), polls, "{class}");
+        let imports = file
+            .symbols()
+            .chain(file.dynamic_symbols())
+            .any(|symbol| symbol.is_undefined() && symbol.name() == Ok(poller));
+        assert_eq!(imports, polls, "{class}");
         // The entry the program's own object asks the runtime for: a runtime built without
         // optimizing keeps every entry in every binary.
         let object_path = dir.path().join("program.o");
@@ -3640,41 +3757,43 @@ fn a_program_with_sockets_links_only_what_it_uses() {
         .expect("the program compiles");
         let bytes = fs::read(&object_path).unwrap();
         let object = object::File::parse(&*bytes).expect("an object");
-        let looks_up = object
-            .symbols()
-            .any(|symbol| symbol.is_undefined() && symbol.name() == Ok("jrt_names_lookup"));
+        let looks_up = object.symbols().any(|symbol| {
+            symbol.is_undefined() && symbol.name() == Ok(&format!("{prefix}jrt_names_lookup"))
+        });
         assert_eq!(looks_up, resolves, "{class}");
     }
 }
 
-/// macOS has no sockets yet: a program that can reach one is refused, and each finding says so.
+/// A program that reaches a socket or only looks names up builds for macOS, and its object asks
+/// the runtime for the entries.
 #[test]
-fn a_program_that_can_reach_a_socket_is_refused_for_macos() {
-    // One with sockets, and one that only looks names up.
-    for class in ["SocketLoopback", "SocketStuck"] {
+fn a_program_that_reaches_a_socket_builds_for_macos() {
+    use object::{Object, ObjectSymbol};
+
+    for (class, entry) in [
+        ("SocketLoopback", "_jrt_net_open"),
+        ("SocketStuck", "_jrt_names_lookup"),
+        ("HttpServerWire", "_jrt_net_open"),
+    ] {
         let (_classes, binaries) = javac_with_stdlib(&[fixture(&format!("{class}.java"))]);
         let dir = TempDir::new().unwrap();
-        let error = brolgac::testing::compile_program_to_apple_object(
+        let path = dir.path().join("apple.o");
+        brolgac::testing::compile_program_to_apple_object(
             &binaries,
             class,
-            &dir.path().join("apple.o"),
-            OptConfig::default(),
+            &path,
+            test_build(OptConfig::default()),
             b"",
         )
-        .expect_err("a program with sockets");
-        let brolgac::CompilerError::Unsupported(findings) = error else {
-            panic!("{error}");
-        };
-        for finding in &findings {
-            assert_eq!(
-                finding.kind.to_string(),
-                "sockets are not supported on macOS yet; java.net works on Linux",
-                "{finding}"
-            );
-        }
-        // Every socket call the program reaches, where it is made.
-        let listed: Vec<_> = findings.iter().map(ToString::to_string).collect();
-        println!("{}", listed.join("\n"));
+        .expect("the program compiles");
+        let bytes = fs::read(&path).unwrap();
+        let object = object::File::parse(&*bytes).expect("an object");
+        assert!(
+            object
+                .symbols()
+                .any(|symbol| symbol.is_undefined() && symbol.name() == Ok(entry)),
+            "{class}"
+        );
     }
 }
 
@@ -3699,7 +3818,7 @@ fn the_object_for_apple_silicon_reads_back_as_mach_o() {
         &binaries,
         "StripParity",
         &apple,
-        OptConfig::default(),
+        test_build(OptConfig::default()),
         record,
     )
     .expect("the Apple object");
@@ -3707,7 +3826,7 @@ fn the_object_for_apple_silicon_reads_back_as_mach_o() {
         &binaries,
         "StripParity",
         &elf,
-        OptConfig::default(),
+        test_build(OptConfig::default()),
         ProgramSettings::default(),
     )
     .expect("the ELF object");
@@ -4282,7 +4401,7 @@ fn the_agents_guide_takes_a_jar_on_every_class_path() {
 }
 
 #[test]
-fn a_class_nothing_uses_can_fail_the_check_the_agents_guide_names() {
+fn a_class_nothing_uses_fails_only_a_check_without_a_main_class() {
     let work = guide_project(APP_THAT_CALLS_THE_JAR);
     let dir = work.path();
     // Primitive types in patterns are a preview feature in Java 25, so javac marks the class.
@@ -4314,7 +4433,7 @@ fn a_class_nothing_uses_can_fail_the_check_the_agents_guide_names() {
     let guide = printed(&["--agents.md"]);
     for said in [
         "(exit 3: yes; without a main class, a completed check lists gaps and exits 0)",
-        "every class must load; on failure, read stderr",
+        "only a class it needs must load; on failure, read stderr",
     ] {
         assert!(guide.contains(said), "{said:?} is not in:\n{guide}");
     }
@@ -4333,12 +4452,14 @@ fn a_class_nothing_uses_can_fail_the_check_the_agents_guide_names() {
         .position(|word| word == "--main")
         .expect("the check names a main class");
     without_main.drain(main..=main + 1);
-    for command in [check, &without_main] {
-        let out = run_as_written(dir, command);
-        assert_eq!(out.status.code(), Some(3), "{command:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("error[PreviewClassFile]"), "{stderr}");
-    }
+    let out = run_as_written(dir, check);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("PreviewClassFile"), "{stderr}");
+    let out = run_as_written(dir, &without_main);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("error[PreviewClassFile]"), "{stderr}");
 
     // A check of a jar that cannot be read does not complete either.
     fs::write(dir.join("lib.jar"), "not an archive").expect("the jar writes");
@@ -4447,15 +4568,12 @@ fn built_on_one_thread_and_on_eight(source: &Path) -> [Vec<u8>; 2] {
 fn a_build_is_the_same_bytes_on_one_thread_and_on_many() {
     // Every 29th fixture, so that the sample spans the areas the names group. Those whose calls this
     // system refuses do not build.
-    let sockets = on_linux("needs a macOS port: sockets are refused there");
     let callbacks = cfg!(target_arch = "x86_64");
     let refused = |path: &Path| {
-        let name = path.file_name().expect("a file name").to_string_lossy();
-        name.starts_with("Socket") && !sockets
-            || !callbacks
-                && fs::read_to_string(path)
-                    .expect("a fixture's source")
-                    .contains("upcallStub")
+        !callbacks
+            && fs::read_to_string(path)
+                .expect("a fixture's source")
+                .contains("upcallStub")
     };
     let mut fixtures = Vec::new();
     for entry in fs::read_dir(fixtures_dir()).expect("the fixtures folder") {

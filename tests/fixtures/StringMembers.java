@@ -231,7 +231,14 @@ public class StringMembers {
             t(n + ".codePoints", () -> Arrays.toString(s.codePoints().toArray()));
         }
         t("repeat(-1)", () -> "a".repeat(-1));
-        t("repeat big", () -> "ab".repeat(Integer.MAX_VALUE));
+        // The message of this error is each runtime's own, so only the type is compared.
+        t("repeat big", () -> {
+            try {
+                return "ab".repeat(Integer.MAX_VALUE);
+            } catch (OutOfMemoryError e) {
+                return "OutOfMemoryError";
+            }
+        });
         t("repeat empty big", () -> "".repeat(Integer.MAX_VALUE));
         t("replace null", () -> "a".replace(null, "b"));
         t("replace null 2", () -> "a".replace("a", null));

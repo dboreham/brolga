@@ -52,3 +52,11 @@ In a program with threads a plain `ThreadLocal` keeps its values in a table on t
 - Evidence: tests `dropped_thread_locals_do_not_keep_their_values_in_a_program_with_threads` and `a_thread_local_does_not_keep_the_values_of_ended_threads` (fixtures `ThreadLocalsDroppedThreaded`, `ThreadLocalsEndedThreads`). A million dropped instances with 1 KB values peak at 7.5 MB against 4,037 MB before and 113 MB on the JVM. `BenchThreadLocalThreads` against main: 1.14x to 1.36x faster for a static instance, 1.29x for an inheritable one; programs without threads run the same instructions.
 - Given up: a dropped `InheritableThreadLocal` keeps its slot and its value until the threads that hold them end, unless `remove()` is called (a million with 1 KB values: 4,115 MB against 113 MB on the JVM; `BenchThreadLocalDropped`, `BenchThreadLocalDroppedThreads`). A plain instance's value for an ended thread stays until the instance's table next fills. A program with threads links a different class record for `ThreadLocal`, so its bytes differ from before although its code is the same.
 - Reopen when: weak references exist in the collector (also what `Cleaner` needs), or a program that drops inheritable instances in a loop runs out of memory (issue 348). With weak references, a thread could list its inheritable instances weakly and the instance could own its values.
+
+## Amendment, 2026-12-23: an `InheritableThreadLocal` holds its own values too (issue 348)
+
+Weak references exist now, so inheritable instances keep their values as plain ones do. A thread lists its inheritable instances weakly, and a new thread holds the values it inherits until it first runs. No per-thread array is left. `childValue` is called in the order in which the thread first stored the values. The JVM's order isn't specified.
+
+- Evidence: a million dropped inheritable instances with 1 KB values peak at 7 MB, where they took 4.1 GB before. Fixtures `InheritListed`, `InheritConcurrent` and `InheritRoots` match OpenJDK 25.
+- Given up: an ended thread's inheritable values stay until the instance's table next fills. A thread that hasn't run yet holds its inherited values strongly.
+- Reopen when: a program holds many ended threads' values through one long-lived inheritable instance.

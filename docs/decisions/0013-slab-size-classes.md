@@ -1,6 +1,6 @@
 # 0013: Finer slab size classes above 512 B
 
-- Status: dropped before building
+- Status: superseded by 0237
 - Date: 2026-12-05
 
 ## Decision

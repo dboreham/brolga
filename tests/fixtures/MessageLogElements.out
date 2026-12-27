@@ -1,0 +1,49 @@
+{0,number} | 5
+{0,number,integer} | 5
+{0,number,currency} | $5.00
+{0,number,percent} | 500%
+{0,number,#,##0.0} | 5.0
+{0,choice,0#none|1<many} | many
+{0,date} refused: date elements in log messages; format the date before logging it
+{0,date,short} refused: date elements in log messages; format the date before logging it
+{0,date,medium} refused: date elements in log messages; format the date before logging it
+{0,date,long} refused: date elements in log messages; format the date before logging it
+{0,date,full} refused: date elements in log messages; format the date before logging it
+{0,date,yyyy} refused: date elements in log messages; format the date before logging it
+{0,time} refused: time elements in log messages; format the date before logging it
+{0,time,short} refused: time elements in log messages; format the date before logging it
+{0,time,medium} refused: time elements in log messages; format the date before logging it
+{0,time,long} refused: time elements in log messages; format the date before logging it
+{0,time,full} refused: time elements in log messages; format the date before logging it
+{0,time,HH} refused: time elements in log messages; format the date before logging it
+{0,list} refused: list elements in log messages; format the value before logging it
+{0,list,or} refused: list elements in log messages; format the value before logging it
+{0,list,unit} refused: list elements in log messages; format the value before logging it
+{0,dtf_date} refused: dtf_date elements in log messages; format the value before logging it
+{0,dtf_date,short} refused: dtf_date elements in log messages; format the value before logging it
+{0,dtf_date,medium} refused: dtf_date elements in log messages; format the value before logging it
+{0,dtf_date,long} refused: dtf_date elements in log messages; format the value before logging it
+{0,dtf_date,full} refused: dtf_date elements in log messages; format the value before logging it
+{0,dtf_date,yyyy} refused: dtf_date elements in log messages; format the value before logging it
+{0,dtf_time} refused: dtf_time elements in log messages; format the value before logging it
+{0,dtf_time,short} refused: dtf_time elements in log messages; format the value before logging it
+{0,dtf_datetime} refused: dtf_datetime elements in log messages; format the value before logging it
+{0,dtf_datetime,full} refused: dtf_datetime elements in log messages; format the value before logging it
+{0,BASIC_ISO_DATE} refused: basic_iso_date elements in log messages; format the value before logging it
+{0,ISO_LOCAL_DATE} refused: iso_local_date elements in log messages; format the value before logging it
+{0,ISO_OFFSET_DATE} refused: iso_offset_date elements in log messages; format the value before logging it
+{0,ISO_DATE} refused: iso_date elements in log messages; format the value before logging it
+{0,ISO_LOCAL_TIME} refused: iso_local_time elements in log messages; format the value before logging it
+{0,ISO_OFFSET_TIME} refused: iso_offset_time elements in log messages; format the value before logging it
+{0,ISO_TIME} refused: iso_time elements in log messages; format the value before logging it
+{0,ISO_LOCAL_DATE_TIME} refused: iso_local_date_time elements in log messages; format the value before logging it
+{0,ISO_OFFSET_DATE_TIME} refused: iso_offset_date_time elements in log messages; format the value before logging it
+{0,ISO_ZONED_DATE_TIME} refused: iso_zoned_date_time elements in log messages; format the value before logging it
+{0,ISO_DATE_TIME} refused: iso_date_time elements in log messages; format the value before logging it
+{0,ISO_ORDINAL_DATE} refused: iso_ordinal_date elements in log messages; format the value before logging it
+{0,ISO_WEEK_DATE} refused: iso_week_date elements in log messages; format the value before logging it
+{0,ISO_INSTANT} refused: iso_instant elements in log messages; format the value before logging it
+{0,RFC_1123_DATE_TIME} refused: rfc_1123_date_time elements in log messages; format the value before logging it
+{0,number,compact_short} refused: compact_short number style in MessageFormat
+{0,number,compact_long} refused: compact_long number style in MessageFormat
+{0,choice,0#'{'1,list'}'} refused: list elements in log messages; format the value before logging it

@@ -6,9 +6,10 @@
 //! loop: a class it initialized is ready in every later one, an object it dereferenced is not
 //! null, and the checks and loads that follow from those move out or go.
 //!
-//! A loop is peeled when it holds a class initialization guard. The guard is what an iteration
-//! that dominates the loop takes away, and with it the writes that running an initializer may
-//! make, which otherwise keep every load in the loop.
+//! A loop is peeled when it holds a class initialization guard or a call to C. A guard is what an
+//! iteration that dominates the loop takes away, and with it the writes that running an
+//! initializer may make, which otherwise keep every load in the loop. A call to C comes with
+//! checks of its handle and segments, whose loads that iteration leaves to the loop.
 //!
 //! A way out of the loop that only throws may read values of the iteration that took it, such as
 //! the index a bounds failure reports. Its blocks are copied with the loop. The loop is left
@@ -24,7 +25,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use brolga_frontend::java_dialect::{
-    JavaBrOp, JavaCheckExceptionOp, JavaInitClassOp, JavaReturnOp,
+    JavaBrOp, JavaCCallOp, JavaCheckExceptionOp, JavaInitClassOp, JavaReturnOp,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -67,8 +68,8 @@ pub fn run_peel(
         .collect();
     let mut peeled = 0;
     for func in funcs {
-        // Most functions hold no guard, so none of their loops can be peeled.
-        if !holds_a_guard(ctx, func) {
+        // Most functions hold neither, so none of their loops can be peeled.
+        if !holds_guard_or_c_call(ctx, func) {
             continue;
         }
         let dom = DomTree::build(ctx, func);
@@ -108,17 +109,17 @@ pub fn run_peel(
     peeled
 }
 
-fn holds_a_guard(ctx: &Context, func: FuncOp) -> bool {
+fn holds_guard_or_c_call(ctx: &Context, func: FuncOp) -> bool {
     func.get_region(ctx)
         .deref(ctx)
         .iter(ctx)
-        .any(|bb| block_holds_a_guard(ctx, bb))
+        .any(|bb| block_holds_guard_or_c_call(ctx, bb))
 }
 
-fn block_holds_a_guard(ctx: &Context, bb: Ptr<BasicBlock>) -> bool {
-    bb.deref(ctx)
-        .iter(ctx)
-        .any(|op| Operation::is_op::<JavaInitClassOp>(op, ctx))
+fn block_holds_guard_or_c_call(ctx: &Context, bb: Ptr<BasicBlock>) -> bool {
+    bb.deref(ctx).iter(ctx).any(|op| {
+        Operation::is_op::<JavaInitClassOp>(op, ctx) || Operation::is_op::<JavaCCallOp>(op, ctx)
+    })
 }
 
 /// One natural loop.
@@ -245,9 +246,11 @@ impl Loop<'_> {
         block.is_some_and(|bb| self.body.contains(&bb))
     }
 
-    /// Whether the loop holds a class initialization guard.
+    /// Whether the loop holds a class initialization guard or a call to C.
     fn has_something_to_gain(&self, ctx: &Context) -> bool {
-        self.blocks.iter().any(|&bb| block_holds_a_guard(ctx, bb))
+        self.blocks
+            .iter()
+            .any(|&bb| block_holds_guard_or_c_call(ctx, bb))
     }
 
     /// Copies `copied`, which holds the loop, and enters the copy in the loop's place.

@@ -20,8 +20,9 @@
 package java.text;
 
 public class ParsePosition {
-    private int currentPosition;
-    private int errorIndex = -1;
+    // brolgac: MessageFormat.parse and ChoiceFormat.parse use these directly.
+    int currentPosition;
+    int errorIndex = -1;
 
     public ParsePosition(int index) {
         currentPosition = index;

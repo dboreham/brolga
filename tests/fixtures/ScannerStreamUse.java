@@ -3,6 +3,9 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Scanner;
+import java.util.Spliterator;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.regex.MatchResult;
 import java.util.stream.Collectors;
 
@@ -129,7 +132,63 @@ public class ScannerStreamUse {
         calls(input, new Scanner(new Pieces(input, 3)), calls);
     }
 
+    /** One tryAdvance or more on a stream, with other calls around and inside them. */
+    static void advance(String label, boolean tokens, BiConsumer<Scanner, Spliterator<Object>> body) {
+        Scanner s = new Scanner("a b c d");
+        @SuppressWarnings("unchecked")
+        Spliterator<Object> it = (Spliterator<Object>) (Spliterator<?>)
+                (tokens ? s.tokens() : s.findAll("[a-z]")).spliterator();
+        String end = "returns";
+        try {
+            body.accept(s, it);
+        } catch (RuntimeException e) {
+            end = e.getClass().getSimpleName();
+        }
+        String left;
+        try {
+            left = String.valueOf(s.findWithinHorizon("(?s).*", 0));
+        } catch (IllegalStateException e) {
+            left = "closed";
+        }
+        System.out.println((tokens ? "tokens, " : "findAll, ") + label + ": " + end + " rest=" + left);
+    }
+
+    /** When a stream has begun, and when it notices another call. */
+    static void beginnings() {
+        Consumer<Object> nothing = element -> {};
+        for (boolean tokens : new boolean[] {true, false}) {
+            advance("call before the first element", tokens, (s, it) -> {
+                s.next();
+                it.tryAdvance(nothing);
+            });
+            advance("call in the action", tokens, (s, it) -> it.tryAdvance(t -> s.hasNext()));
+            advance("close in the action", tokens, (s, it) -> it.tryAdvance(t -> s.close()));
+            advance("call and close in the action", tokens, (s, it) -> it.tryAdvance(t -> {
+                s.useRadix(16);
+                s.close();
+            }));
+            advance("call after the last element", tokens, (s, it) -> {
+                it.forEachRemaining(nothing);
+                it.tryAdvance(nothing);
+                s.useRadix(16);
+                it.tryAdvance(nothing);
+            });
+            advance("null action", tokens, (s, it) -> it.tryAdvance(null));
+            advance("action that throws", tokens, (s, it) -> {
+                try {
+                    it.tryAdvance(t -> {
+                        throw new IllegalArgumentException();
+                    });
+                } catch (IllegalArgumentException e) {
+                    it.tryAdvance(nothing);
+                }
+            });
+        }
+    }
+
     public static void main(String[] args) {
+        beginnings();
+
         // A tokens() stream that takes a token drops what a hasNext kept.
         everyWay("NaN\n12", "hasDouble tokens double");
         everyWay("12 34\n56", "hasInt tokens int");

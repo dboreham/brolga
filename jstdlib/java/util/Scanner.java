@@ -451,89 +451,91 @@ public final class Scanner implements Iterator<String>, Closeable {
         }
     }
 
+    /**
+     * A copy of the last match, which later calls on the scanner leave alone. By the probe
+     * {@code ScannerMatchResult}, a token found without a pattern has no groups, and a line has one,
+     * for its separator. By the probe {@code ScannerMatchGroups}, a closed scanner with no match
+     * reports that and not that it is closed.
+     */
     public MatchResult match() {
         if (matched != null) {
-            int[] spans = new int[2 * matched.groupCount() + 2];
-            for (int group = 0; group <= matched.groupCount(); group++) {
-                spans[2 * group] = matched.start(group);
-                spans[2 * group + 1] = matched.end(group);
+            Capture[] captures = new Capture[matched.groupCount() + 1];
+            for (int group = 0; group < captures.length; group++) {
+                int from = matched.start(group);
+                captures[group] = from < 0 ? Capture.NONE : capture(from, matched.end(group));
             }
-            return copyMatch(spans, matched.namedGroups());
+            return new Snapshot(matched.namedGroups(), captures);
         }
         if (matchStart < 0) {
             throw new IllegalStateException("No match result available");
         }
-        int[] spans;
+        Capture whole = capture(matchStart, matchEnd);
         if (matchSeparator < 0) {
-            spans = new int[] {matchStart, matchEnd};
-        } else if (matchSeparator < matchEnd) {
-            spans = new int[] {matchStart, matchEnd, matchSeparator, matchEnd};
-        } else {
-            spans = new int[] {matchStart, matchEnd, -1, -1};
+            return new Snapshot(Map.of(), whole);
         }
-        return copyMatch(spans, Collections.emptyMap());
+        Capture separator =
+                matchSeparator < matchEnd ? capture(matchSeparator, matchEnd) : Capture.NONE;
+        return new Snapshot(Map.of(), whole, separator);
     }
 
-    /** A match over {@code spans}, which are positions in {@link #buf}, that later reads leave. */
-    private Match copyMatch(int[] spans, Map<String, Integer> names) {
-        int from = spans[0];
-        int to = spans[1];
-        // A group inside a lookaround can lie outside the match.
-        for (int i = 2; i < spans.length; i += 2) {
-            if (spans[i] >= 0) {
-                from = Math.min(from, spans[i]);
-                to = Math.max(to, spans[i + 1]);
-            }
-        }
-        String text = new String(buf, from, to - from);
-        for (int i = 0; i < spans.length; i++) {
-            if (spans[i] >= 0) {
-                spans[i] += dropped;
-            }
-        }
-        return new Match(text, from + dropped, spans, names);
+    /** Copies {@code buf[from..to)} and notes where in the whole input it starts. */
+    private Capture capture(int from, int to) {
+        return new Capture(new String(buf, from, to - from), dropped + from);
     }
 
-    private static final class Match implements MatchResult {
-        /** The input from {@code textStart} on, which covers every group. */
-        private final String text;
-        private final int textStart;
-        /** The start and end of each group, -1 for a group that took no part. */
-        private final int[] spans;
+    /** One group of a match. A group that took no part has no text and starts at -1. */
+    private record Capture(String text, int start) {
+        static final Capture NONE = new Capture(null, -1);
+
+        int end() {
+            return text == null ? -1 : start + text.length();
+        }
+    }
+
+    /**
+     * What {@link Scanner#match} returns: group zero and then the capturing groups. It is not a
+     * record, since by the probe {@code ScannerMatchResult} two results of one match are unequal.
+     */
+    private static final class Snapshot implements MatchResult {
         private final Map<String, Integer> names;
+        private final Capture[] captures;
 
-        Match(String text, int textStart, int[] spans, Map<String, Integer> names) {
-            this.text = text;
-            this.textStart = textStart;
-            this.spans = spans;
+        Snapshot(Map<String, Integer> names, Capture... captures) {
             this.names = names;
-        }
-
-        private int span(int group, int side) {
-            if (group < 0 || group > groupCount()) {
-                throw new IndexOutOfBoundsException("No group " + group);
-            }
-            return spans[2 * group + side];
+            this.captures = captures;
         }
 
         @Override
-        public int start() {
-            return spans[0];
+        public boolean hasMatch() {
+            return true;
+        }
+
+        @Override
+        public int groupCount() {
+            return captures.length - 1;
+        }
+
+        /** The words of the refusal are those of the probe {@code ScannerMatchResult}. */
+        private Capture at(int group) {
+            if (group < 0 || group >= captures.length) {
+                throw new IndexOutOfBoundsException("No group " + group);
+            }
+            return captures[group];
+        }
+
+        @Override
+        public String group(int group) {
+            return at(group).text();
         }
 
         @Override
         public int start(int group) {
-            return span(group, 0);
-        }
-
-        @Override
-        public int end() {
-            return spans[1];
+            return at(group).start();
         }
 
         @Override
         public int end(int group) {
-            return span(group, 1);
+            return at(group).end();
         }
 
         @Override
@@ -542,14 +544,13 @@ public final class Scanner implements Iterator<String>, Closeable {
         }
 
         @Override
-        public String group(int group) {
-            int from = start(group);
-            return from < 0 ? null : text.substring(from - textStart, end(group) - textStart);
+        public int start() {
+            return start(0);
         }
 
         @Override
-        public int groupCount() {
-            return spans.length / 2 - 1;
+        public int end() {
+            return end(0);
         }
 
         @Override
@@ -557,9 +558,30 @@ public final class Scanner implements Iterator<String>, Closeable {
             return names;
         }
 
+        // The methods by name are defined here because the probe ScannerMatchResult has a null
+        // name refused as such, which this library's default methods do not do.
+        private int number(String name) {
+            Objects.requireNonNull(name, "Group name");
+            Integer group = names.get(name);
+            if (group == null) {
+                throw new IllegalArgumentException("No group with name <" + name + ">");
+            }
+            return group;
+        }
+
         @Override
-        public boolean hasMatch() {
-            return true;
+        public String group(String name) {
+            return group(number(name));
+        }
+
+        @Override
+        public int start(String name) {
+            return start(number(name));
+        }
+
+        @Override
+        public int end(String name) {
+            return end(number(name));
         }
     }
 
@@ -664,33 +686,41 @@ public final class Scanner implements Iterator<String>, Closeable {
     }
 
     /**
-     * Passes the delimiter that stands {@link #passed} characters into the buffer, if one does.
-     * Returns false when more input could change that match.
+     * Skips delimiter input that stands {@link #passed} characters into the buffer, and counts it
+     * in {@link #passed}. Returns false when more input has to be read first.
+     *
+     * <p>A match is used once more input could not change it, which {@link Matcher#hitEnd} tells,
+     * or input has ended. Where nothing matches there is nothing to wait for, even if a delimiter
+     * could still form: by the probe {@code ScannerDelimiterPieces} the JVM, given {@code abc|b}
+     * and then {@code ab}, takes {@code a} as a token.
      */
     private boolean passDelimiter(Matcher m) {
         m.region(start + passed, end);
-        if (m.lookingAt()) {
-            if (m.hitEnd() && !endOfInput) {
-                return false;
-            }
-            passed = m.end() - start;
+        if (!m.lookingAt()) {
+            return true;
         }
+        if (m.hitEnd() && !endOfInput) {
+            return false;
+        }
+        passed = m.end() - start;
         return true;
     }
 
     /**
-     * Whether input is left behind the delimiters. With a delimiter pattern, each read passes at
-     * most one more match, so the answer depends on how the input arrives, as it does in the JDK.
+     * Whether {@link #hasNext()} can answer true from what has been read: a character stands after
+     * the delimiter input. With a delimiter pattern, each call skips one more match of it, so
+     * {@code hasNext} passes one with each read, as the probe {@code ScannerDelimiterPieces} shows.
      */
     private boolean tokenHasBegun() {
-        if (delimiter == null) {
-            int i = start;
-            while (i < end && Character.isWhitespace(buf[i])) {
-                i++;
-            }
-            return i < end;
+        if (delimiter != null) {
+            return passDelimiter(delimiterMatcher()) && start + passed < end;
         }
-        return passDelimiter(delimiterMatcher()) && start + passed < end;
+        for (int i = start; i < end; i++) {
+            if (!Character.isWhitespace(buf[i])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The scanner's unconsumed buffer as a char sequence, indexed like {@link #buf}. */
@@ -1048,9 +1078,6 @@ public final class Scanner implements Iterator<String>, Closeable {
      * of them. What a findAll stream takes does not count as such a use.
      */
     private abstract class Elements<T> extends Spliterators.AbstractSpliterator<T> {
-        /** {@link #modCount} after the last element, or -1 before the first. */
-        private int expected = -1;
-
         Elements() {
             super(Long.MAX_VALUE, Spliterator.ORDERED | Spliterator.NONNULL | Spliterator.IMMUTABLE);
         }
@@ -1061,19 +1088,34 @@ public final class Scanner implements Iterator<String>, Closeable {
         /** What a stream checks before it looks for another use of the scanner. */
         void checkFirst() {}
 
-        @Override
-        public boolean tryAdvance(Consumer<? super T> action) {
-            Objects.requireNonNull(action);
-            checkFirst();
-            if (expected >= 0 && modCount != expected) {
+        /** Whether an element has been asked for, from when on other calls count. */
+        private boolean begun;
+
+        /** {@link Scanner#modCount} as this stream's last search left it. */
+        private int seen;
+
+        private void checkUnused() {
+            if (modCount != seen) {
                 throw new ConcurrentModificationException();
             }
+        }
+
+        // By the probe ScannerStreamBegins, another call is noticed before an element is looked
+        // for and again after the action, and a null action still takes its element.
+        @Override
+        public boolean tryAdvance(Consumer<? super T> action) {
+            checkFirst();
+            if (begun) {
+                checkUnused();
+            }
             T element = take();
-            expected = modCount;
+            begun = true;
+            seen = modCount;
             if (element == null) {
                 return false;
             }
             action.accept(element);
+            checkUnused();
             return true;
         }
     }

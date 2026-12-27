@@ -5,6 +5,8 @@
 //! `@brolga.internal.Inline`, whatever their size and whether or not the call still checks its
 //! receiver. It has its own bounds, so those bodies take nothing from the other calls' budget,
 //! and it does nothing in a program that compiles no such method.
+//!
+//! After the rounds, `sole_caller` moves methods that have one call into it, past these limits.
 
 use brolga_frontend::{
     BytecodeSite, ProgramMetadata, is_library_class,
@@ -75,7 +77,7 @@ pub(super) enum Round {
     Requested,
 }
 
-struct CalleeSummary {
+pub(super) struct CalleeSummary {
     func: FuncOp,
     op_count: usize,
     /// Small enough to inline even when the receiver check must remain, or asked for.
@@ -83,7 +85,7 @@ struct CalleeSummary {
     /// The method is annotated `@brolga.internal.Inline`.
     requested: bool,
     /// Why no call to this callee is inlined, or `None` when calls to it can be.
-    blocker: Option<InlineBlocker>,
+    pub(super) blocker: Option<InlineBlocker>,
     /// The same for a call at a site that runs often.
     often_blocker: Option<InlineBlocker>,
     /// For an inlinable callee, the calls it would inline compiled alone. Like `op_count`, it
@@ -310,6 +312,7 @@ pub(super) fn inline_round(
                 provenance,
                 param_facts,
                 marks_entries,
+                None,
             );
             for (block, inner) in added {
                 let block_depth = depth + inner;
@@ -466,13 +469,13 @@ impl SiteContext<'_> {
 }
 
 /// Whether `op` is a static or special call, the only ops the inliner considers.
-fn is_direct_call(ctx: &Context, op: Ptr<Operation>) -> bool {
+pub(super) fn is_direct_call(ctx: &Context, op: Ptr<Operation>) -> bool {
     Operation::is_op::<JavaInvokeStaticOp>(op, ctx)
         || Operation::is_op::<JavaInvokeSpecialOp>(op, ctx)
 }
 
 /// Whether a local exception check guards `op`.
-fn is_in_try(ctx: &Context, op: Ptr<Operation>) -> bool {
+pub(super) fn is_in_try(ctx: &Context, op: Ptr<Operation>) -> bool {
     op.deref(ctx)
         .get_next()
         .is_some_and(|next| Operation::is_op::<JavaCheckExceptionOp>(next, ctx))
@@ -540,7 +543,7 @@ fn expanded_ops(
     ops
 }
 
-fn summarize_callee(
+pub(super) fn summarize_callee(
     ctx: &Context,
     sym: &str,
     func: FuncOp,
@@ -694,7 +697,7 @@ pub(super) fn call_target(
     (!target.method.is_runtime).then(|| target.method.symbol.clone())
 }
 
-fn count_func_ops(ctx: &Context, func: FuncOp, traps: bool) -> usize {
+pub(super) fn count_func_ops(ctx: &Context, func: FuncOp, traps: bool) -> usize {
     let mut total = 0;
     for bb in func.get_region(ctx).deref(ctx).iter(ctx) {
         total += bb
@@ -731,7 +734,7 @@ pub(super) fn counts_as_work(ctx: &Context, op: Ptr<Operation>, traps: bool) -> 
     clippy::too_many_arguments,
     reason = "The call site, the callee, and what the copied ops are recorded in."
 )]
-fn inline_call_site(
+pub(super) fn inline_call_site(
     ctx: &mut Context,
     caller_func: FuncOp,
     call_bb: Ptr<BasicBlock>,
@@ -742,6 +745,7 @@ fn inline_call_site(
     provenance: &mut OpProvenance<'_>,
     param_facts: Option<&FieldFacts<'_>>,
     marks_entries: bool,
+    mut copies_records: Option<&mut DecisionLog>,
 ) -> Vec<(Ptr<BasicBlock>, u32)> {
     let caller_region = caller_func.get_region(ctx);
     let returns_nonnull = crate::opt::null_check::returns_nonnull(ctx, callee_func);
@@ -906,6 +910,9 @@ fn inline_call_site(
 
             let copy = clone_java_op(ctx, src_op, dst_bb, &mut val_map, &bb_map, slot_offset);
             provenance.copy_from(src_op, callee_sym, copy, &call);
+            if let Some(log) = copies_records.as_deref_mut() {
+                log.copy_call(src_op, copy);
+            }
         }
     }
 
@@ -1032,10 +1039,13 @@ fn clone_java_op(
         JavaUnaryOp::new(ctx, op.kind(ctx), opds[0], declared_type()).get_operation()
     } else if let Some(op) = Operation::get_op::<JavaViewLoadOp>(src_op, ctx) {
         let (kind, order) = (op.elem_kind(ctx), op.order(ctx));
-        JavaViewLoadOp::new(ctx, kind, order, opds[0], opds[1], declared_type()).get_operation()
+        let bound = op.bound(ctx);
+        JavaViewLoadOp::new(ctx, kind, order, bound, opds[0], opds[1], declared_type())
+            .get_operation()
     } else if let Some(op) = Operation::get_op::<JavaViewStoreOp>(src_op, ctx) {
         let (kind, order) = (op.elem_kind(ctx), op.order(ctx));
-        JavaViewStoreOp::new(ctx, kind, order, opds[0], opds[1], opds[2]).get_operation()
+        let bound = op.bound(ctx);
+        JavaViewStoreOp::new(ctx, kind, order, bound, opds[0], opds[1], opds[2]).get_operation()
     } else if let Some(op) = Operation::get_op::<JavaNativeLoadOp>(src_op, ctx) {
         JavaNativeLoadOp::new(ctx, op.kind(ctx), opds[0], declared_type()).get_operation()
     } else if let Some(op) = Operation::get_op::<JavaNativeStoreOp>(src_op, ctx) {

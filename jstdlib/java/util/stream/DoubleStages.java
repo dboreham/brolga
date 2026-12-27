@@ -233,11 +233,33 @@ final class DoubleStages {
         }
 
         @Override
+        void push(DoubleReceiver r) {
+            if (isBarrier()) {
+                requireArraySize(up);
+            }
+            super.push(r);
+        }
+
+        /** An iterator refuses at its first step, not when it is made. */
+        @Override
+        Cursor cursor(DoubleReceiver r) {
+            Cursor cursor = super.cursor(r);
+            if (!(isBarrier())) {
+                return cursor;
+            }
+            return () -> {
+                requireArraySize(up);
+                return cursor.step();
+            };
+        }
+
+        @Override
         void pushNone(DoubleReceiver r) {
             if (!isBarrier()) {
                 up.pushNone(r);
                 return;
             }
+            requireArraySize(up);
             untaken = true;
             up.push(wrap(r));
         }

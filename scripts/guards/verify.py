@@ -74,7 +74,7 @@ every part and ends by saying whether the change tier would have seen each failu
 gc-stress and asan run in full when no changed paths are given, and for a change to the runtime, the
 collector or code generation. Any other change runs them, in the change tier and in the full run, on
 the differential tests it adds, edits or gives a fixture to (scripts/changed_tests.py), and asan then
-skips the runtime's own tests. GitHub runs both in full after the merge
+skips the runtime's own tests. GitHub runs both in full once a day
 (.github/workflows/stress-suite.yml). A changed fixture that no differential test names is reported.
 
 Each part's log is DIR/<part>.log (default target/verify, emptied first). Run it under `nice`.

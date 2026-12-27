@@ -60,25 +60,23 @@ public final class TemplateCollections {
             this.list = list;
         }
 
+        // Takes the collection's array, as the JVM does (ArrayListOverrides), and keeps a copy.
         @SuppressWarnings("unchecked")
         ImmutableArrayList(Collection<? extends T> collection) {
-            T[] list = (T[]) new Object[collection.size()];
-
-            Iterator<? extends T> iter = collection.iterator();
-            int index = 0;
-            while (iter.hasNext()) {
-                T element = iter.next();
-                if (element == null) {
-                    throw new NullPointerException();
-                }
-                list[index++] = element;
+            Object[] source = collection.toArray();
+            Object[] elements = Arrays.copyOf(source, source.length, Object[].class);
+            for (Object element : elements) {
+                Objects.requireNonNull(element);
             }
-
-            this.list = list;
+            list = (T[]) elements;
         }
 
         @Override
         public T get(int index) {
+            // By probe, one element refuses as a list does, and other sizes as the array does.
+            if (list.length == 1) {
+                Objects.checkIndex(index, 1);
+            }
             return list[index];
         }
 
@@ -103,6 +101,11 @@ public final class TemplateCollections {
 
         SingleElementList(T value) {
             this.value = value;
+        }
+
+        @Override
+        boolean __jrtKeepsCause(boolean listIterator) {
+            return listIterator;
         }
 
         @Override
@@ -818,6 +821,11 @@ public final class TemplateCollections {
 
     static abstract class AbstractImmutableList<T> extends AbstractList<T> implements RandomAccess {
         @Override
+        boolean __jrtKeepsCause(boolean listIterator) {
+            return false;
+        }
+
+        @Override
         public Object[] toArray() {
             Object[] array = new Object[size()];
             for (int i = 0; i < array.length; i++) {
@@ -843,7 +851,10 @@ public final class TemplateCollections {
 
         @Override
         protected void removeRange(int start, int end) {
-            throw new UnsupportedOperationException();
+            // An empty range changes nothing: by probe, an empty sublist takes a clear.
+            if (start != end) {
+                throw new UnsupportedOperationException();
+            }
         }
 
         @Override
@@ -914,6 +925,97 @@ public final class TemplateCollections {
         public T removeLast() {
             throw new UnsupportedOperationException();
         }
+
+        // The JVM's sublists and reversed views of these lists refuse every mutator too, also one
+        // that would change nothing (fixture BulkSelf).
+        @Override
+        public List<T> subList(int fromIndex, int toIndex) {
+            return new UnmodifiableView<>(super.subList(fromIndex, toIndex), null);
+        }
+
+        @Override
+        public List<T> reversed() {
+            return new UnmodifiableView<>(super.reversed(), this);
+        }
+    }
+
+    /** A sublist or reversed view that reads and searches as {@code items} does. */
+    private static final class UnmodifiableView<T> extends AbstractUnmodifiableList<T> {
+        private final List<T> items;
+        private final List<T> turned;
+
+        UnmodifiableView(List<T> items, List<T> turned) {
+            this.items = items;
+            this.turned = turned;
+        }
+
+        @Override
+        public T get(int index) {
+            return items.get(index);
+        }
+
+        @Override
+        public int size() {
+            return items.size();
+        }
+
+        @Override
+        public boolean contains(Object o) {
+            return items.contains(o);
+        }
+
+        @Override
+        public int indexOf(Object o) {
+            return items.indexOf(o);
+        }
+
+        @Override
+        public int lastIndexOf(Object o) {
+            return items.lastIndexOf(o);
+        }
+
+        @Override
+        public List<T> reversed() {
+            return turned != null ? turned : super.reversed();
+        }
+
+        // Where this reads backwards: a range is the reversed view of the source's range, and an
+        // empty one has no first or last element (fixtures ListIndexErrors, UnmodifiableListViews).
+        @Override
+        public List<T> subList(int fromIndex, int toIndex) {
+            if (turned == null) {
+                return super.subList(fromIndex, toIndex);
+            }
+            int size = size();
+            Objects.checkFromToIndex(fromIndex, toIndex, size);
+            return turned.subList(size - toIndex, size - fromIndex).reversed();
+        }
+
+        @Override
+        public T removeFirst() {
+            if (turned != null && isEmpty()) {
+                throw new NoSuchElementException();
+            }
+            return super.removeFirst();
+        }
+
+        @Override
+        public T removeLast() {
+            if (turned != null && isEmpty()) {
+                throw new NoSuchElementException();
+            }
+            return super.removeLast();
+        }
+
+        @Override
+        public Spliterator<T> spliterator() {
+            return items.spliterator();
+        }
+
+        @Override
+        public int __jrtCharacteristics() {
+            return items.__jrtCharacteristics();
+        }
     }
 
     /**
@@ -935,7 +1037,7 @@ public final class TemplateCollections {
         @Override
         @SuppressWarnings("unchecked")
         public T get(int index) {
-            Objects.checkIndex(index, elements.length);
+            // By probe, ArrayIndexOutOfBoundsException, as the array access gives (ListIndexErrors).
             return (T) elements[index];
         }
 

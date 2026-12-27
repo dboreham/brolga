@@ -34,6 +34,9 @@ final class Utf8Charset extends Charset {
 
         @Override
         protected CoderResult decodeLoop(ByteBuffer in, CharBuffer out) {
+            // Between heap buffers the runtime takes the well-formed text in one step, and stops
+            // where the loop returns at once.
+            in.__jrtDecodeUtf8(out);
             while (in.hasRemaining()) {
                 int pos = in.position();
                 int b0 = in.get(pos) & 0xFF;
@@ -102,6 +105,8 @@ final class Utf8Charset extends Charset {
 
         @Override
         protected CoderResult encodeLoop(CharBuffer in, ByteBuffer out) {
+            // As in the decoder.
+            in.__jrtEncodeRun(out, 0);
             // The loop asks for positions and limits, not hasRemaining, which stays a call.
             int pos;
             while ((pos = in.position()) < in.limit()) {

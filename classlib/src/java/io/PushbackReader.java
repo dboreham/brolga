@@ -294,9 +294,9 @@ public class PushbackReader extends FilterReader {
      * stream is {@code buffer[offset]}, then {@code buffer[1]} and so on.
      * <p>
      * If this stream's internal pushback buffer cannot store the selected
-     * subset of {@code buffer}, an {@code IOException} is thrown. Parts of
-     * {@code buffer} may have already been copied to the pushback buffer when
-     * the exception is thrown.
+     * subset of {@code buffer}, an {@code IOException} is thrown and nothing
+     * is pushed back. A bad range with a positive length leaves older contents
+     * of the buffer to be read again.
      *
      * @param buffer
      *            the buffer containing the characters to push back to this
@@ -322,14 +322,19 @@ public class PushbackReader extends FilterReader {
                 // luni.24=Stream is closed
                 throw new IOException("Stream closed"); //$NON-NLS-1$
             }
-            java.util.Objects.checkFromIndexSize(offset, length, buffer.length);
+            // brolgac: the room is checked before the range, which the copy checks, and no
+            // unread(int) is called. A positive length takes its room even when the copy then
+            // refuses (fixture IoPushbackRange).
             if (length > pos) {
                 throw new IOException("Pushback buffer overflow"); //$NON-NLS-1$
             }
 
-            for (int i = offset + length - 1; i >= offset; i--) {
-                unread(buffer[i]);
+            // One copy, which calls no overriding unread(int), as on the JVM.
+            int start = pos - length;
+            if (length > 0) {
+                pos = start;
             }
+            System.arraycopy(buffer, offset, buf, start, length);
         }
     }
 

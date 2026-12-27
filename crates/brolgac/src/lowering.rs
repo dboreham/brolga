@@ -1115,26 +1115,19 @@ fn verify_table_calls(
         let Some(layout) = layouts.class(class) else {
             continue;
         };
-        let builtin_core = metadata
-            .get(class)
-            .is_some_and(|c| c.origin == ClassOrigin::BuiltinCore);
         let vtable = layout
             .vtable
             .iter()
             .enumerate()
             .filter_map(|(slot, entry)| Some(((None, slot), entry.impl_symbol.as_deref()?)));
-        let itables = layout
-            .itables
-            .iter()
-            .filter(|_| !builtin_core)
-            .flat_map(|table| {
-                let id = Some(table.interface_id);
-                table
-                    .methods
-                    .iter()
-                    .enumerate()
-                    .filter_map(move |(slot, entry)| Some(((id, slot), entry.as_ref()?.0.as_str())))
-            });
+        let itables = layout.itables.iter().flat_map(|table| {
+            let id = Some(table.interface_id);
+            table
+                .methods
+                .iter()
+                .enumerate()
+                .filter_map(move |(slot, entry)| Some(((id, slot), entry.as_ref()?.0.as_str())))
+        });
         for (key, symbol) in vtable.chain(itables) {
             if !stand_ins.contains(symbol) && symbol != UNINSTANTIATED_DISPATCH {
                 continue;
@@ -1166,7 +1159,12 @@ pub(crate) fn removed_method_entries(
                 referenced.insert(sym);
             }
         }
-        for itable in &cls.itables {
+        // Codegen leaves a removed method's slot empty in the table of the runtime's `Class`.
+        let itables = cls
+            .itables
+            .iter()
+            .filter(|_| cls.origin != ClassOrigin::BuiltinCore);
+        for itable in itables {
             for (sym, is_runtime) in itable.methods.iter().flatten() {
                 if !is_runtime {
                     referenced.insert(sym);
@@ -1430,8 +1428,13 @@ pub(crate) const CLS_REFERENCE: &str = "java/lang/ref/Reference";
 /// The runtime functions that take a table after their Java arguments, and the symbol of each.
 /// Naming the table where the call is keeps it, and the code it points to, out of every program
 /// that does not make the call.
-pub(crate) const RUNTIME_TABLE_ARGUMENTS: &[(&str, &str)] =
-    &[("jrt_reference_init", "JRT_REFERENCE_PATHS")];
+pub(crate) const RUNTIME_TABLE_ARGUMENTS: &[(&str, &str)] = &[
+    ("jrt_reference_init", "JRT_REFERENCE_PATHS"),
+    ("jrt_reflect_new_array", ARRAY_RECORDS_SYMBOL),
+];
+
+/// The table of the program's array records, which codegen emits.
+pub(crate) const ARRAY_RECORDS_SYMBOL: &str = "jrt_array_records";
 const REGEX_PROPERTIES: &str = "java/util/regex/RegexProperties";
 const REGEX_PARSER: &str = "java/util/regex/RegexParser";
 pub(crate) const CLS_SYSTEM: &str = "java/lang/System";
@@ -1458,6 +1461,8 @@ const CONSOLE: &str = "java/io/Console";
 
 /// Owner of the embedded-resource natives in `resources.rs`.
 const RESOURCES: &str = "brolga/internal/Resources";
+/// Owner of the signature natives in `signatures.rs` of the runtime.
+const SIGNATURES: &str = brolga_frontend::SIGNATURES_HELPER;
 
 /// The runtime function that keeps stack for C. `main` calls it in a program that calls C, which
 /// is how code generation knows one.
@@ -1724,6 +1729,48 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "(Ljava/lang/Class;)Ljava/lang/String;",
         "jrt_class_declared_canonical_name",
     ),
+    static_rt(
+        CLASSES,
+        "nesting",
+        "(Ljava/lang/Class;)I",
+        "jrt_class_nesting",
+    ),
+    static_rt(
+        CLASSES,
+        "outerFault",
+        "(Ljava/lang/Class;Z)I",
+        "jrt_class_outer_fault",
+    ),
+    static_rt(
+        CLASSES,
+        "outerFaultText",
+        "(Ljava/lang/Class;Z)Ljava/lang/String;",
+        "jrt_class_outer_fault_text",
+    ),
+    static_rt(
+        CLASSES,
+        "enclosing",
+        "(Ljava/lang/Class;)Ljava/lang/Class;",
+        "jrt_class_enclosing",
+    ),
+    static_rt(
+        CLASSES,
+        "interfaceCount",
+        "(Ljava/lang/Class;)I",
+        "jrt_class_interface_count",
+    ),
+    static_rt(
+        CLASSES,
+        "interfaceAt",
+        "(Ljava/lang/Class;I)Ljava/lang/Class;",
+        "jrt_class_interface",
+    ),
+    static_rt(
+        "java/lang/reflect/Array",
+        "newArray",
+        "(Ljava/lang/Class;I)Ljava/lang/Object;",
+        "jrt_reflect_new_array",
+    ),
     static_rt(NATIVE_SOCKETS, "open", "(Z)J", "jrt_net_open"),
     static_rt(NATIVE_SOCKETS, "urgent", "(J[BZ)I", "jrt_net_urgent"),
     static_rt(NATIVE_SOCKETS, "shutdown", "(JZ)I", "jrt_net_shutdown"),
@@ -1872,6 +1919,19 @@ const INTRINSICS: &[IntrinsicEntry] = &[
     static_rt(CONSOLE, "echoRestore", "()V", "jrt_console_echo_restore"),
     static_rt(NATIVE_FILES, "localeEncoding", "()I", NAME_ENCODING),
     static_rt(RESOURCES, "find", "([B)I", "jrt_resource_find"),
+    static_rt(
+        SIGNATURES,
+        "record",
+        "(Ljava/lang/Class;)I",
+        "jrt_signature_record",
+    ),
+    static_rt(SIGNATURES, "byteAt", "(I)I", "jrt_signature_byte"),
+    static_rt(
+        SIGNATURES,
+        "classAt",
+        "(I)Ljava/lang/Class;",
+        "jrt_signature_class",
+    ),
     static_rt(RESOURCES, "size", "(I)I", "jrt_resource_size"),
     static_rt(RESOURCES, "copy", "(I[B)V", "jrt_resource_copy"),
     static_rt(ZONE_TABLE, "size", "()I", "jrt_zone_table_size"),
@@ -2078,6 +2138,18 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "yieldNow",
         "()V",
         "jrt_task_yield",
+    ),
+    static_rt(
+        crate::tasks::SCHEDULER_CLASS,
+        "awaitQueue",
+        "(Ljava/lang/Object;J)I",
+        "jrt_reference_queue_wait",
+    ),
+    static_rt(
+        crate::tasks::SCHEDULER_CLASS,
+        "queueFilled",
+        "(Ljava/lang/Object;)V",
+        "jrt_reference_queue_filled",
     ),
     static_rt(
         crate::tasks::SCHEDULER_CLASS,
@@ -2327,6 +2399,72 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "newArray",
         "(Ljava/lang/Class;I)[Ljava/lang/Object;",
         "jrt_arrays_new_array",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([ZII)[Z",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([BII)[B",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([CII)[C",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([SII)[S",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([III)[I",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([JII)[J",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([FII)[F",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([DII)[D",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "copyElements",
+        "([Ljava/lang/Object;II)[Ljava/lang/Object;",
+        "jrt_arrays_copy",
+    ),
+    static_rt(
+        CLS_STRING,
+        "charsOf",
+        "(Ljava/lang/String;)[C",
+        "jrt_string_to_char_array",
+    ),
+    static_rt(
+        CLS_STRING,
+        "repeated",
+        "(Ljava/lang/String;I)Ljava/lang/String;",
+        "jrt_string_repeated",
     ),
     static_rt(
         CLS_STRING,
@@ -2615,6 +2753,48 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         "searchString",
         "(Ljava/lang/String;Ljava/lang/String;II)I",
         "jrt_string_search_string",
+    ),
+    static_rt(
+        CLS_STRING,
+        "encodeSingle",
+        "(Ljava/lang/String;[BI)I",
+        "jrt_string_encode_single",
+    ),
+    static_rt(
+        CLS_STRING,
+        "decodeSingle",
+        "([BIII)Ljava/lang/String;",
+        "jrt_string_decode_single",
+    ),
+    static_rt(
+        "java/nio/ByteBuffer",
+        "widen",
+        "([BI[CIII)I",
+        "jrt_bytes_widen_prefix",
+    ),
+    static_rt(
+        "java/nio/CharBuffer",
+        "narrow",
+        "([CII[BII)I",
+        "jrt_chars_narrow_prefix",
+    ),
+    static_rt(
+        "java/nio/ByteBuffer",
+        "decodeUtf8",
+        "([BII[CII)J",
+        "jrt_utf8_decode_prefix",
+    ),
+    static_rt(
+        "java/nio/CharBuffer",
+        "encodeUtf8",
+        "([CII[BII)J",
+        "jrt_utf8_encode_prefix",
+    ),
+    static_rt(
+        "java/util/Arrays",
+        "mismatchElements",
+        "(Ljava/lang/Object;ILjava/lang/Object;II)I",
+        "jrt_array_mismatch",
     ),
     static_rt(
         "java/util/Arrays",

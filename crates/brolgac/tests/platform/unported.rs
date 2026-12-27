@@ -85,8 +85,18 @@ pub const LISTS_PROCESSES: bool = false;
 
 pub const HOST_WAITS_ARE_MACOS: bool = false;
 
+pub const PORTS_RUN_OUT: bool = true;
+
+pub const QUEUE_RESETS: bool = false;
+
+pub const OS_NAME: &str = "";
+
 pub fn processes() -> Vec<(u32, u32)> {
     unported("processes")
+}
+
+pub fn arguments(_pid: u32) -> Option<Vec<Vec<u8>>> {
+    unported("arguments")
 }
 
 pub fn process_name(_pid: u32) -> Option<String> {

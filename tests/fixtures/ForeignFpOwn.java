@@ -51,6 +51,35 @@ public class ForeignFpOwn {
         "1.4E-45", "1e-40", "7.0064923e-46", "0x1p-1074", "-0x1.8p-140", "0x1.fffffep-127", "3.4028235e38",
         "1.0E23", "-Infinity", "9007199254740993"};
 
+    /** Around the smallest normal and subnormal numbers of double and float. */
+    static final String[] DECIMALS = {"2.2250738585072014E-308", "2.2250738585072012e-308",
+        "2.2250738585072011e-308", "2.225073858507201E-308", "4.9E-324", "7.4e-324", "2.4703282292062328E-324",
+        "2.4703282292062327E-324", "1e-320", "1.17549435E-38", "1.17549428e-38", "1.1754942E-38",
+        "1.4E-45", "2.1e-45", "7.006492321624086E-46", "7.006492321624085E-46", "1e-40", "1e-400"};
+
+    /** {@code units} times two to the minus {@code power}, exactly. */
+    static java.math.BigDecimal binary(long units, int power) {
+        return new java.math.BigDecimal(java.math.BigInteger.valueOf(5).pow(power)
+                .multiply(java.math.BigInteger.valueOf(units)), power);
+    }
+
+    static java.util.List<java.math.BigDecimal> decimals() {
+        java.util.List<java.math.BigDecimal> out = new java.util.ArrayList<>();
+        for (String text : DECIMALS) {
+            out.add(new java.math.BigDecimal(text));
+        }
+        // Ties and exact values: at the smallest subnormal and below the smallest normal.
+        for (long units : new long[] {1, 2, 3, 5}) {
+            out.add(binary(units, 1075));
+            out.add(binary(units, 150));
+        }
+        for (long off = -2; off <= 2; off++) {
+            out.add(binary((1L << 53) + off, 1075));
+            out.add(binary((1L << 24) + off, 150));
+        }
+        return out;
+    }
+
     static String hex(double value) {
         return Long.toHexString(Double.doubleToRawLongBits(value));
     }
@@ -84,6 +113,11 @@ public class ForeignFpOwn {
             out.add(hex(Double.valueOf(text)));
             out.add(Integer.toHexString(Float.floatToRawIntBits(Float.parseFloat(text))));
             out.add(hex(new java.math.BigDecimal(text.startsWith("-I") || text.contains("x") ? "1" : text).doubleValue()));
+        }
+        for (java.math.BigDecimal decimal : decimals()) {
+            for (java.math.BigDecimal value : new java.math.BigDecimal[] {decimal, decimal.negate()}) {
+                out.add(hex(value.doubleValue()) + " " + Integer.toHexString(Float.floatToRawIntBits(value.floatValue())));
+            }
         }
         return out;
     }

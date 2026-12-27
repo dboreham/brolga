@@ -621,32 +621,57 @@ public final class DateTimeFormatterBuilder {
      * @return this, for chaining, not null
      */
     private DateTimeFormatterBuilder appendValue(NumberPrinterParser pp) {
-        if (active.valueParserIndex >= 0
-                && active.printerParsers.get(active.valueParserIndex) instanceof NumberPrinterParser) {
-            final int activeValueParser = active.valueParserIndex;
+        return appendNumber(pp);
+    }
 
-            // adjacent parsing mode, update setting in previous parsers
-            NumberPrinterParser basePP = (NumberPrinterParser) active.printerParsers.get(activeValueParser);
-            if (pp.minWidth == pp.maxWidth && pp.signStyle == SignStyle.NOT_NEGATIVE) {
-                // Append the width to the subsequentWidth of the active parser
-                basePP = basePP.withSubsequentWidth(pp.maxWidth);
-                // Append the new parser as a fixed width
-                appendInternal(pp.withFixedWidth());
-                // Retain the previous active parser
-                active.valueParserIndex = activeValueParser;
-            } else {
-                // Modify the active parser to be fixed width
-                basePP = basePP.withFixedWidth();
-                // The new parser becomes the mew active parser
-                active.valueParserIndex = appendInternal(pp);
-            }
-            // Replace the modified parser with the updated one
-            active.printerParsers.set(activeValueParser, basePP);
-        } else {
+    // Appends a number, a week letter or a fixed width fraction, which take part in adjacent value parsing alike.
+    private DateTimeFormatterBuilder appendNumber(DateTimePrinterParser pp) {
+        int activeValueParser = active.valueParserIndex;
+        NumberPrinterParser basePP = activeValueParser >= 0
+                ? numberOf(active.printerParsers.get(activeValueParser)) : null;
+        if (basePP == null) {
             // The new Parser becomes the active parser
             active.valueParserIndex = appendInternal(pp);
+            return this;
         }
+        // adjacent parsing mode, update setting in previous parsers
+        DateTimePrinterParser base = active.printerParsers.get(activeValueParser);
+        NumberPrinterParser number = numberOf(pp);
+        if (number.minWidth == number.maxWidth && number.signStyle == SignStyle.NOT_NEGATIVE) {
+            // Append the width to the subsequentWidth of the active parser
+            basePP = basePP.withSubsequentWidth(number.maxWidth);
+            // Append the new parser as a fixed width
+            appendInternal(withNumber(pp, number.withFixedWidth()));
+            // Retain the previous active parser
+            active.valueParserIndex = activeValueParser;
+        } else {
+            // Modify the active parser to be fixed width
+            basePP = basePP.withFixedWidth();
+            // The new parser becomes the mew active parser
+            active.valueParserIndex = appendInternal(pp);
+        }
+        // Replace the modified parser with the updated one
+        active.printerParsers.set(activeValueParser, withNumber(base, basePP));
         return this;
+    }
+
+    // The number a parser reads, or null if it is not one, or is padded.
+    private static NumberPrinterParser numberOf(DateTimePrinterParser pp) {
+        if (pp instanceof WeekFieldsPrinterParser week) {
+            return week.number;
+        }
+        if (pp instanceof FractionPrinterParser fraction) {
+            return fraction.number;
+        }
+        return pp instanceof NumberPrinterParser number ? number : null;
+    }
+
+    private static DateTimePrinterParser withNumber(DateTimePrinterParser pp, NumberPrinterParser number) {
+        if (pp instanceof WeekFieldsPrinterParser week) {
+            return new WeekFieldsPrinterParser(week.letter, week.count, number);
+        }
+        // A fraction reads its own width whatever digits are reserved after it.
+        return pp instanceof FractionPrinterParser ? pp : number;
     }
 
     //-----------------------------------------------------------------------
@@ -684,7 +709,12 @@ public final class DateTimeFormatterBuilder {
      */
     public DateTimeFormatterBuilder appendFraction(
             TemporalField field, int minWidth, int maxWidth, boolean decimalPoint) {
-        appendInternal(new FractionPrinterParser(field, minWidth, maxWidth, decimalPoint));
+        FractionPrinterParser fraction = new FractionPrinterParser(field, minWidth, maxWidth, decimalPoint);
+        if (fraction.number != null) {
+            appendNumber(fraction);
+        } else {
+            appendInternal(fraction);
+        }
         return this;
     }
 
@@ -1595,14 +1625,14 @@ public final class DateTimeFormatterBuilder {
                     if (count > 1) {
                         throw new IllegalArgumentException("Too many pattern letters: " + cur);
                     }
-                    appendInternal(new WeekFieldsPrinterParser('W', count));
+                    appendNumber(new WeekFieldsPrinterParser('W', count));
                 } else if (cur == 'w') {
                     if (count > 2) {
                         throw new IllegalArgumentException("Too many pattern letters: " + cur);
                     }
-                    appendInternal(new WeekFieldsPrinterParser('w', count));
+                    appendNumber(new WeekFieldsPrinterParser('w', count));
                 } else if (cur == 'Y') {
-                    appendInternal(new WeekFieldsPrinterParser('Y', count));
+                    appendNumber(new WeekFieldsPrinterParser('Y', count));
                 } else {
                     throw new IllegalArgumentException("Unknown pattern letter: " + cur);
                 }
@@ -1707,7 +1737,7 @@ public final class DateTimeFormatterBuilder {
                 switch (count) {
                     case 1:
                     case 2:
-                        appendInternal(new WeekFieldsPrinterParser('e', count));
+                        appendNumber(new WeekFieldsPrinterParser('e', count));
                         break;
                     case 3:
                         appendText(field, TextStyle.SHORT);
@@ -1725,10 +1755,10 @@ public final class DateTimeFormatterBuilder {
             case 'c':
                 switch (count) {
                     case 1:
-                        appendInternal(new WeekFieldsPrinterParser('c', count));
+                        appendNumber(new WeekFieldsPrinterParser('c', count));
                         break;
                     case 2:
-                        throw new IllegalArgumentException("Invalid number of pattern letters: " + cur);
+                        throw new IllegalArgumentException("Invalid pattern \"cc\"");
                     case 3:
                         appendText(field, TextStyle.SHORT_STANDALONE);
                         break;
@@ -2422,18 +2452,15 @@ public final class DateTimeFormatterBuilder {
         /**
          * Array of 10 to the power of n.
          */
-        static final int[] EXCEED_POINTS = new int[] {
-            0,
-            10,
-            100,
-            1000,
-            10000,
-            100000,
-            1000000,
-            10000000,
-            100000000,
-            1000000000,
-        };
+        static final long[] EXCEED_POINTS = new long[19];
+
+        static {
+            long power = 1;
+            for (int i = 0; i < EXCEED_POINTS.length; i++) {
+                EXCEED_POINTS[i] = power;
+                power *= 10;
+            }
+        }
 
         final TemporalField field;
         final int minWidth;
@@ -2488,6 +2515,11 @@ public final class DateTimeFormatterBuilder {
                 return this;
             }
             return new NumberPrinterParser(field, minWidth, maxWidth, signStyle, -1);
+        }
+
+        // The same widths and reserved digits on another field.
+        NumberPrinterParser withField(TemporalField field) {
+            return new NumberPrinterParser(field, minWidth, maxWidth, signStyle, subsequentWidth);
         }
 
         /**
@@ -2725,7 +2757,7 @@ public final class DateTimeFormatterBuilder {
                 if (!field.range().isValidValue(baseValue)) {
                     throw new IllegalArgumentException("The base value must be within the range of the field");
                 }
-                if ((((long) baseValue) + EXCEED_POINTS[width]) > Integer.MAX_VALUE) {
+                if (baseValue + EXCEED_POINTS[maxWidth] > Integer.MAX_VALUE) {
                     throw new DateTimeException("Unable to add printer-parser as the range exceeds "
                             + "the capacity of an int");
                 }
@@ -2789,6 +2821,11 @@ public final class DateTimeFormatterBuilder {
         }
 
         @Override
+        NumberPrinterParser withField(TemporalField field) {
+            return new ReducedPrinterParser(field, minWidth, maxWidth, baseValue, baseDate, subsequentWidth);
+        }
+
+        @Override
         ReducedPrinterParser withSubsequentWidth(int subsequentWidth) {
             return new ReducedPrinterParser(field, minWidth, maxWidth, baseValue, baseDate,
                 this.subsequentWidth + subsequentWidth);
@@ -2818,6 +2855,8 @@ public final class DateTimeFormatterBuilder {
         private final int minWidth;
         private final int maxWidth;
         private final boolean decimalPoint;
+        // Its place in adjacent value parsing, for equal widths and no decimal point, or null.
+        final NumberPrinterParser number;
 
         /**
          * Constructor.
@@ -2846,6 +2885,9 @@ public final class DateTimeFormatterBuilder {
             this.minWidth = minWidth;
             this.maxWidth = maxWidth;
             this.decimalPoint = decimalPoint;
+            this.number = minWidth == maxWidth && !decimalPoint
+                    ? new NumberPrinterParser(field, minWidth, maxWidth, SignStyle.NOT_NEGATIVE)
+                    : null;
         }
 
         @Override
@@ -2905,10 +2947,10 @@ public final class DateTimeFormatterBuilder {
                 char ch = text.charAt(pos++);
                 int digit = context.getSymbols().convertToDigit(ch);
                 if (digit < 0) {
+                    pos--;
                     if (pos < minEndPos) {
                         return ~position;  // need at least min width digits
                     }
-                    pos--;
                     break;
                 }
                 total = total * 10 + digit;
@@ -3287,9 +3329,12 @@ public final class DateTimeFormatterBuilder {
      * Prints or parses an offset ID.
      */
     static final class OffsetIdPrinterParser implements DateTimePrinterParser {
+        // The documented patterns; appendPattern picks from the first nine by position.
         static final String[] PATTERNS = new String[] {
             "+HH", "+HHmm", "+HH:mm", "+HHMM", "+HH:MM", "+HHMMss", "+HH:MM:ss", "+HHMMSS", "+HH:MM:SS",
-        };  // order used in pattern builder
+            "+HHmmss", "+HH:mm:ss", "+H", "+Hmm", "+H:mm", "+HMM", "+H:MM", "+HMMss", "+H:MM:ss", "+HMMSS",
+            "+H:MM:SS", "+Hmmss", "+H:mm:ss",
+        };
         static final OffsetIdPrinterParser INSTANCE_ID = new OffsetIdPrinterParser("Z", "+HH:MM:ss");
 
         private final String noOffsetText;
@@ -3317,6 +3362,12 @@ public final class DateTimeFormatterBuilder {
             throw new IllegalArgumentException("Invalid zone offset pattern: " + pattern);
         }
 
+        /** The minute and second letters: "", "mm", "MM", "MMss", "MMSS" or "mmss". */
+        private String tail() {
+            String pattern = PATTERNS[type];
+            return pattern.substring(pattern.startsWith("+HH") ? 3 : 2).replace(":", "");
+        }
+
         @Override
         public boolean print(DateTimePrintContext context, StringBuilder buf) {
             Long offsetSecs = context.getValue(OFFSET_SECONDS);
@@ -3324,30 +3375,27 @@ public final class DateTimeFormatterBuilder {
                 return false;
             }
             int totalSecs = Math.toIntExact(offsetSecs);
-            if (totalSecs == 0) {
+            int hours = Math.abs((totalSecs / 3600) % 100);  // anything larger than 99 silently dropped
+            int minutes = Math.abs((totalSecs / 60) % 60);
+            int seconds = Math.abs(totalSecs % 60);
+            String tail = tail();
+            boolean withSeconds = tail.length() == 4 && (tail.endsWith("SS") || seconds != 0);
+            boolean withMinutes = !tail.isEmpty() && (tail.startsWith("MM") || minutes != 0 || withSeconds);
+            if (hours == 0 && (!withMinutes || minutes == 0) && (!withSeconds || seconds == 0)) {
                 buf.append(noOffsetText);
-            } else {
-                int absHours = Math.abs((totalSecs / 3600) % 100);  // anything larger than 99 silently dropped
-                int absMinutes = Math.abs((totalSecs / 60) % 60);
-                int absSeconds = Math.abs(totalSecs % 60);
-                int bufPos = buf.length();
-                int output = absHours;
-                buf.append(totalSecs < 0 ? "-" : "+")
-                    .append((char) (absHours / 10 + '0')).append((char) (absHours % 10 + '0'));
-                if (type >= 3 || (type >= 1 && absMinutes > 0)) {
-                    buf.append((type % 2) == 0 ? ":" : "")
-                        .append((char) (absMinutes / 10 + '0')).append((char) (absMinutes % 10 + '0'));
-                    output += absMinutes;
-                    if (type >= 7 || (type >= 5 && absSeconds > 0)) {
-                        buf.append((type % 2) == 0 ? ":" : "")
-                            .append((char) (absSeconds / 10 + '0')).append((char) (absSeconds % 10 + '0'));
-                        output += absSeconds;
-                    }
-                }
-                if (output == 0) {
-                    buf.setLength(bufPos);
-                    buf.append(noOffsetText);
-                }
+                return true;
+            }
+            String colon = PATTERNS[type].indexOf(':') < 0 ? "" : ":";
+            buf.append(totalSecs < 0 ? '-' : '+');
+            if (hours >= 10 || PATTERNS[type].startsWith("+HH")) {
+                buf.append((char) (hours / 10 + '0'));
+            }
+            buf.append((char) (hours % 10 + '0'));
+            if (withMinutes) {
+                buf.append(colon).append((char) (minutes / 10 + '0')).append((char) (minutes % 10 + '0'));
+            }
+            if (withSeconds) {
+                buf.append(colon).append((char) (seconds / 10 + '0')).append((char) (seconds % 10 + '0'));
             }
             return true;
         }
@@ -3369,63 +3417,98 @@ public final class DateTimeFormatterBuilder {
                 }
             }
 
-            // parse normal plus/minus offset
             char sign = text.charAt(position);  // IOOBE if invalid position
             if (sign == '+' || sign == '-') {
-                // starts
-                int negative = sign == '-' ? -1 : 1;
-                int[] array = new int[4];
-                array[0] = position + 1;
-                if (!(parseNumber(array, 1, text, true)
-                        || parseNumber(array, 2, text, type >= 3)
-                        || parseNumber(array, 3, text, false))) {
-                    // success
-                    long offsetSecs = negative * (array[1] * 3600L + array[2] * 60L + array[3]);
-                    return context.setParsedField(OFFSET_SECONDS, offsetSecs, position, array[0]);
+                int[] fields = new int[3];
+                int end = parseFields(context.isStrict(), text, position + 1, fields);
+                if (end >= 0) {
+                    if (fields[0] > 23 || fields[1] > 59 || fields[2] > 59) {
+                        throw new DateTimeException("Value out of range: Hour[0-23], Minute[0-59], Second[0-59]");
+                    }
+                    long offsetSecs = fields[0] * 3600L + fields[1] * 60L + fields[2];
+                    return context.setParsedField(OFFSET_SECONDS, sign == '-' ? -offsetSecs : offsetSecs, position, end);
                 }
             }
-            // handle special case of empty no offset text
+            // An empty no-offset text matches wherever no offset is.
             if (noOffsetLen == 0) {
-                return context.setParsedField(OFFSET_SECONDS, 0, position, position + noOffsetLen);
+                return context.setParsedField(OFFSET_SECONDS, 0, position, position);
             }
             return ~position;
         }
 
         /**
-         * Parse a two digit zero-prefixed number.
-         *
-         * @param array  the array of parsed data, 0=pos,1=hours,2=mins,3=secs, not null
-         * @param arrayIndex  the index to parse the value into
-         * @param parseText  the offset ID, not null
-         * @param required  whether this number is required
-         * @return true if an error occurred
+         * Reads hours, minutes and seconds into {@code fields} and returns the end, or -1 when the
+         * fields the pattern requires are not there (fixture TimeOffsetPatterns).
          */
-        private boolean parseNumber(int[] array, int arrayIndex, CharSequence parseText, boolean required) {
-            if ((type + 3) / 2 < arrayIndex) {
-                return false;  // ignore seconds/minutes
+        private int parseFields(boolean strict, CharSequence text, int pos, int[] fields) {
+            String tail = tail();
+            boolean padded = PATTERNS[type].startsWith("+HH");
+            boolean colon = PATTERNS[type].indexOf(':') >= 0;
+            // Strict parsing requires the upper case fields; lenient parsing only the hours.
+            int required = !strict || !tail.startsWith("MM") ? 1 : tail.endsWith("SS") ? 3 : 2;
+            int allowed = !strict ? 3 : tail.isEmpty() ? 1 : tail.length() == 4 ? 3 : 2;
+            int digits = digitRun(text, pos, padded ? 2 : 2 * allowed);
+            if (!strict && tail.isEmpty()) {
+                int afterHour = pos + (padded ? 2 : Math.min(digits, 2));
+                colon = afterHour < text.length() && text.charAt(afterHour) == ':';
             }
-            int pos = array[0];
-            if ((type % 2) == 0 && arrayIndex > 1) {
-                if (pos + 1 > parseText.length() || parseText.charAt(pos) != ':') {
-                    return required;
+            if (!padded && !colon) {
+                // One run of digits: an odd length leaves one digit for the hours.
+                if (digits < 2 * required - 1) {
+                    return -1;
                 }
-                pos++;
+                int width = digits % 2 == 0 ? 2 : 1;
+                for (int i = 0; i < (digits + 1) / 2; i++) {
+                    fields[i] = number(text, pos, width);
+                    pos += width;
+                    width = 2;
+                }
+                return pos;
             }
-            if (pos + 2 > parseText.length()) {
-                return required;
+            int width = padded ? 2 : Math.min(digits, 2);
+            if (width == 0 || digits < width) {
+                return -1;
             }
-            char ch1 = parseText.charAt(pos++);
-            char ch2 = parseText.charAt(pos++);
-            if (ch1 < '0' || ch1 > '9' || ch2 < '0' || ch2 > '9') {
-                return required;
+            fields[0] = number(text, pos, width);
+            // A two-digit field above 59 is not read; the hours' 24 to 59 are refused by the caller.
+            if (padded && fields[0] > 59) {
+                return -1;
             }
-            int value = (ch1 - 48) * 10 + (ch2 - 48);
-            if (value < 0 || value > 59) {
-                return required;
+            pos += width;
+            int count = 1;
+            while (count < allowed) {
+                int at = pos;
+                if (colon) {
+                    if (at >= text.length() || text.charAt(at) != ':') {
+                        break;
+                    }
+                    at++;
+                }
+                if (digitRun(text, at, 2) < 2 || number(text, at, 2) > 59) {
+                    break;
+                }
+                fields[count++] = number(text, at, 2);
+                pos = at + 2;
             }
-            array[arrayIndex] = value;
-            array[0] = pos;
-            return false;
+            return count < required ? -1 : pos;
+        }
+
+        /** How many ASCII digits start at {@code pos}, up to {@code max}. */
+        private static int digitRun(CharSequence text, int pos, int max) {
+            int count = 0;
+            while (count < max && pos + count < text.length()
+                    && text.charAt(pos + count) >= '0' && text.charAt(pos + count) <= '9') {
+                count++;
+            }
+            return count;
+        }
+
+        private static int number(CharSequence text, int pos, int width) {
+            int value = 0;
+            for (int i = pos; i < pos + width; i++) {
+                value = value * 10 + (text.charAt(i) - '0');
+            }
+            return value;
         }
 
         @Override
@@ -3483,96 +3566,76 @@ public final class DateTimeFormatterBuilder {
             return true;
         }
 
+        /**
+         * The same in strict and lenient parsing. Every failure is at the offset's start, and
+         * minutes, seconds and hours are not range checked (fixture TimeOffsetPatterns).
+         */
         @Override
         public int parse(DateTimeParseContext context, CharSequence text, int position) {
             requireOffsetText(context.getLocale());
             if (!context.subSequenceEquals(text, position, "GMT", 0, 3)) {
                 return ~position;
             }
-            position += 3;
+            int pos = position + 3;
+            if (pos == text.length() || text.charAt(pos) != '+' && text.charAt(pos) != '-') {
+                return context.setParsedField(OFFSET_SECONDS, 0, position, pos);
+            }
+            int sign = text.charAt(pos) == '-' ? -1 : 1;
+            pos++;
+            int hours;
+            int minutes = 0;
+            int seconds = 0;
             if (style == TextStyle.FULL) {
-                return new OffsetIdPrinterParser("", "+HH:MM:ss").parse(context, text, position);
-            }
-            int end = text.length();
-            if (position == end) {
-                return context.setParsedField(OFFSET_SECONDS, 0, position, position);
-            }
-            char sign = text.charAt(position);
-            if (sign != '+' && sign != '-') {
-                return context.setParsedField(OFFSET_SECONDS, 0, position, position);
-            }
-            int negative = sign == '-' ? -1 : 1;
-            if (position == end) {
-                return ~position;
-            }
-            position++;
-            // hour
-            char ch = text.charAt(position);
-            if (ch < '0' || ch > '9') {
-                return ~position;
-            }
-            position++;
-            int hour = ch - 48;
-            if (position != end) {
-                ch = text.charAt(position);
-                if (ch >= '0' && ch <= '9') {
-                    hour = hour * 10 + ch - 48;
-                    if (hour > 23) {
-                        return ~position;
+                // Hours and minutes are required. A text that ends inside them throws the
+                // IndexOutOfBoundsException of charAt, as on a JVM.
+                hours = twoDigits(text.charAt(pos), text.charAt(pos + 1));
+                if (hours < 0 || text.charAt(pos + 2) != ':') {
+                    return ~position;
+                }
+                minutes = twoDigits(text.charAt(pos + 3), text.charAt(pos + 4));
+                if (minutes < 0) {
+                    return ~position;
+                }
+                pos += 5;
+                seconds = colonAndTwoDigits(text, pos);
+                if (seconds >= 0) {
+                    pos += 3;
+                }
+            } else {
+                hours = digit(text.charAt(pos++));
+                if (hours < 0) {
+                    return ~position;
+                }
+                if (pos < text.length() && digit(text.charAt(pos)) >= 0) {
+                    hours = hours * 10 + digit(text.charAt(pos++));
+                }
+                minutes = colonAndTwoDigits(text, pos);
+                if (minutes >= 0) {
+                    pos += 3;
+                    seconds = colonAndTwoDigits(text, pos);
+                    if (seconds >= 0) {
+                        pos += 3;
                     }
-                    position++;
                 }
             }
-            if (position == end || text.charAt(position) != ':') {
-                int offset = negative * 3600 * hour;
-                return context.setParsedField(OFFSET_SECONDS, offset, position, position);
+            int total = hours * 3600 + Math.max(minutes, 0) * 60 + Math.max(seconds, 0);
+            return context.setParsedField(OFFSET_SECONDS, sign * total, position, pos);
+        }
+
+        private static int digit(char c) {
+            return c >= '0' && c <= '9' ? c - '0' : -1;
+        }
+
+        private static int twoDigits(char tens, char ones) {
+            return digit(tens) < 0 || digit(ones) < 0 ? -1 : digit(tens) * 10 + digit(ones);
+        }
+
+        /** The number after a colon at {@code pos}, or -1 when there is no colon and two digits. */
+        private static int colonAndTwoDigits(CharSequence text, int pos) {
+            if (pos + 3 > text.length() || text.charAt(pos) != ':') {
+                return -1;
             }
-            position++;
-            // minute
-            if (position > end - 2) {
-                return ~position;
-            }
-            ch = text.charAt(position);
-            if (ch < '0' || ch > '9') {
-                return ~position;
-            }
-            position++;
-            int min = ch - 48;
-            ch = text.charAt(position);
-            if (ch < '0' || ch > '9') {
-                return ~position;
-            }
-            position++;
-            min = min * 10 + ch - 48;
-            if (min > 59) {
-                return ~position;
-            }
-            if (position == end || text.charAt(position) != ':') {
-                int offset = negative * (3600 * hour + 60 * min);
-                return context.setParsedField(OFFSET_SECONDS, offset, position, position);
-            }
-            position++;
-            // second
-            if (position > end - 2) {
-                return ~position;
-            }
-            ch = text.charAt(position);
-            if (ch < '0' || ch > '9') {
-                return ~position;
-            }
-            position++;
-            int sec = ch - 48;
-            ch = text.charAt(position);
-            if (ch < '0' || ch > '9') {
-                return ~position;
-            }
-            position++;
-            sec = sec * 10 + ch - 48;
-            if (sec > 59) {
-                return ~position;
-            }
-            int offset = negative * (3600 * hour + 60 * min + sec);
-            return context.setParsedField(OFFSET_SECONDS, offset, position, position);
+            return twoDigits(text.charAt(pos + 1), text.charAt(pos + 2));
         }
     }
 
@@ -3807,6 +3870,9 @@ public final class DateTimeFormatterBuilder {
                     return endPos;
                 }
                 int offset = (int) newContext.getParsed(OFFSET_SECONDS).longValue();
+                if (beyondZoneOffset(offset)) {
+                    return ~position;
+                }
                 ZoneId zone = ZoneOffset.ofTotalSeconds(offset);
                 context.setParsed(zone);
                 return endPos;
@@ -3897,9 +3963,17 @@ public final class DateTimeFormatterBuilder {
                 return position;
             }
             int offsetSecs = (int) newContext.getParsed(OFFSET_SECONDS).longValue();
+            if (beyondZoneOffset(offsetSecs)) {
+                return ~prefixPos;
+            }
             ZoneOffset offset = ZoneOffset.ofTotalSeconds(offsetSecs);
             context.setParsed(ZoneId.ofOffset(prefix, offset));
             return endPos;
+        }
+
+        // An offset no ZoneOffset holds fails the parse where the zone starts (TimeOffsetPatterns).
+        private static boolean beyondZoneOffset(int seconds) {
+            return Math.abs(seconds) > ZoneOffset.MAX.getTotalSeconds();
         }
 
         //-----------------------------------------------------------------------
@@ -4173,51 +4247,55 @@ public final class DateTimeFormatterBuilder {
         private final char letter;
         private final int count;
 
-        public WeekFieldsPrinterParser(char letter, int count) {
+        // The widths of the letter and the digits reserved after it, the same in every locale.
+        private final NumberPrinterParser number;
+
+        WeekFieldsPrinterParser(char letter, int count) {
+            this(letter, count, isoNumber(letter, count));
+        }
+
+        private WeekFieldsPrinterParser(char letter, int count, NumberPrinterParser number) {
             this.letter = letter;
             this.count = count;
+            this.number = number;
+        }
+
+        private static NumberPrinterParser isoNumber(char letter, int count) {
+            TemporalField field = field(letter, WeekFields.ISO);
+            if (letter == 'Y') {
+                if (count == 2) {
+                    return new ReducedPrinterParser(field, 2, 2, 0, ReducedPrinterParser.BASE_DATE);
+                }
+                return new NumberPrinterParser(field, count, 19,
+                        (count < 4) ? SignStyle.NORMAL : SignStyle.EXCEEDS_PAD);
+            }
+            // one 'w' is one or two digits, any other count of 'w', 'W', 'e' or 'c' is exact
+            return new NumberPrinterParser(field, count, letter == 'w' ? 2 : count, SignStyle.NOT_NEGATIVE);
+        }
+
+        private static TemporalField field(char letter, WeekFields weekFields) {
+            switch (letter) {
+                case 'w':
+                    return weekFields.weekOfWeekBasedYear();
+                case 'W':
+                    return weekFields.weekOfMonth();
+                case 'Y':
+                    return weekFields.weekBasedYear();
+                default:  // 'c' and 'e'
+                    return weekFields.dayOfWeek();
+            }
         }
 
         @Override
         public boolean print(DateTimePrintContext context, StringBuilder buf) {
-            WeekFields weekFields = WeekFields.of(context.getLocale());
-            DateTimePrinterParser pp = evaluate(weekFields);
-            return pp.print(context, buf);
+            TemporalField field = field(letter, WeekFields.of(context.getLocale()));
+            return number.withField(field).print(context, buf);
         }
 
         @Override
         public int parse(DateTimeParseContext context, CharSequence text, int position) {
-            WeekFields weekFields = WeekFields.of(context.getLocale());
-            DateTimePrinterParser pp = evaluate(weekFields);
-            return pp.parse(context, text, position);
-        }
-        
-        private DateTimePrinterParser evaluate(WeekFields weekFields) {
-            DateTimePrinterParser pp = null;
-            switch (letter) {
-                case 'e':  // day-of-week
-                    pp = new NumberPrinterParser(weekFields.dayOfWeek(), count, 2, SignStyle.NOT_NEGATIVE);
-                    break;
-                case 'c':  // day-of-week
-                    pp = new NumberPrinterParser(weekFields.dayOfWeek(), count, 2, SignStyle.NOT_NEGATIVE);
-                    break;
-                case 'w':  // week-of-year
-                    pp = new NumberPrinterParser(weekFields.weekOfWeekBasedYear(), count, 2, SignStyle.NOT_NEGATIVE);
-                    break;
-                case 'W':  // week-of-month
-                    pp = new NumberPrinterParser(weekFields.weekOfMonth(), 1, 2, SignStyle.NOT_NEGATIVE);
-                    break;
-                case 'Y':  // weekyear
-                    if (count == 2) {
-                        pp = new ReducedPrinterParser(weekFields.weekBasedYear(), 2, 2, 0,
-                                ReducedPrinterParser.BASE_DATE);
-                    } else {
-                        pp = new NumberPrinterParser(weekFields.weekBasedYear(), count, 19,
-                                (count < 4) ? SignStyle.NORMAL : SignStyle.EXCEEDS_PAD, -1);
-                    }
-                    break;
-            }
-            return pp;
+            TemporalField field = field(letter, WeekFields.of(context.getLocale()));
+            return number.withField(field).parse(context, text, position);
         }
 
         @Override

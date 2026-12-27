@@ -20,10 +20,11 @@
 package java.nio;
 
 class CharBufferOverArray extends CharBufferImpl {
-    private boolean readOnly;
-    private int start;
+    // brolgac: the coders' runs read these three from the buffer classes.
+    boolean readOnly;
+    int start;
     private int capacity;
-    private char[] array;
+    char[] array;
 
     CharBufferOverArray(int capacity) {
         this(0, capacity, new char[capacity], 0, capacity, false);

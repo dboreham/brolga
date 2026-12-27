@@ -83,11 +83,15 @@ public class DateFormatSymbols implements Serializable, Cloneable {
         return locale.getLanguage().isEmpty();
     }
 
+    // Of the caller's class, so a subclass's fields come along (fixture FormatClones).
     @Override
     public Object clone() {
-        DateFormatSymbols symbols = new DateFormatSymbols(locale);
-        symbols.localPatternChars = localPatternChars;
-        symbols.replaced = replaced;
+        DateFormatSymbols symbols;
+        try {
+            symbols = (DateFormatSymbols) super.clone();
+        } catch (CloneNotSupportedException e) {
+            throw new InternalError(e);
+        }
         if (ampms != null) {
             symbols.ampms = Arrays.copyOf(ampms, ampms.length);
         }
@@ -120,7 +124,8 @@ public class DateFormatSymbols implements Serializable, Cloneable {
         if (this == object) {
             return true;
         }
-        if (!(object instanceof DateFormatSymbols)) {
+        // brolgac: by class, as documented (fixture FormatEquals).
+        if (object == null || getClass() != object.getClass()) {
             return false;
         }
 
@@ -251,24 +256,25 @@ public class DateFormatSymbols implements Serializable, Cloneable {
     @Override
     public int hashCode() {
         int hashCode;
+        // A setter takes null names, which count as nothing (fixture FormatNulls).
         hashCode = localPatternChars.hashCode();
         for (String element : ampms) {
-            hashCode += element.hashCode();
+            hashCode += Objects.hashCode(element);
         }
         for (String element : eras) {
-            hashCode += element.hashCode();
+            hashCode += Objects.hashCode(element);
         }
         for (String element : months) {
-            hashCode += element.hashCode();
+            hashCode += Objects.hashCode(element);
         }
         for (String element : shortMonths) {
-            hashCode += element.hashCode();
+            hashCode += Objects.hashCode(element);
         }
         for (String element : shortWeekdays) {
-            hashCode += element.hashCode();
+            hashCode += Objects.hashCode(element);
         }
         for (String element : weekdays) {
-            hashCode += element.hashCode();
+            hashCode += Objects.hashCode(element);
         }
         for (String[] element : zoneStrings == null ? new String[0][] : zoneStrings) {
             for (int j = 0; j < element.length; j++) {

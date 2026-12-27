@@ -134,11 +134,17 @@ public final class LocaleSupport {
                 : keys.missingCurrency(locale, service);
     }
 
+    /** The exponent symbol a region override selects, or null for the locale's own. */
+    public static String regionExponent(Locale locale) {
+        return keys == null ? null : keys.regionExponent(locale);
+    }
+
     private interface Keys {
         String selectedCurrency(Locale locale);
         String selectedSymbol(Locale locale);
         String usdSymbol(Locale locale);
         boolean hasNumberData(Locale locale);
+        String regionExponent(Locale locale);
         void requireNumberData(Locale locale);
         UnsupportedOperationException missingCurrency(Locale locale, String service);
     }
@@ -211,6 +217,13 @@ public final class LocaleSupport {
             return hasUnmatchedDateScript(locale) || region == null
                     || region.equals("001") || region.equals("419") || region.length() == 2
                     && !LocaleData.NUMBER_OTHER_REGIONS.contains(" " + region + " ");
+        }
+
+        // Only an English locale in Latin script takes it (fixture LocaleRegionSymbols).
+        public String regionExponent(Locale locale) {
+            String region = regionOverride(locale);
+            return region != null && locale.getLanguage().equals("en") && !hasUnmatchedDateScript(locale)
+                    && LocaleData.SMALL_EXPONENT_REGIONS.contains(" " + region + " ") ? "e" : null;
         }
 
         public void requireNumberData(Locale locale) {

@@ -25,9 +25,19 @@ public final class Lookups {
             throw new NullPointerException("Cannot invoke \"String.startsWith(String)\" because \"name\" is null");
         }
         if (name.equals("<init>") || name.equals("<clinit>")) {
-            throw Lookups.<RuntimeException>unchecked(new NoSuchMethodException("illegal method name: " + name));
+            throw Lookups.<RuntimeException>unchecked(illegal(name));
         }
         return name + "." + type.descriptorString();
+    }
+
+    /** A name that no lookup of a method takes. */
+    public static Throwable illegal(String name) {
+        return new NoSuchMethodException("illegal method name: " + name);
+    }
+
+    /** The type of the handle of an instance method of {@code type}: it takes its receiver first. */
+    public static MethodType taking(MethodType type, Class<?> receiver) {
+        return MethodType.methodType(type.returnType(), receiver, type.parameterArray());
     }
 
     /** Throws a checked exception from a method that does not declare it. */

@@ -25,7 +25,6 @@ What to watch for in brolgac 0.2.0, and what to do instead. [Differences from th
 - `Collections.unmodifiableMap` around a map class of your own can pass a writable entry to the `equals` of the object you ask `entrySet().contains` about. Don't call `setValue` in an `equals` method (#790).
 - `OffsetDateTime.parse` throws when the formatter's zone is an offset: with `withZone(ZoneOffset.UTC)`, or with the letters `VV`, `z` or `v` and a text such as `+05:30`. Use `XXX` for the offset, or parse a `ZonedDateTime` and call `toOffsetDateTime()` (#825).
 - A date pattern with a single `e`, `c` or `W` accepts two digits, and the pattern `O:` can't read what it printed. Check the text's form first if it comes from outside (#824).
-- The date conversions of `String.format`, such as `%tF`, throw. For a `LocalDate` the message blames the argument. Use `DateTimeFormatter` (#813).
 - `values()` and `entrySet()` of a `TreeMap` are also `SequencedCollection`s here. Test for `SortedMap` before you hand the views to code that asks with `instanceof` (#820).
 - On macOS, `File.list`, `listFiles`, `getCanonicalPath` and `getCanonicalFile` keep an accent that is stored as a separate character, where OpenJDK gives `é`. Ask `Files.exists` for a name instead of searching the list for it (#833). A `glob:` pattern with an `é` doesn't match such a stored name either (#836).
 - On macOS, a move that fails because an ExFAT volume is full can leave a partial copy at the target. The source stays whole. Remove the copy yourself (#840).
@@ -34,7 +33,6 @@ What to watch for in brolgac 0.2.0, and what to do instead. [Differences from th
 - A map from `Collections.checkedMap` lets a value or key of the wrong type through in one call that OpenJDK refuses. Which call isn't known yet. The methods that add or replace entries refuse them (#839).
 - `LinkedList.addAll` with the list itself throws. Add a copy (#816).
 - A class resource can still be read after its stream was closed (#819). Six smaller differences are listed in #828.
-- Class files below a class path folder are all read, wherever they are. A copy such as `backup/Main.class` stops the build with `DuplicateClass`. Keep copies out of the folder (#818).
 - A program that drops many objects of one size and then makes many of another can need more memory than on OpenJDK. Set a larger heap limit (#812).
 - If you override `LogRecord.getSourceClassName()`, return a stable value. A getter that changes on each call can put a different source in the log than on OpenJDK.
 
@@ -42,7 +40,7 @@ What to watch for in brolgac 0.2.0, and what to do instead. [Differences from th
 
 - Threads take turns on one operating-system thread. Parallel streams run sequentially. A loop waiting for a flag can prevent the setter from running; call `Thread.onSpinWait()` or use a latch (#164). A blocking file or pipe call can stall all threads; use a queue between threads (#163). A read or write on a socket stops only its own thread.
 - A class-path resource whose name is computed at run time may be absent. Check build warnings and use `--resources=all` for ordinary resources; hidden resources still need an explicit reference.
-- The executable passes every argument to `main`. Set a heap limit with `--max-heap` when building or `BROLGA_MAX_HEAP` when running. Without one, `Runtime.maxMemory()` reports physical memory. A container's memory limit isn't read either, so set a heap limit well below it, or the system can kill the program without a message (#814).
+- The executable passes every argument to `main`. Set a heap limit with `--max-heap` when building or `BROLGA_MAX_HEAP` when running. Without one, a container's memory limit (cgroup v2) sets it, and outside a container `Runtime.maxMemory()` reports physical memory.
 - Collection order, object hashes, thread IDs, private class names and inferred log sources can differ. Sort output if order matters. Some `Math` results differ in their last digits. File-type detection depends on the host and can return null for a type OpenJDK recognises.
 - Most formatting data is for English and the root locale. Missing names or patterns can throw at run time. Use ISO dates and numeric offsets. Format dates separately before passing them to `String.format` or a log message. `en-US-u-rg-gbzzzz` cannot select British formatting here; use `en-GB` (#450).
 - For Thai Buddhist and Minguo dates, `WeekFields.ISO.weekOfWeekBasedYear()` can give week 1 instead of 53. Convert to `LocalDate` before asking for the ISO week. Thai Buddhist parsing can reject dates outside ISO ranges. Selecting a calendar with a tag such as `th-TH-u-ca-buddhist` can throw; choose the chronology explicitly or use a JVM (#36, decision 0059).

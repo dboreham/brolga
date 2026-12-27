@@ -24,7 +24,28 @@ public final class ShutdownHooks {
     /** The registered hooks, in order; null before the first registration. */
     private static Thread[] hooks;
 
+    /**
+     * Logging's closing of its handlers, which runs as one more hook after the registered ones;
+     * null without one. It runs as a task beside them, as on the JVM.
+     */
+    private static Runnable last;
+
+    /** Whether a program with threads has started every hook it was going to. */
+    private static boolean allStarted;
+
     private ShutdownHooks() {
+    }
+
+    /** Has {@code task} run at the end of the program. Called once. */
+    public static void atEnd(Runnable task) {
+        // A hook can ask after the others were started, and then the task starts at once: the JVM
+        // closes a handler that a hook adds first (test a_handler_first_added_by_a_hook_is_closed).
+        if (allStarted) {
+            ThreadAccess.threads.startHook(new Thread(task, "Logging-Cleaner"));
+            return;
+        }
+        last = task;
+        setCount((hooks == null ? 0 : hooks.length) + 1);
     }
 
     /** How many hooks have started: the running thread's number in a program without threads. */
@@ -84,7 +105,7 @@ public final class ShutdownHooks {
 
     private static void replace(Thread[] next) {
         hooks = next;
-        setCount(next.length);
+        setCount(next.length + (last == null ? 0 : 1));
     }
 
     /** Tells the runtime how many hooks there are. With none, a signal ends the process at once. */
@@ -107,15 +128,30 @@ public final class ShutdownHooks {
      * the hook's own location is known.
      */
     public static void joinsStopped(Thread hook, Thread stopped) {
+        StringBuilder report = new StringBuilder("Deadlock: no runnable threads\n");
+        report.append("  ").append(describe(stopped)).append(" terminated (exit or signal)\n");
+        report.append("  ").append(describe(hook)).append(" waiting to join ")
+                .append(describe(stopped)).append('\n');
+        endDeadlocked(report);
+    }
+
+    /**
+     * Ends a program without threads with the deadlock report, when {@code current} waits for
+     * what only another thread could bring about.
+     */
+    public static void waitsForever(Thread current, String waiting) {
+        StringBuilder report = new StringBuilder("Deadlock: no runnable threads\n");
+        report.append("  ").append(describe(current)).append(' ').append(waiting).append('\n');
+        endDeadlocked(report);
+    }
+
+    /** Adds the program's frame that waits to {@code report}, prints it and halts. */
+    private static void endDeadlocked(StringBuilder report) {
         StackTraceElement[] frames = new Throwable().getStackTrace();
         int at = 0;
         while (at < frames.length && !isProgram(frames[at])) {
             at++;
         }
-        StringBuilder report = new StringBuilder("Deadlock: no runnable threads\n");
-        report.append("  ").append(describe(stopped)).append(" terminated (exit or signal)\n");
-        report.append("  ").append(describe(hook)).append(" waiting to join ")
-                .append(describe(stopped)).append('\n');
         if (at < frames.length) {
             report.append("      at ").append(frames[at]).append('\n');
         }
@@ -145,8 +181,15 @@ public final class ShutdownHooks {
         if (!Threads.cooperative() && mainReturned()) {
             ThreadAccess.threads.endMain();
         }
-        while (hooks != null && started < hooks.length) {
-            Thread hook = hooks[started++];
+        while (hooks != null && started < hooks.length || last != null) {
+            Thread hook;
+            if (hooks != null && started < hooks.length) {
+                hook = hooks[started++];
+            } else {
+                // The JVM's name for the thread, which a handler's close can read.
+                hook = new Thread(last, "Logging-Cleaner");
+                last = null;
+            }
             if (Threads.cooperative()) {
                 ThreadAccess.threads.startHook(hook);
                 continue;
@@ -154,10 +197,14 @@ public final class ShutdownHooks {
             running = hook;
             RunningThread.name = hook.getName();
             try {
+                ThreadAccess.threads.startInheritance(hook);
                 hook.run();
             } catch (Throwable thrown) {
                 report(hook, thrown);
             }
+        }
+        if (Threads.cooperative()) {
+            allStarted = true;
         }
     }
 

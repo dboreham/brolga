@@ -134,6 +134,10 @@ public final class URI implements Comparable<URI>, Serializable {
         }
     }
 
+    public URL toURL() throws MalformedURLException {
+        return URL.of(this, null);
+    }
+
     public URI parseServerAuthority() throws URISyntaxException {
         if (authority != null && host == null) {
             // Reading the text again finds why the authority is registry-based.

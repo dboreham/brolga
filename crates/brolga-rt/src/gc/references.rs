@@ -26,7 +26,7 @@ pub const REFERENCE_QUEUE_OFFSET: usize = offset_of!(JrtReferenceHeader, queue);
 /// The entries a list keeps room for however few it holds.
 const LIST_KEPT: usize = if cfg!(test) { 4 } else { 64 };
 
-/// The collector's lists. Neither is a root by itself, and both lie outside the maximum heap.
+/// The collector's lists. Neither is a root by itself; their capacity counts as heap storage.
 ///
 /// `pending.capacity() >= pending.len() + registered.len()` always holds, so that a collection
 /// moves references from one to the other without asking the allocator for memory.
@@ -46,6 +46,24 @@ impl References {
             registered: Vec::new(),
             pending: Vec::new(),
         }
+    }
+}
+
+impl References {
+    pub(super) fn storage_bytes(&self) -> usize {
+        (self.registered.capacity() + self.pending.capacity()) * size_of::<*mut JrtObjectHeader>()
+    }
+
+    pub(super) fn trim(&mut self) {
+        let registered = self.registered.len();
+        let pending = self.pending.len() + registered;
+        super::heap_limit::trim_vector(&mut self.registered, registered);
+        super::heap_limit::trim_vector(&mut self.pending, pending);
+    }
+
+    /// Every reference either list holds.
+    pub(super) fn listed(&self) -> impl Iterator<Item = &*mut JrtObjectHeader> {
+        self.registered.iter().chain(&self.pending)
     }
 }
 
@@ -166,7 +184,9 @@ fn is_marked(obj: *mut JrtObjectHeader) -> bool {
 ///
 /// # Safety
 /// `reference` must be a live `Reference`.
-unsafe fn fields(reference: *mut JrtObjectHeader) -> (*mut JrtObjectHeader, *mut JrtObjectHeader) {
+pub(super) unsafe fn fields(
+    reference: *mut JrtObjectHeader,
+) -> (*mut JrtObjectHeader, *mut JrtObjectHeader) {
     // SAFETY: The caller gives a live `Reference`, whose layout this struct is.
     unsafe {
         let reference = reference.cast::<JrtReferenceHeader>();
@@ -186,7 +206,7 @@ fn reserve() -> bool {
     })
 }
 
-fn stressed() -> bool {
+pub(crate) fn stressed() -> bool {
     with_gc(|state| *state.stress_interval.get_or_insert_with(read_gc_stress_env) > 0)
 }
 
@@ -281,6 +301,40 @@ pub unsafe extern "C" fn jrt_reference_clear(reference: *mut JrtObjectHeader) {
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_reference_take_pending() -> *mut JrtObjectHeader {
     with_gc(|state| state.references.pending.pop().unwrap_or(ptr::null_mut()))
+}
+
+/// Whether references a collection cleared still wait to be moved to their queues.
+pub(crate) fn has_cleared_references() -> bool {
+    with_gc(|state| !state.references.pending.is_empty())
+}
+
+/// Whether a collection could clear a reference.
+pub(crate) fn has_registered_references() -> bool {
+    with_gc(|state| !state.references.registered.is_empty())
+}
+
+/// How many collections have run and how many bytes are live, which differ from an earlier pair
+/// once something has been allocated or collected since.
+pub(crate) fn heap_mark() -> (usize, usize) {
+    with_gc(|state| {
+        (
+            state.collections,
+            JRT_GC_ALLOC.bytes_live.load(Ordering::Relaxed),
+        )
+    })
+}
+
+/// A collection for a waiting `ReferenceQueue.remove`, while something else will wake a thread,
+/// waits for this part of the live bytes to be allocated, and at least [`REST_MINIMUM`].
+const REST_SHARE: usize = 4;
+const REST_MINIMUM: usize = 1 << 18;
+
+/// Whether enough has been allocated since the last collection for such a collection to pay.
+pub(crate) fn rest_collection_pays() -> bool {
+    with_gc(|state| {
+        let allocated = JRT_GC_ALLOC.bytes_live.load(Ordering::Relaxed) - state.live_after;
+        allocated >= (state.live_after / REST_SHARE).max(REST_MINIMUM)
+    })
 }
 
 /// `Reference.reachabilityFence(obj)`: a call compiled code cannot see into, so `obj` is live at

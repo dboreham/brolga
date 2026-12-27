@@ -10,7 +10,7 @@ Under `just verify`, the compiler's `--run` mode compiles each distinct program 
 - The cache exists only in the test build, behind the cargo feature `test-jit-cache`, which `scripts/guards/verify.py` and the `justfile` pass on their test builds (`--features brolgac/test-jit-cache`). A self dev-dependency enabled it at first; it was removed on 2026-12-09, because Cargo's maintainers intend to reject that shape, the form keyed by another name made `cargo-deny` panic, and the form keyed by the package's own name drops `--features brolgac/dist`. A plain `cargo test` builds without the cache and skips the cache's own test. The release and `dist` compilers contain no cache code and read no new environment variable.
 - Only `verify.py` sets `BROLGAC_TEST_JIT_CACHE`, to a folder that lives for that run (as decision 0024's). A plain `cargo test` caches nothing.
 - The key is the SHA-256 of the running compiler binary, the host ISA description, the entry class, every input class's bytes in order, `OptConfig` and `ProgramSettings`. The environment is not in the key, which is what lets plain and stress runs share an entry.
-- Runs with `-cp`, `--stdlib`, resources, `--dump-ir`, `--opt-stats` or `--timings` always compile.
+- Runs with `-cp`, `-jar`, a source of resources, `--dump-ir`, `--opt-stats` or `--timings` always compile.
 
 Cranelift's per-function cache (`incremental-cache`) was weighed and dropped.
 

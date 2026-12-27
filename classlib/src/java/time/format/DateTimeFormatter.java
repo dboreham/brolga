@@ -59,6 +59,8 @@ import static java.time.temporal.ChronoField.MONTH_OF_YEAR;
 import static java.time.temporal.ChronoField.NANO_OF_SECOND;
 import static java.time.temporal.ChronoField.SECOND_OF_MINUTE;
 import static java.time.temporal.ChronoField.YEAR;
+import brolga.internal.ZoneKeys;
+
 import java.io.IOException;
 import java.text.FieldPosition;
 import java.text.Format;
@@ -336,7 +338,9 @@ public final class DateTimeFormatter {
         ISO_OFFSET_DATE_TIME = new DateTimeFormatterBuilder()
             .parseCaseInsensitive()
             .append(ISO_LOCAL_DATE_TIME)
+            .parseLenient()
             .appendOffsetId()
+            .parseStrict()
             .toFormatter(ResolverStyle.STRICT).withChronology(IsoChronology.INSTANCE);
     }
 
@@ -1102,8 +1106,8 @@ public final class DateTimeFormatter {
 
     /**
      * Returns a copy of this formatter with the locale's own values, which replace this
-     * formatter's locale, chronology and decimal style. The time-zone stays as it is: a locale's
-     * {@code tz} extension is not applied.
+     * formatter's locale, chronology and decimal style, and its zone when the locale has a {@code tz}
+     * extension with a listed key.
      * <p>
      * The chronology is the one {@link Chronology#ofLocale(Locale)} gives, and the decimal style
      * is {@link DecimalStyle#of(Locale)}.
@@ -1119,10 +1123,17 @@ public final class DateTimeFormatter {
         DateTimeFormatter localized = withLocale(locale)
                 .withChronology(Chronology.ofLocale(locale))
                 .withDecimalStyle(DecimalStyle.of(locale));
+        // By probe, an unlisted key changes nothing and "unk" throws (fixture TimeLocalizedByZone).
+        String key = locale.getUnicodeLocaleType("tz");
+        String zoneId = key == null ? null : ZoneKeys.zoneId(key);
+        if (zoneId != null) {
+            localized = localized.withZone(ZoneId.of(zoneId));
+        }
         // By probe, this formatter itself is the answer when all three values equal its own, even
         // for a locale that is another object. Otherwise the result holds the locale as passed.
         boolean unchanged = locale.equals(this.locale)
                 && Objects.equals(localized.chrono, chrono)
+                && Objects.equals(localized.zone, zone)
                 && localized.decimalStyle.equals(decimalStyle);
         return unchanged ? this : localized;
     }

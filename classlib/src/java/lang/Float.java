@@ -19,7 +19,10 @@
  */
 package java.lang;
 
-public final class Float extends Number implements Comparable<Float> {
+import java.lang.constant.ConstantDesc;
+import java.lang.constant.Constable;
+
+public final class Float extends Number implements Comparable<Float>, Constable, ConstantDesc {
     public static final float POSITIVE_INFINITY = 1 / 0.0f;
     public static final float NEGATIVE_INFINITY = -POSITIVE_INFINITY;
     public static final float NaN = 0f / 0f;

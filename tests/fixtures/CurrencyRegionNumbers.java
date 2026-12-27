@@ -36,6 +36,8 @@ public class CurrencyRegionNumbers {
                     () -> new DecimalFormatSymbols(locale).getDecimalSeparator());
             show(kind, region + " scanner", locale,
                     () -> new Scanner("1,234.5").useLocale(locale).nextDouble());
+            show(kind, region + " exponent", locale,
+                    () -> new DecimalFormat("0.0E0", new DecimalFormatSymbols(locale)).format(12345));
             if (dollar.contains(" " + region + " ")) {
                 show("N", region + " selected symbol", locale,
                         () -> new DecimalFormatSymbols(locale).getCurrencySymbol());

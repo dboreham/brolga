@@ -20,11 +20,13 @@ pub const RUNTIME_GLUE_PACKAGE: &str = "brolga/internal/";
 /// where the class was read from: the JVM refuses a program class in `java.*` with a
 /// `SecurityException`. The glue package is reserved by this compiler. The JVM would accept a
 /// program class there, but here it is treated as glue: hidden from traces, and shadowed by a
-/// library class of the same name. Do not add `javax/`, `jdk/`, `sun/` or `com/sun/`: programs
-/// may define classes there, and theirs are program frames. A library class in a new package
+/// library class of the same name. `com/sun/net/httpserver/` is the JDK module `jdk.httpserver`,
+/// which hides a class path's class of that package on a JVM too. Do not add `javax/`, `jdk/`,
+/// `sun/` or all of `com/sun/`: programs may define classes there, and theirs are program frames.
+/// A library class in a new package
 /// needs the package here, and `library_classes_are_in_library_packages` fails until it is
 /// added.
-pub const LIBRARY_PACKAGES: &[&str] = &["java/", RUNTIME_GLUE_PACKAGE];
+pub const LIBRARY_PACKAGES: &[&str] = &["java/", "com/sun/net/httpserver/", RUNTIME_GLUE_PACKAGE];
 
 /// True if `class` (internal form) is a class of our standard library (see [`LIBRARY_PACKAGES`]).
 pub fn is_library_class(class: &str) -> bool {

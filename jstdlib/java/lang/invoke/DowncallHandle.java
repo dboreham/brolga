@@ -14,15 +14,19 @@ import java.lang.foreign.MemorySegment;
 class DowncallHandle extends MethodHandle {
     /** The descriptor of the type, interned, so that a call site compares references. */
     private final String key;
-    /** The function, or null when each call passes it as the first argument. */
+    /** The function, or {@link MemorySegment#NULL} when each call passes it as the first argument. */
     private final Region function;
+    private final boolean passed;
     /** The layout of a returned address, or null when the result is not one. */
     private final AddressLayout returned;
 
     DowncallHandle(MethodType type, Region function, AddressLayout returned) {
         super(type);
         this.key = type.descriptorString();
-        this.function = function;
+        // Chosen first: a store after a branch in the constructor would make the field look mutable.
+        Region held = function == null ? (Region) MemorySegment.NULL : function;
+        this.function = held;
+        this.passed = function == null;
         this.returned = returned;
     }
 
@@ -64,10 +68,13 @@ class DowncallHandle extends MethodHandle {
     /** Whether a call passes the function as its first argument. */
     @Inline
     public boolean takesFunction() {
-        return function == null;
+        return passed;
     }
 
-    /** The function's address, for a handle that holds it, after checking that it is still usable. */
+    /**
+     * The function's address, after checking that it is still usable. A call site asks every
+     * handle, and one that takes the function as an argument answers 0.
+     */
     @Inline
     public long function() {
         return Region.argument(function);
@@ -84,18 +91,17 @@ class DowncallHandle extends MethodHandle {
         Region.release(function);
     }
 
-    /** The function's address from a call's first argument. */
+    /** Refuses a call's first argument as the function when it is null or at address 0. */
     @Inline
-    public static long passedFunction(MemorySegment passed) {
+    public static void requireSymbol(MemorySegment passed) {
         if (passed.address() == 0) {
             throw NativeLinker.nullSymbol(passed);
         }
-        return Region.argument(passed);
     }
 
     @Override
     protected MethodHandle __jrtBound(Object x) {
-        if (function != null || type().parameterCount() == 0 || type().parameterType(0) != MemorySegment.class) {
+        if (!passed || type().parameterCount() == 0 || type().parameterType(0) != MemorySegment.class) {
             throw unbindable();
         }
         return new BoundDowncallHandle(type().dropParameterTypes(0, 1), (MemorySegment) x, returned);

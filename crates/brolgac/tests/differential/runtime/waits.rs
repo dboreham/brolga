@@ -264,7 +264,7 @@ fn signal_just_before_waits(program: &WaitWindow, waits: &[(&str, &str)]) {
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
-    ignore = "needs a macOS port: sockets are supported on Linux only"
+    ignore = "needs a macOS port: the peer is an `LD_PRELOAD` shim around `recv`, `accept4` and `send`"
 )]
 fn what_reaches_a_socket_between_a_try_and_a_wait_is_not_lost() {
     let program = WaitWindow::of("SocketWindow");
@@ -1460,4 +1460,59 @@ fn a_pending_signal_at_exit_or_halt_ends_the_program_as_on_openjdk() {
             join_rethrowing(run);
         }
     });
+}
+
+/// Every `Console` method that takes a format prints dates on a terminal as on the JVM.
+#[test]
+fn console_format_methods_format_dates_as_on_openjdk() {
+    let fixture = ModalFixture::new("FormatDateConsole");
+    let expected = converse_typed_ahead(fixture.command(None, "", &[]), true);
+    assert!(expected.contains("2001-09-09"), "{expected:?}");
+    for build in fixture.compiled(false) {
+        let command = fixture.command(Some(build), "", &[]);
+        assert_eq!(converse_typed_ahead(command, false), expected);
+    }
+}
+
+/// All that appears on a terminal on which twelve lines were typed before the program started.
+fn converse_typed_ahead(mut command: Command, jvm: bool) -> String {
+    let (controller, terminal) = open_terminal();
+    let mut controller = fs::File::from(controller);
+    controller
+        .write_all("typed\n".repeat(12).as_bytes())
+        .expect("type");
+    let shared = |file: &OwnedFd| Stdio::from(file.try_clone().expect("share the terminal"));
+    command
+        .env("LC_ALL", "C.UTF-8")
+        .env("TZ", "UTC")
+        .stdin(shared(&terminal))
+        .stdout(shared(&terminal))
+        .stderr(shared(&terminal));
+    drop(terminal);
+    dies_with_test(&mut command);
+    // Each arm drops its command once the program runs: the terminal hangs up only once nobody
+    // holds the program's side.
+    if jvm {
+        let mut command = oracle::Java::wrap(command);
+        let child = command.spawn().expect("failed to run java");
+        drop(command);
+        let screen = Screen::new(controller).rest();
+        assert!(
+            child
+                .wait_or_hang()
+                .expect("java")
+                .is_ok_and(|status| status.success()),
+            "{screen}"
+        );
+        screen
+    } else {
+        let mut child = command.spawn().expect("failed to run the program");
+        drop(command);
+        let screen = Screen::new(controller).rest();
+        assert!(
+            child.wait().expect("the program ends").success(),
+            "{screen}"
+        );
+        screen
+    }
 }

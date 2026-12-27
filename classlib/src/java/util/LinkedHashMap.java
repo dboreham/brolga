@@ -24,6 +24,13 @@ import java.util.function.BiFunction;
 
 public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K, V> {
     private boolean accessOrder;
+    // The end that putFirst or putLast asks for. There is one setting for the map: each call sets
+    // it and leaves none behind, also inside another, and a clone copies it (fixture
+    // LinkedHashMapPlacement).
+    private static final byte NO_END = 0;
+    private static final byte FIRST_END = 1;
+    private static final byte LAST_END = 2;
+    private transient byte placement;
 
     transient LinkedHashMapEntry<K, V> head;
     transient LinkedHashMapEntry<K, V> tail;
@@ -118,7 +125,9 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
         if (entry == null) {
             return defaultValue;
         }
-        entryUsed(entry);
+        if (accessOrder) {
+            entryUsed(entry);
+        }
         return entry.value;
     }
 
@@ -133,19 +142,32 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
         // A clone still holds the original's ends when its first entry arrives.
         if (elementCount == 0) {
             head = entry;
+            tail = entry;
+        } else if (placement == FIRST_END) {
+            head.chainBackward = entry;
+            entry.chainForward = head;
+            head = entry;
         } else {
             tail.chainForward = entry;
             entry.chainBackward = tail;
+            tail = entry;
         }
-        tail = entry;
         return entry;
     }
 
     /** In access order, moving an entry to the end is a structural modification, as documented. */
     @Override
     void entryUsed(HashEntry<K, V> entry) {
-        if (accessOrder && entry != tail && (indexes == null || holds(entry))) {
-            linkEntry((LinkedHashMapEntry<K, V>) entry, false);
+        if (placement == FIRST_END) {
+            move(entry, true);
+        } else if (placement == LAST_END || accessOrder) {
+            move(entry, false);
+        }
+    }
+
+    private void move(HashEntry<K, V> entry, boolean first) {
+        if (entry != (first ? head : tail) && (indexes == null || holds(entry))) {
+            linkEntry((LinkedHashMapEntry<K, V>) entry, first);
         }
     }
 
@@ -250,7 +272,7 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
 
     @Override
     public Set<Entry<K, V>> entrySet() {
-        return new LinkedHashMapEntrySet<>(this, false);
+        return sequencedEntrySet();
     }
 
     @Override
@@ -327,31 +349,14 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements SequencedMap<K
         return putAtEnd(k, v, false);
     }
 
-    // Puts the mapping, then moves its entry to the requested end before offering the eldest.
-    @SuppressWarnings("unchecked")
+    // Calls put(), as on the JVM. What is put or used meanwhile goes to the requested end.
     private V putAtEnd(K k, V v, boolean first) {
-        ensureTable();
-        int hash = hashOf(k);
-        HashEntry<K, V>[] table = elementData;
-        int changes = modCount;
-        var entry = (LinkedHashMapEntry<K, V>) find(k, hash);
-        // As in putImpl(), a miss counts only if equals() left the map alone.
-        if (entry == null && (table != elementData || changes != modCount)) {
-            entry = (LinkedHashMapEntry<K, V>) findAfterChange(k, hash);
+        placement = first ? FIRST_END : LAST_END;
+        try {
+            return put(k, v);
+        } finally {
+            placement = NO_END;
         }
-        boolean added = entry == null;
-        if (added) {
-            entry = (LinkedHashMapEntry<K, V>) appendAfterMiss(k, hash);
-        }
-        V old = entry.value;
-        entry.value = v;
-        if (entry != (first ? head : tail) && (indexes == null || holds(entry))) {
-            linkEntry(entry, first);
-        }
-        if (added) {
-            entryAdded();
-        }
-        return old;
     }
 
     @Override

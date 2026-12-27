@@ -79,6 +79,9 @@ pub(crate) trait Platform: Sync {
     /// The system's name, when the runtime has no sockets on it.
     fn without_sockets(&self) -> Option<&'static str>;
 
+    /// Whether `java.io.File` gives names in Unicode Normalization Form C there.
+    fn composes_file_names(&self) -> bool;
+
     /// The name of the section of a binary that holds its settings record.
     fn settings_section(&self) -> &'static str;
 
@@ -113,8 +116,8 @@ pub(crate) trait Platform: Sync {
         listing: &Path,
     ) -> Result<Vec<String>, CompilerError>;
 
-    /// What to install when `cc` cannot be started.
-    fn missing_linker(&self) -> &'static str;
+    /// Why `cc` could not be started, and what to install.
+    fn linker_not_started(&self, error: &io::Error) -> CompilerError;
 
     /// The output of a failed link, led by what to install when something is missing.
     fn explain_link_failure(&self, printed: &str) -> String;

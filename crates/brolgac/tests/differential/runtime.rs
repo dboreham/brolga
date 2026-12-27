@@ -13,16 +13,18 @@ use tempfile::TempDir;
 
 use super::common::{
     CachedJavac, Compiled, Invocation, IrText, apply_trace_rule, assert_class_dir_parity_all_modes,
-    assert_class_dir_parity_in, assert_differential_parity, assert_differential_parity_with_opts,
-    assert_fixture_merged_streams_parity, assert_fixture_parity_all_modes,
-    assert_fixture_parity_keeping_ir, assert_multi_source_differential_parity_with_env,
-    assert_same_output, build_fixture_natively, classes_with_stdlib, collect_files_with_ext,
-    compile_java_stages, compile_program_to_executable_with_options,
-    compile_program_to_executable_with_opts, copy_dir, dies_with_test, extract_func_ir, fixture,
-    fixtures_dir, java_classpath, javac_command, javac_sources_dir, javac_with_stdlib,
-    join_rethrowing, macos_waits_staticlib, optimizer_runs, run_fixture_natively, run_tool,
-    runtime_staticlib, spawn_in_test, stdlib_classes, test_build, under_asan, under_gc_stress,
-    workspace_root,
+    assert_class_dir_parity_in, assert_class_dir_parity_in_with, assert_differential_parity,
+    assert_differential_parity_with_opts, assert_fixture_merged_streams_parity,
+    assert_fixture_parity_all_modes, assert_fixture_parity_keeping_ir,
+    assert_multi_source_differential_parity_with_env, assert_native_output_all_modes,
+    assert_native_output_all_modes_with, assert_same_output, build_fixture_natively,
+    classes_with_stdlib, collect_files_with_ext, compile_java_stages,
+    compile_program_to_executable_with_options, compile_program_to_executable_with_opts, copy_dir,
+    dies_with_test, extract_func_ir, fixture, fixtures_dir, java_classpath, javac_class_dir,
+    javac_command, javac_sources_dir, javac_with_stdlib, jit_arguments, join_rethrowing,
+    macos_waits_staticlib, optimizer_runs, run_fixture_natively, run_fixture_natively_with,
+    run_tool, runtime_staticlib, spawn_in_test, stdlib_classes, test_build, under_asan,
+    under_gc_stress, workspace_root,
 };
 use crate::{
     oracle,
@@ -40,6 +42,132 @@ mod references;
 mod tasks;
 #[path = "runtime/waits.rs"]
 mod waits;
+#[path = "runtime/weak_hash_map.rs"]
+mod weak_hash_map;
+
+#[test]
+fn heap_phases_reuse_memory_and_match_the_jvm() {
+    let budget = if under_gc_stress() {
+        "131072"
+    } else {
+        "41943040"
+    };
+    assert_fixture_parity_all_modes("HeapPhases", &[("HEAP_PHASE_BYTES", budget)]);
+}
+
+/// The issue's baseline used roughly 600 MiB. Include arrays, their lists, size-class slack,
+/// retained spares and process overhead, and require less than half that peak on Linux.
+#[test]
+fn heap_phases_peak_resident_memory_stays_below_300_mib() {
+    if !on_linux("Linux only: GNU time reports peak resident memory on Linux")
+        || under_gc_stress()
+        || under_asan()
+    {
+        return;
+    }
+    let (dir, exe) = build_fixture_natively("HeapPhases");
+    let peak = dir.path().join("peak-kib");
+    let output = Command::new("/usr/bin/time")
+        .args(["-f", "%M", "-o"])
+        .arg(&peak)
+        .arg(&exe)
+        .env("BROLGA_MAX_HEAP", "128m")
+        .test_output("HeapPhases peak memory");
+    assert!(output.status.success(), "{output:?}");
+    let kib: usize = fs::read_to_string(peak)
+        .expect("GNU time wrote peak RSS")
+        .trim()
+        .parse()
+        .expect("peak RSS is KiB");
+    assert!(kib < 300 * 1024, "peak RSS {kib} KiB exceeds 300 MiB");
+}
+
+/// Large arrays that a program has dropped are not resident beside a heap at its maximum, whatever
+/// their sizes. macOS's C library keeps them.
+#[test]
+fn dropped_arrays_of_many_sizes_stay_within_the_heap_maximum() {
+    stays_below_250_mib("LargeArraysOfManySizes", &[("BROLGA_MAX_HEAP", "200m")]);
+}
+
+/// The same for the memory of closed arenas, which no maximum covers.
+#[test]
+fn closed_arenas_of_many_sizes_leave_no_memory_behind() {
+    stays_below_250_mib("LargeArenasOfManySizes", &[]);
+}
+
+/// A block goes back the way it came, whatever was opened and closed around it.
+#[test]
+fn arenas_closed_out_of_order_keep_the_blocks_of_the_others() {
+    assert_fixture_parity_all_modes("ArenasClosedOutOfOrder", &[]);
+}
+
+/// Compares `class_name` with the JVM and holds the built program's peak memory to 250 MiB.
+fn stays_below_250_mib(class_name: &str, env: &[(&str, &str)]) {
+    use test_program::{RunLimits, run_with_limits};
+
+    assert_fixture_parity_all_modes(class_name, env);
+    if under_asan() {
+        // It holds freed blocks back to find a late use.
+        return;
+    }
+    let (_dir, exe) = build_fixture_natively(class_name);
+    let mut command = Command::new(&exe);
+    command.envs(env.iter().copied());
+    let limits = RunLimits {
+        memory_mib: 250,
+        ..RunLimits::for_command(&command)
+    };
+    let output = run_with_limits(&mut command, class_name, Stdio::null(), limits)
+        .unwrap_or_else(|exceeded| panic!("{exceeded}"));
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// `BROLGA_GC_PAUSE_REPORT` names a file that gets the pause summary, both when `main` returns and
+/// on `System.exit`, and the program's output is the same with it.
+#[test]
+fn pause_times_are_written_at_exit_when_asked_for() {
+    let (workdir, binaries) = javac_with_stdlib(&[fixture("PauseReport.java")]);
+    let exe = workdir.path().join("PauseReport");
+    compile_program_to_executable_with_options(
+        &binaries,
+        "PauseReport",
+        runtime_staticlib(),
+        &exe,
+        OptConfig::all_enabled(),
+        ProgramSettings::default(),
+    )
+    .expect("brolgac compilation failed");
+    for (name, args) in [("returned", &[][..]), ("exited", &["exit"][..])] {
+        let report = workdir.path().join(name);
+        let out = Command::new(&exe)
+            .args(args)
+            .env("BROLGA_GC_PAUSE_REPORT", &report)
+            .test_output_with_clean_environment("PauseReport");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+        let written = fs::read_to_string(&report).expect("the runtime writes the report at exit");
+        let fields: Vec<(&str, u64)> = written
+            .lines()
+            .map(|line| {
+                let (key, value) = line
+                    .split_once(' ')
+                    .expect("a line holds a key and a value");
+                (key, value.parse().expect("the value is a number"))
+            })
+            .collect();
+        let [
+            ("collections", collections),
+            ("longest_ns", longest),
+            ("p999_ns", p999),
+        ] = fields[..]
+        else {
+            panic!("unexpected report: {written}");
+        };
+        assert!(collections >= 5, "{written}");
+        assert!(longest > 0 && p999 == longest, "{written}");
+    }
+}
 
 /// Identity hashes are positive, mostly distinct, fixed for an object's life and new for a new
 /// object, and their low bits are not an address's.
@@ -433,6 +561,14 @@ fn assert_fixture_parity_with_settings(
     class_name: &str,
     settings: ProgramSettings,
 ) -> (CompileArtifacts, CompileArtifacts) {
+    assert_fixture_parity_with_jvm_options(class_name, settings, &[])
+}
+
+fn assert_fixture_parity_with_jvm_options(
+    class_name: &str,
+    settings: ProgramSettings,
+    jvm_options: &[&str],
+) -> (CompileArtifacts, CompileArtifacts) {
     let workdir = TempDir::new().expect("failed to create temp dir");
     compile_java_stages(
         &[vec![fixtures_dir().join(format!("{class_name}.java"))]],
@@ -441,7 +577,10 @@ fn assert_fixture_parity_with_settings(
     assert_class_dir_parity_in(
         workdir.path(),
         class_name,
-        &[Invocation::default()],
+        &[Invocation {
+            jvm_options,
+            ..Default::default()
+        }],
         settings,
         None,
         IrText::Drop,
@@ -718,6 +857,182 @@ fn out_of_memory_error_matches_openjdk() {
     assert_fixture_parity_with_settings("HeapLimit", settings);
 }
 
+/// Ordinary objects cannot consume reclaimed error slots or large trace backing.
+#[test]
+fn repeated_full_heap_errors_keep_their_reserve_private() {
+    for name in [
+        "ReserveProgress",
+        "ReserveLargeProgress",
+        "ReserveKeptErrors",
+    ] {
+        let mib = if under_gc_stress() && name != "ReserveKeptErrors" {
+            3
+        } else {
+            8
+        };
+        // G1 can fail outside the caught operation on a full small heap. Use the serial
+        // collector as in the address-space-refusal comparison.
+        assert_fixture_parity_with_jvm_options(
+            name,
+            ProgramSettings {
+                limits: Limits {
+                    max_heap: Some(mib << 20),
+                    stack_size: None,
+                },
+                ..Default::default()
+            },
+            &["-XX:+UseSerialGC"],
+        );
+    }
+}
+
+/// Error reporting on a full heap depends on whether the filler stays reachable after unwind.
+#[test]
+fn full_heap_error_traces_match_openjdk_with_and_without_retained_filler() {
+    fn compare(
+        run: &Invocation<'_>,
+        what: &str,
+        actual: &std::process::Output,
+        jvm: &std::process::Output,
+    ) {
+        assert_eq!(
+            actual.status.code(),
+            jvm.status.code(),
+            "{what}: exit status"
+        );
+        assert_eq!(actual.stdout, jvm.stdout, "{what}: stdout");
+        if run.args == ["0"] {
+            // A mapped cap can leave a free slot for the prefix before the handler runs out of
+            // memory. Permit only that prefix before the JVM's exact fatal line, with no frames.
+            assert_eq!(
+                jvm.stderr
+                    .split(|&byte| byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                    .count(),
+                1,
+                "{what}: the retained filler prevents a trace"
+            );
+            let stderr = actual
+                .stderr
+                .strip_prefix(b"Exception in thread \"main\" ")
+                .unwrap_or(&actual.stderr);
+            assert_eq!(stderr, jvm.stderr, "{what}: retained-filler diagnostic");
+        } else {
+            let frames = String::from_utf8_lossy(&jvm.stderr)
+                .lines()
+                .filter(|line| line.starts_with("\tat FullTrace."))
+                .count();
+            assert!(
+                frames > 0,
+                "{what}: the released filler permits the full captured trace"
+            );
+            assert_eq!(actual.stderr, jvm.stderr, "{what}: full trace");
+        }
+    }
+    let workdir = TempDir::new().expect("a fixture directory can be made");
+    compile_java_stages(&[vec![fixture("FullTrace.java")]], workdir.path());
+    // Stress visits the whole list at every allocation. Bound the quadratic walk while still
+    // filling the heap; the regular runs cover both limits from the reserve study.
+    let limits = if under_gc_stress() {
+        &[4usize][..]
+    } else {
+        &[16, 32][..]
+    };
+    for &mib in limits {
+        assert_class_dir_parity_in_with(
+            workdir.path(),
+            "FullTrace",
+            &[
+                Invocation {
+                    args: &["0"],
+                    ..Default::default()
+                },
+                Invocation {
+                    args: &["1"],
+                    ..Default::default()
+                },
+            ],
+            ProgramSettings {
+                limits: Limits {
+                    max_heap: Some(mib << 20),
+                    stack_size: None,
+                },
+                ..Default::default()
+            },
+            None,
+            IrText::Drop,
+            compare,
+        );
+    }
+}
+
+/// Capturing the capped trace under allocation failure and printing it after releasing filler.
+#[test]
+fn a_full_heap_captures_and_prints_a_capped_trace() {
+    let workdir = TempDir::new().expect("a fixture directory can be made");
+    compile_java_stages(&[vec![fixture("FullHeapTrace.java")]], workdir.path());
+    let limits = if under_gc_stress() {
+        &[4usize][..]
+    } else {
+        &[16, 32][..]
+    };
+    for &mib in limits {
+        assert_class_dir_parity_in_with(
+            workdir.path(),
+            "FullHeapTrace",
+            &[Invocation {
+                args: &["1024"],
+                ..Default::default()
+            }],
+            ProgramSettings {
+                limits: Limits {
+                    max_heap: Some(mib << 20),
+                    stack_size: None,
+                },
+                ..Default::default()
+            },
+            None,
+            IrText::Drop,
+            |_, what, actual, jvm| {
+                // OpenJDK's emergency OOME has 32 frames here. Its depth is unspecified;
+                // the native reserve must still support its complete 1,024-frame runtime cap.
+                assert_eq!(actual.status.code(), jvm.status.code(), "{what}: status");
+                assert_eq!(actual.stdout, jvm.stdout, "{what}: stdout");
+                let native_text = String::from_utf8_lossy(&actual.stderr);
+                let oracle_text = String::from_utf8_lossy(&jvm.stderr);
+                let native: Vec<_> = native_text.lines().collect();
+                let oracle: Vec<_> = oracle_text.lines().collect();
+                assert!(
+                    !oracle.is_empty() && !native.is_empty(),
+                    "{what}: diagnostic"
+                );
+                assert_eq!(native[0], oracle[0], "{what}: error description");
+                assert_eq!(brolga_rt::stack_trace::MAX_STACK_TRACE_DEPTH, 1024);
+                assert_eq!(
+                    native.len() - 1,
+                    brolga_rt::stack_trace::MAX_STACK_TRACE_DEPTH,
+                    "{what}: native trace depth"
+                );
+                assert!(
+                    native[1..]
+                        .iter()
+                        .all(|line| line.starts_with("\tat FullHeapTrace.deep(")),
+                    "{what}: only the captured application frames"
+                );
+                assert!(
+                    oracle.len() <= native.len(),
+                    "{what}: native trace covers the oracle"
+                );
+                assert_eq!(
+                    &native[..oracle.len()],
+                    oracle.as_slice(),
+                    "{what}: every JVM frame matches"
+                );
+            },
+        );
+    }
+}
+
 /// An array longer than the JVM allows throws `OutOfMemoryError` naming the size limit, ahead of
 /// the heap check, for every element type and through every way to allocate one.
 #[test]
@@ -746,8 +1061,38 @@ fn runtime_memory_matches_openjdk() {
     assert_fixture_parity_with_settings("RuntimeMemory", ProgramSettings::default());
 }
 
-/// `maxMemory` is the limit in force: the environment's, else the program's, else the
-/// machine's physical memory.
+/// Finite backing budgets cover scalar/array/string/native owners and a task's first allocation.
+#[test]
+fn finite_heap_allocation_paths_match_openjdk() {
+    for mib in [16, 32] {
+        assert_fixture_parity_with_settings(
+            "MappedHeapPaths",
+            ProgramSettings {
+                limits: Limits {
+                    max_heap: Some(mib << 20),
+                    stack_size: None,
+                },
+                ..Default::default()
+            },
+        );
+    }
+}
+
+/// The tightest `memory.max` of this process's cgroups, which also holds for the programs it runs.
+fn container_memory_limit() -> Option<i64> {
+    let groups = fs::read_to_string("/proc/self/cgroup").ok()?;
+    let own = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
+    Path::new(own)
+        .ancestors()
+        .filter_map(|group| {
+            let file = Path::new("/sys/fs/cgroup").join(group).join("memory.max");
+            fs::read_to_string(file).ok()?.trim().parse().ok()
+        })
+        .min()
+}
+
+/// `maxMemory` is the limit in force: the environment's, else the program's, else what a
+/// container leaves the heap, else the machine's physical memory.
 #[test]
 fn runtime_max_memory_is_the_limit_in_force() {
     let physical = on_linux("needs a macOS port: physical memory is read from `/proc/meminfo`")
@@ -761,6 +1106,10 @@ fn runtime_max_memory_is_the_limit_in_force() {
                 .parse::<i64>()
                 .expect("a number")
                 * 1024
+        })
+        .map(|physical| match container_memory_limit() {
+            Some(limit) if limit < physical => limit - (16 << 20) - limit / 10,
+            _ => physical,
         });
     let (workdir, binaries) = javac_with_stdlib(&[fixture("RuntimeMemory.java")]);
     for (compiled, runs) in [
@@ -1107,9 +1456,25 @@ fn limit_settings_follow_the_environment() {
     assert!(out.ends_with("depth 20000\n"), "{out}");
 
     let startup = |what: &str| format!("Error occurred during initialization\n{what}\n");
+    let (status, out, diagnostic) = run(&[("BROLGA_MAX_HEAP", "1")]);
+    assert_eq!((status, out.as_str()), (Some(1), ""));
+    let minimum = diagnostic
+        .strip_prefix("Error occurred during initialization\nToo small maximum heap: minimum is ")
+        .and_then(|text| text.strip_suffix(" bytes\n"))
+        .expect("startup names the minimum heap")
+        .parse::<usize>()
+        .expect("a byte count");
+    assert_eq!(minimum % (1 << 20), 0);
+    assert!(minimum >= 3 << 20);
+    for size in [minimum - 1, minimum / 2] {
+        assert_eq!(
+            run(&[("BROLGA_MAX_HEAP", &size.to_string())]),
+            (Some(1), String::new(), diagnostic.clone())
+        );
+    }
     assert_eq!(
-        run(&[("BROLGA_MAX_HEAP", "1")]),
-        (Some(1), String::new(), startup("Too small maximum heap"))
+        run(&[("BROLGA_MAX_HEAP", &minimum.to_string())]),
+        (Some(0), fails.to_owned(), String::new())
     );
     assert_eq!(
         run(&[("BROLGA_STACK_SIZE", "1")]),
@@ -1540,6 +1905,33 @@ fn system_allocator_refusal_throws_as_on_the_jvm() {
     assert_parity_under_address_limit("SystemMemoryLimit");
 }
 
+/// Private slots stay private with no heap maximum when the system refuses backing.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a macOS port: refused backing requires an address-space limit"
+)]
+fn repeated_errors_keep_their_reserve_private_under_system_refusal() {
+    assert_parity_under_address_limit("ReserveProgress");
+}
+
+/// Every implicit check and failed-initialization reuse remains catchable on a full finite heap.
+#[test]
+fn implicit_errors_on_a_full_finite_heap_match_openjdk() {
+    let mib = if under_gc_stress() { 4 } else { 16 };
+    assert_fixture_parity_with_jvm_options(
+        "SystemMemoryLimit",
+        ProgramSettings {
+            limits: Limits {
+                max_heap: Some(mib << 20),
+                stack_size: None,
+            },
+            ..Default::default()
+        },
+        &["-XX:+UseSerialGC"],
+    );
+}
+
 /// The runtime's own buffers (number and name formatting, string building, case mapping,
 /// interning) under the same limit. Whichever allocation the limit refuses first, the heap's or a
 /// buffer's, the program sees `OutOfMemoryError` and goes on, where Rust's allocation-failure
@@ -1890,15 +2282,7 @@ impl ModalFixture {
             .expect("brolgac compilation failed");
             (label, exe)
         });
-        let stdlib = classes.path().join("jstdlib");
-        fs::create_dir_all(&stdlib).expect("failed to create jstdlib dir");
-        let mut jit_inputs = Vec::new();
-        for (idx, bytes) in stdlib_classes().iter().enumerate() {
-            let p = stdlib.join(format!("stdlib_{idx}.class"));
-            fs::write(&p, bytes).expect("failed to write jstdlib .class file");
-            jit_inputs.push(p);
-        }
-        jit_inputs.extend(app_classes);
+        let jit_inputs = jit_arguments(app_classes);
         Self {
             class,
             waits,
@@ -2043,6 +2427,50 @@ fn shutdown_hooks_match_openjdk() {
             join_rethrowing(run);
         }
     });
+}
+
+/// Logging closes its handlers at every end of a program but `halt`.
+#[test]
+fn a_handler_first_added_by_a_hook_is_closed() {
+    let out = run_fixture_natively("LoggingShutdownLateAdd", &[], &[]);
+    let mut lines: Vec<&str> = out.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        ["closed", "main done", "published during shutdown"],
+        "{out}"
+    );
+}
+
+#[test]
+fn logging_closes_its_handlers_at_the_end_like_openjdk() {
+    let fixture = ModalFixture::new("LoggingShutdown");
+    // Which logger comes first is open, so the lines are compared sorted.
+    let sorted = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.sort_unstable();
+        lines.join("\n")
+    };
+    for mode in ["return", "exit", "uncaught", "halt", "signal", "fresh"] {
+        let signalled = [Step::Await("ready"), Step::Signal(libc::SIGTERM)];
+        let steps: &[Step] = if mode == "signal" { &signalled } else { &[] };
+        let run = |how| {
+            let cmd = fixture.command(how, mode, &[]);
+            let what = how.map_or_else(
+                || format!("LoggingShutdown {mode} on the JVM"),
+                |how| fixture.what(how, mode),
+            );
+            let mut output = signalled_process(cmd, steps, &what);
+            output.stdout = sorted(&output.stdout).into_bytes();
+            output
+        };
+        let jvm = run(None);
+        for how in fixture.compiled(mode == "return") {
+            assert_same_output(&fixture.what(how, mode), &run(Some(how)), &jvm);
+        }
+    }
+    assert_fixture_parity_all_modes("LoggingShutdownThreads", &[]);
 }
 
 /// A file that waits for deletion is still deleted at a signal once every hook has been removed.
@@ -2586,7 +3014,7 @@ fn allow_preload(cmd: &mut Command) {
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
-    ignore = "needs a macOS port: sockets are refused there"
+    ignore = "needs a macOS port: the resolver is stood in for with `LD_PRELOAD`"
 )]
 fn a_lookup_that_never_returns_holds_up_nothing() {
     let fixture = ModalFixture::new("SocketStuck");
@@ -2912,8 +3340,8 @@ fn hard_open_file_limit() -> u64 {
     files.rlim_max
 }
 
-/// Runs `OpenFileLimit`, which opens up to `wanted` files and prints its limits, as the shell
-/// script `limits` starts it, on the JVM and compiled, and compares them. `premise` is how the
+/// Runs `fixture`, which opens up to `wanted` files, as the shell script `limits` starts it, on the
+/// JVM and compiled, and compares them. `premise` is how the
 /// JVM's output must begin, or the limits test nothing.
 fn assert_open_files_parity(fixture: &ModalFixture, limits: &str, wanted: u64, premise: &str) {
     let start = ["sh", "-c", limits];
@@ -2952,9 +3380,6 @@ fn a_low_soft_limit_on_open_files_is_raised_as_on_openjdk() {
 /// The raised limit counts for sockets too: two descriptors for each connection.
 #[test]
 fn a_program_holds_more_connections_than_the_soft_limit_on_open_files() {
-    if !on_linux("needs a macOS port: sockets are refused there") {
-        return;
-    }
     let wanted = 500.min((hard_open_file_limit() - 100) / 2);
     let fixture = ModalFixture::new("SocketOpenFiles");
     assert_open_files_parity(
@@ -3521,6 +3946,18 @@ fn inheritable_values_stay_per_thread_while_threads_take_turns() {
     assert_fixture_parity_all_modes("InheritConcurrent", &[]);
 }
 
+/// A new thread copies the inheritable values its parent holds, also ones a `childValue` removed,
+/// changed or added on the way, and instances made and dropped beside them change nothing.
+#[test]
+fn a_thread_inherits_what_its_parent_holds_at_each_child_value_call() {
+    assert_fixture_parity_all_modes("InheritListed", &[]);
+}
+
+#[test]
+fn inherited_values_survive_collections_until_the_thread_stores_them() {
+    assert_fixture_parity_all_modes("InheritRoots", &[]);
+}
+
 /// In a program that starts no thread, a shutdown hook takes main's inheritable values at its
 /// construction and starts its other thread locals empty.
 #[test]
@@ -3604,6 +4041,37 @@ fn a_thread_that_joins_main_wakes_when_main_ends() {
 #[test]
 fn a_new_thread_inherits_its_daemon_flag_unless_set() {
     assert_fixture_parity_all_modes("ThreadDaemons", &[]);
+}
+
+/// A timer runs its tasks by time, at a fixed delay or a fixed rate.
+#[test]
+fn a_timer_runs_tasks_by_time_at_a_fixed_delay_or_rate() {
+    assert_fixture_parity_all_modes("TimerTimes", &[]);
+}
+
+/// A timer refuses what the JVM refuses, and `cancel` and `purge` count as there.
+#[test]
+fn a_timer_refuses_cancels_and_purges_as_on_the_jvm() {
+    assert_fixture_parity_all_modes("TimerErrors", &[]);
+}
+
+/// A run cancelled before it is due never happens, and a waiting timer keeps no finished task.
+#[test]
+fn a_timer_drops_cancelled_runs_and_frees_finished_tasks() {
+    assert_fixture_parity_all_modes("TimerCancels", &[]);
+}
+
+/// A timer that only the running `schedule` call refers to still takes the task.
+#[test]
+fn a_timer_stays_reachable_while_it_schedules() {
+    assert_fixture_parity_all_modes("TimerReach", &[]);
+}
+
+/// A timer's thread ends at `cancel`, at a throwing task, or once a dropped timer has no task
+/// left; only a daemon one lets the program end first.
+#[test]
+fn a_timer_thread_ends_as_on_the_jvm() {
+    assert_fixture_parity_all_modes("TimerThread", &[]);
 }
 
 /// Each shutdown hook runs on a thread of its own, so hooks wait for each other; a hook started
@@ -4108,6 +4576,14 @@ fn signals_stop_loops_that_must_poll() {
     ]
     .map(|mode| when_ready(mode, libc::SIGTERM));
     assert_signal_parity(&ModalFixture::new("SignalLoops"), &cases);
+}
+
+/// A loop with a small `if` beside its signal check still stops.
+#[test]
+fn signals_stop_loops_with_a_small_if() {
+    let cases =
+        ["besideBackEdge", "continuing", "nestedThrow"].map(|mode| when_ready(mode, libc::SIGTERM));
+    assert_signal_parity(&ModalFixture::new("IfSelectStops"), &cases);
 }
 
 /// Makes a FIFO in `dir` and returns the setting of `FIFO` that names it.
@@ -5215,6 +5691,27 @@ fn a_relative_user_dir_gives_a_canonical_path_as_on_openjdk() {
     );
 }
 
+/// `file.encoding` and `stdin.encoding` name a charset in any case, and a value outside ASCII
+/// names none.
+#[test]
+fn a_system_property_selects_a_charset_by_any_case_of_its_name() {
+    let launched = Launched::new("CharsetProperties");
+    for name in [
+        "ISO-8859-1",
+        "LATIN1",
+        "l1",
+        "\u{130}SO-8859-1",
+        "I\u{17f}O-8859-1",
+        "nosuch",
+        "COMPAT",
+        "compat",
+        "Compat",
+    ] {
+        let options = format!("-Dfile.encoding={name} -Dstdin.encoding={name}");
+        launched.assert_parity(&[(TOOL_OPTIONS, options.as_str()), ("LC_ALL", "C.UTF-8")]);
+    }
+}
+
 /// The default charset, the temporary folder and the date `Properties.store` writes are the ones
 /// the program started with.
 #[test]
@@ -6303,6 +6800,23 @@ fn a_programs_own_message_digest_behaves_as_on_the_jvm() {
     assert_fixture_parity_all_modes("MessageDigestSubclasses", &[]);
 }
 
+/// `Permission`, `PermissionCollection`, `Guard` and `AccessControlException`.
+#[test]
+fn security_permissions_match_openjdk() {
+    assert_fixture_parity_all_modes("SecurityPermissions", &[]);
+}
+
+#[test]
+fn security_permission_streams_match_openjdk() {
+    assert_fixture_parity_all_modes("SecurityPermissionStreams", &[]);
+}
+
+/// The security properties a program sets itself. No name a JVM presets is read.
+#[test]
+fn security_properties_a_program_sets_match_openjdk() {
+    assert_fixture_parity_all_modes("SecurityProperties", &[]);
+}
+
 /// Loads and stores of every value layout in native memory, and each check in the order a JVM
 /// makes it.
 #[test]
@@ -6501,6 +7015,15 @@ fn c_calls_back_into_java() {
     assert_fixture_parity_all_modes("ForeignUpcalls", &upcall_env());
 }
 
+/// `qsort` with a Java comparator, and callbacks that take and return addresses.
+#[test]
+fn callbacks_take_and_return_addresses() {
+    if !CALLBACKS {
+        return;
+    }
+    assert_fixture_parity_all_modes("ForeignUpcallPointers", &upcall_env());
+}
+
 #[test]
 fn a_handle_bound_to_its_function_is_called_beside_callbacks() {
     if !CALLBACKS {
@@ -6535,7 +7058,7 @@ fn a_shutdown_hook_takes_a_callback() {
 /// time is up, also while another thread could run.
 #[test]
 fn a_callback_waits_for_sockets() {
-    if on_linux("needs a macOS port: sockets are refused there") && CALLBACKS {
+    if CALLBACKS {
         assert_fixture_parity_all_modes("ForeignUpcallSockets", &upcall_env());
     }
 }
@@ -6544,7 +7067,7 @@ fn a_callback_waits_for_sockets() {
 /// another thread's read of the same socket. That one ends by its time limit or with a report.
 #[test]
 fn a_callback_waits_for_a_socket_alone() {
-    if !on_linux("needs a macOS port: sockets are refused there") || !CALLBACKS {
+    if !CALLBACKS {
         return;
     }
     let (folder, program) = build_fixture_natively("ForeignUpcallSockets");
@@ -6600,6 +7123,247 @@ fn a_callback_opens_and_writes_after_a_stop_signal() {
     assert_eq!(output.status.code(), Some(143));
 }
 
+/// Every way a callback ends the program or waits, with and without a hook or a deletion, beside
+/// each kind of other thread, and with stop signals. Decision 0202 says what each does, and none
+/// may hang. A JVM gives a callback's thread an OS thread of its own, so there is none to compare.
+#[test]
+fn a_callback_ends_or_waits_the_same_beside_any_thread() {
+    if !CALLBACKS {
+        return;
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Does {
+        Returns(&'static str),
+        Halts,
+        Exits(i32),
+        NeverFinishes,
+    }
+    use Does::{Exits, Halts, NeverFinishes, Returns};
+    let operations = [
+        ("halt", Halts),
+        ("exit", Exits(3)),
+        ("uncaught", Exits(1)),
+        ("sleep", Returns("waited")),
+        ("yield", Returns("returned")),
+        ("wait", NeverFinishes),
+        ("wait-limit", Returns("waited")),
+        ("park", NeverFinishes),
+        ("park-limit", Returns("returned")),
+        ("park-permit", Returns("in time")),
+        ("join", NeverFinishes),
+        ("join-limit", Returns("waited")),
+        ("monitor", NeverFinishes),
+        ("class-init", NeverFinishes),
+        ("queue", NeverFinishes),
+        ("queue-limit", Returns("null, waited")),
+        ("queue-cleared", Returns("cleared")),
+        ("accept", Returns("accepted")),
+        ("accept-limit", Returns("timed out")),
+        ("socket-read", Returns("timed out")),
+        ("read-nonblocking", Returns("refused")),
+        ("write-nonblocking", Returns("refused")),
+    ];
+    use test_program::{RunLimits, run_with_limits};
+
+    let (folder, program) = build_fixture_natively("ForeignUpcallEnds");
+    let source = fs::read_to_string(fixtures_dir().join("ForeignUpcallEnds.java"))
+        .expect("read the fixture");
+    let line = 1 + source
+        .lines()
+        .position(|line| line.ends_with("// the signal's call"))
+        .expect("the marked line");
+    let stuck = format!(
+        "brolgac: call to C has not returned: \
+         ForeignUpcallEnds.call(ForeignUpcallEnds.java:{line})\n"
+    );
+    let mut cases = Vec::new();
+    for (op, does) in operations {
+        for registered in ["hook", "in-hook", "deletion", "nothing"] {
+            for others in ["none", "sleeps", "io", "waits"] {
+                for signals in ["none", "one", "two"] {
+                    // A signal in a hook changes nothing, as on a JVM.
+                    if registered != "in-hook" || signals == "none" {
+                        cases.push((op, does, registered, others, signals));
+                    }
+                }
+            }
+        }
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let next = AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::new());
+    let run = |at: usize| {
+        let (op, does, registered, others, signals) = cases[at];
+        let file = folder.path().join(format!("deleted-{at}"));
+        fs::write(&file, "x").expect("write the file to delete");
+        let mut command = Command::new(&program);
+        command
+            .envs(upcall_env())
+            .args([op, registered, others, signals])
+            .arg(&file);
+        // The idle limit of this ends a program that hangs.
+        let limits = RunLimits::for_command(&command);
+        let what = format!("{op} {registered} {others} {signals}");
+        // Input that stays open and never comes.
+        let (input, _open) = std::io::pipe().expect("stdin pipe");
+        let out = match run_with_limits(&mut command, &what, input.into(), limits) {
+            Ok(out) => out,
+            Err(limit) => return Some(format!("{what}: {limit}")),
+        };
+
+        let shut_down = registered == "hook" || registered == "in-hook";
+        let signalled = signals != "none";
+        // A signal that nothing defers ends the program as it comes.
+        let at_once = signalled && registered == "nothing";
+        let report = "had to wait for another thread";
+        let mut printed = String::new();
+        if registered == "in-hook" {
+            printed.push_str("hook\n");
+        }
+        printed.push_str("in\n");
+        let (status, said, deleted) = if at_once {
+            (143, "", false)
+        } else {
+            match does {
+                Halts => (4, "", false),
+                NeverFinishes => (1, report, false),
+                Exits(_) if shut_down => (1, report, false),
+                // A signal that came first decides the status.
+                Exits(_) if signalled => (143, "", true),
+                Exits(status) => (status, "", true),
+                Returns(_) if signals == "two" => (143, stuck.as_str(), false),
+                Returns(result) => {
+                    printed.push_str(result);
+                    printed.push('\n');
+                    if registered == "hook" {
+                        printed.push_str("hook\n");
+                    }
+                    let status = if signalled { 143 } else { 0 };
+                    (status, "", registered == "deletion")
+                }
+            }
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let gone = registered == "deletion" && !file.exists();
+        // An exception that leaves a callback prints its trace first.
+        let said_it = if op == "uncaught" && !at_once {
+            stderr.contains("Unrecoverable uncaught exception") && stderr.contains(said)
+        } else if said == report {
+            stderr.contains(report)
+        } else {
+            stderr == said
+        };
+        let right = out.status.code() == Some(status)
+            && stdout == printed
+            && said_it
+            && gone == (deleted && registered == "deletion");
+        (!right).then(|| {
+            format!(
+                "{what}: {:?}, printed {stdout:?}, deleted {gone}, said {stderr:?}; \
+                 expected {status}, {printed:?}, deleted {deleted}, {said:?}",
+                out.status
+            )
+        })
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    if at >= cases.len() {
+                        return;
+                    }
+                    if let Some(failure) = run(at) {
+                        failures.lock().expect("no run panics").push(failure);
+                    }
+                }
+            });
+        }
+    });
+    let mut failures = failures.into_inner().expect("no run panics");
+    failures.sort();
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+/// A callback's read or write that C lets through in part, interrupts, or meets with a descriptor
+/// that no longer blocks fails with an exception, and each byte before that arrives once.
+#[test]
+fn a_callback_reports_a_read_or_write_that_stops_half_way() {
+    if !on_linux("Linux only: C comes before the runtime's calls by LD_PRELOAD") || !CALLBACKS {
+        return;
+    }
+    use test_program::{RunLimits, run_with_limits};
+
+    let library = compile_c_library_with(
+        &fixtures_dir().join("native/callback_io.c"),
+        "callback_io",
+        &["-fomit-frame-pointer", "-ldl"],
+    );
+    let (_folder, program) = build_fixture_natively("ForeignUpcallPartialIo");
+    let mut cases = Vec::new();
+    for socket in ["0", "1"] {
+        cases.push(["read", "0", "0", socket]);
+        for kind in ["0", "1", "2", "3"] {
+            for descriptor in ["0", "1", "2"] {
+                cases.push(["file", descriptor, kind, socket]);
+            }
+            for descriptor in ["1", "2"] {
+                cases.push(["print", descriptor, kind, socket]);
+            }
+        }
+    }
+    let mut failures = Vec::new();
+    for case in cases {
+        let [how, _, kind, _] = case;
+        let what = case.join(" ");
+        let mut command = Command::new(&program);
+        command
+            .env("CALLBACK_IO_LIB", &library)
+            .env("LD_PRELOAD", &library)
+            .args(case);
+        if under_asan() {
+            let options = std::env::var("ASAN_OPTIONS").unwrap_or_default();
+            command.env(
+                "ASAN_OPTIONS",
+                format!("{options}:verify_asan_link_order=0"),
+            );
+        }
+        let limits = RunLimits::for_command(&command);
+        let out = run_with_limits(&mut command, &what, std::process::Stdio::null(), limits)
+            .unwrap_or_else(|limit| panic!("{what}: {limit}"));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        // A small buffer takes what the system lets it. The others stop after 4,096 bytes.
+        let results: &[&str] = match (how, kind) {
+            ("read", _) => &["refused"],
+            (_, "3") => &["refused after 4096", "refused after a part"],
+            _ => &["refused after 4096"],
+        };
+        let signalled = how == "read" || kind == "1";
+        let status = if signalled { 143 } else { 0 };
+        let right = results.iter().any(|result| {
+            // A stop waits for the callback, and may come before what main does after it.
+            stdout == format!("{result}\nreturned\nhook\n")
+                || signalled && stdout == format!("{result}\nhook\n")
+        });
+        if !right || out.status.code() != Some(status) {
+            failures.push(format!(
+                "{what}: {:?}, printed {stdout:?}, said {stderr:?}",
+                out.status
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// `upcallStub` refuses a target that declares exceptions, among its other checks.
 #[test]
 fn checks_before_a_callback_stub_match_openjdk() {
@@ -6616,7 +7380,7 @@ fn a_callback_that_breaks_a_rule_ends_with_a_report() {
     if !CALLBACKS {
         return;
     }
-    let (_folder, program) = build_fixture_natively("ForeignUpcallReports");
+    let (folder, program) = build_fixture_natively("ForeignUpcallReports");
     let cases = [
         (
             "jumped-and-called",
@@ -6645,6 +7409,25 @@ fn a_callback_that_breaks_a_rule_ends_with_a_report() {
             "whose arena has been closed",
         ),
         ("exit", 3, "start", ""),
+        ("exit-on-thread", 3, "start", ""),
+        (
+            "exit-on-thread-with-hook",
+            1,
+            "start",
+            "had to wait for another thread",
+        ),
+        ("halt", 4, "start", ""),
+        // `halt` runs no hook, as on a JVM.
+        ("halt-with-hook", 4, "start", ""),
+        ("halt-on-virtual-with-hook", 4, "start", ""),
+        ("halt-in-hook", 4, "start\nfinally\nend\nhook", ""),
+        // A JVM waits for good here: `exit` never returns once the shutdown has begun.
+        (
+            "exit-in-hook",
+            1,
+            "start\nfinally\nend\nhook",
+            "had to wait for another thread",
+        ),
         (
             "uncaught",
             1,
@@ -6664,6 +7447,13 @@ fn a_callback_that_breaks_a_rule_ends_with_a_report() {
             "start",
             "Unrecoverable uncaught exception encountered",
         ),
+        (
+            "misaligned-argument",
+            1,
+            "start",
+            "IllegalArgumentException: Invalid alignment constraint for address",
+        ),
+        ("null-result", 1, "start", "java.lang.NullPointerException"),
         ("print-throws", 1, "start", ""),
         ("string-throws", 1, "start", ""),
         ("message-throws", 1, "start", ""),
@@ -6732,6 +7522,17 @@ fn a_callback_that_breaks_a_rule_ends_with_a_report() {
         assert_eq!(stdout.trim_end(), printed, "{case}");
         assert!(stderr.contains(report), "{case}: {stderr}");
     }
+    let file = folder.path().join("to-delete");
+    fs::write(&file, "").expect("write the file");
+    let mut command = Command::new(&program);
+    command
+        .envs(upcall_env())
+        .env("UPCALL_CASE", "exit-with-a-deletion")
+        .env("UPCALL_FILE", &file);
+    let out = command.test_output("exit-with-a-deletion");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(!file.exists(), "the file is deleted: {stderr}");
 }
 
 #[test]
@@ -6915,17 +7716,19 @@ fn number_text_and_trigonometry_keep_their_results_after_c_changed_the_settings(
         return;
     }
     let env = [("FOREIGN_FP", fp_library())];
-    assert_eq!(
-        run_fixture_natively("ForeignFpOwn", &env, &[]),
-        "down: 0 of true differ\n\
-         up: 0 of true differ\n\
-         zero: 0 of true differ\n\
-         flush: 0 of true differ\n\
-         a new thread reads 0\n\
-         another reads 0\n\
-         the virtual thread that changed reads 1\n\
-         main reads 0\n"
-    );
+    for opt in [OptConfig::all_enabled(), OptConfig::disabled()] {
+        assert_eq!(
+            run_fixture_natively_with("ForeignFpOwn", opt, &env, &[]),
+            "down: 0 of true differ\n\
+             up: 0 of true differ\n\
+             zero: 0 of true differ\n\
+             flush: 0 of true differ\n\
+             a new thread reads 0\n\
+             another reads 0\n\
+             the virtual thread that changed reads 1\n\
+             main reads 0\n"
+        );
+    }
 }
 
 /// A call to C may write any native memory, has effects every time it is made, and is made where
@@ -6933,6 +7736,28 @@ fn number_text_and_trigonometry_keep_their_results_after_c_changed_the_settings(
 #[test]
 fn the_optimizer_keeps_every_call_to_c() {
     assert_fixture_parity_all_modes("ForeignCallOptimizer", &foreign_env());
+}
+
+/// Loops of calls to C check once what a call cannot change, and still throw at the call a JVM
+/// throws at.
+#[test]
+fn a_loop_of_calls_to_c_throws_where_a_jvm_does() {
+    assert_fixture_parity_all_modes("ForeignCallLoop", &foreign_env());
+}
+
+#[test]
+fn a_loop_of_calls_to_c_sees_what_a_callback_changed() {
+    if !CALLBACKS {
+        return;
+    }
+    let [upcalls] = upcall_env();
+    let [calls] = foreign_env();
+    assert_fixture_parity_all_modes("ForeignUpcallLoop", &[upcalls, calls]);
+}
+
+#[test]
+fn a_loop_of_calls_to_c_sees_an_arena_that_a_shutdown_hook_closed() {
+    assert_fixture_parity_all_modes("ForeignCallHookClose", &foreign_env());
 }
 
 /// How one run of `ForeignCallSignals` is to end.
@@ -6959,7 +7784,7 @@ enum SignalledEnd {
 #[test]
 fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
     use SignalledEnd::{Loading, NamesCall, Status, Waits};
-    use Step::{Await, Input, Kill, Settle, Signal};
+    use Step::{Await, Input, Kill, Signal};
     use libc::{SIGINT, SIGTERM};
 
     if !on_linux("needs a macOS port: the runtime watches for signals in calls to C on Linux") {
@@ -6967,7 +7792,7 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
     }
     let signals = compile_c_library(
         &fixtures_dir().join("native/foreign_signals.c"),
-        "foreignsignals",
+        "foreignsignals_observed",
     );
     let hangs = compile_c_library(
         &fixtures_dir().join("native/foreign_hangs.c"),
@@ -6984,13 +7809,77 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
     };
 
     let returned = "in C\nreturned\nhook\nhook done\n";
-    let twice = || vec![Await("in C"), Signal(SIGINT), Settle, Signal(SIGTERM)];
+    let twice = || {
+        vec![
+            Await("in C"),
+            Signal(SIGINT),
+            Await("handled INT"),
+            Signal(SIGTERM),
+        ]
+    };
     let stuck_in_main = |marker| NamesCall {
         signal: SIGTERM,
         method: "main",
         marker,
     };
     let cases = [
+        (
+            "gcBoth",
+            vec![
+                Await("collecting"),
+                Signal(SIGINT),
+                Await("handled INT"),
+                Signal(SIGTERM),
+                Await("handled TERM"),
+                Input("x"),
+            ],
+            "allocated 32000000\ncollecting\ncollected\nreturned\nhook\nhook done\n",
+            Status(SIGINT),
+        ),
+        (
+            "gcBetween",
+            vec![
+                Await("in C"),
+                Signal(SIGINT),
+                Await("handled INT"),
+                Input("x"),
+                Await("collecting"),
+                Signal(SIGTERM),
+                Await("handled TERM"),
+                Input("y"),
+            ],
+            "allocated 32000000\nin C\ncollecting\ncollected\nreturned\nhook\nhook done\n",
+            Status(SIGINT),
+        ),
+        (
+            "equal",
+            vec![
+                Await("in C"),
+                Signal(SIGINT),
+                Await("handled INT"),
+                Signal(SIGINT),
+            ],
+            "in C\n",
+            NamesCall {
+                signal: SIGINT,
+                method: "main",
+                marker: "// equal in main",
+            },
+        ),
+        (
+            "merged",
+            vec![
+                Await("blocked"),
+                Signal(SIGINT),
+                Signal(SIGINT),
+                Input("x"),
+                Await("handled INT"),
+                Await("in C"),
+                Signal(SIGTERM),
+            ],
+            "blocked\nin C\n",
+            stuck_in_main("// merged in main"),
+        ),
         (
             "unhooked",
             vec![Await("in C"), Signal(SIGINT)],
@@ -6999,13 +7888,18 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
         ),
         (
             "once",
-            vec![Await("in C"), Signal(SIGINT), Settle, Input("x")],
+            vec![
+                Await("in C"),
+                Signal(SIGINT),
+                Await("handled INT"),
+                Input("x"),
+            ],
             returned,
             Status(SIGINT),
         ),
         (
             "stuck",
-            vec![Await("in C"), Signal(SIGINT), Kill],
+            vec![Await("in C"), Signal(SIGINT), Await("handled INT"), Kill],
             "in C\n",
             Waits,
         ),
@@ -7034,12 +7928,12 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
             vec![
                 Await("in C"),
                 Signal(SIGINT),
-                Settle,
+                Await("handled INT"),
                 Input("x"),
                 Await("hook"),
                 Await("in C"),
                 Signal(SIGTERM),
-                Settle,
+                Await("handled TERM"),
                 Input("y"),
             ],
             "in C\nreturned\nhook\nin C\nhook done\n",
@@ -7050,7 +7944,7 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
             vec![
                 Await("in C"),
                 Signal(SIGINT),
-                Settle,
+                Await("handled INT"),
                 Input("x"),
                 Await("hook"),
                 Await("in C"),
@@ -7058,7 +7952,7 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
                 Await("again"),
                 Await("in C"),
                 Signal(SIGINT),
-                Settle,
+                Await("handled INT"),
                 Signal(SIGTERM),
             ],
             "in C\nreturned\nhook\nin C\nagain\nin C\n",
@@ -7085,13 +7979,13 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
             vec![
                 Await("in C"),
                 Signal(SIGINT),
-                Settle,
+                Await("handled INT"),
                 Input("x"),
                 Await("hook"),
                 Signal(SIGINT),
-                Settle,
+                Await("handled INT"),
                 Signal(SIGTERM),
-                Settle,
+                Await("handled TERM"),
                 Input("y"),
             ],
             "in C\nreturned\nhook\nread 121\nhook done\n",
@@ -7100,8 +7994,15 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
         // Two signals while library code runs with no poll.
         (
             "library",
-            vec![Await("sorting"), Signal(SIGINT), Signal(SIGTERM)],
-            "sorting\nsorted 999\nreturned\nhook\nhook done\n",
+            vec![
+                Await("sorting allocation"),
+                Signal(SIGINT),
+                Await("handled INT"),
+                Signal(SIGTERM),
+                Await("handled TERM"),
+                Input("x"),
+            ],
+            "sorting\nsorting allocation\nsorted 999\nreturned\nhook\nhook done\n",
             Status(SIGINT),
         ),
     ];
@@ -7111,11 +8012,23 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
             .env("FOREIGN_HANGS", &hangs);
         cmd
     };
+    for (label, exe) in &fixture.exes {
+        use std::os::unix::process::ExitStatusExt;
+        let mut cmd =
+            with_libraries(fixture.command(Some(Compiled::Binary(label, exe)), "stuck", &[]));
+        cmd.env("LD_PRELOAD", &signals)
+            .env("SIGNAL_BEFORE_MAIN", label);
+        allow_preload(&mut cmd);
+        let ran = cmd.test_output(&format!("stop before runtime setup ({label})"));
+        assert_eq!(ran.status.signal(), Some(SIGTERM), "{ran:?}");
+        assert!(ran.stdout.is_empty() && ran.stderr.is_empty(), "{ran:?}");
+    }
     std::thread::scope(|scope| {
         let runs: Vec<_> = cases
             .iter()
             .map(|(mode, steps, printed, end)| {
                 let (fixture, with_libraries, line_of) = (&fixture, &with_libraries, &line_of);
+                let signals = &signals;
                 scope.spawn(move || {
                     use std::os::unix::process::ExitStatusExt;
 
@@ -7129,12 +8042,19 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
                     let jit = matches!(*mode, "once" | "stuck");
                     for how in fixture.compiled(jit) {
                         let what = fixture.what(how, mode);
-                        let cmd = with_libraries(fixture.command(Some(how), mode, &[]));
+                        let mut cmd = with_libraries(fixture.command(Some(how), mode, &[]));
+                        if mode.starts_with("gc") || *mode == "library" {
+                            cmd.env("LD_PRELOAD", signals);
+                            allow_preload(&mut cmd);
+                        }
                         let (stdout, ran) =
                             test_program::signalled_output(&cmd, &what, |out, input, stop, to| {
                                 follow_steps(out, input, to, stop, steps)
                             });
-                        let stdout = String::from_utf8_lossy(&stdout);
+                        // The observer's delivery acknowledgments are consumed by the steps above.
+                        let stdout = String::from_utf8_lossy(&stdout)
+                            .replace("handled INT\n", "")
+                            .replace("handled TERM\n", "");
                         let stderr = String::from_utf8_lossy(&ran.stderr);
                         assert_eq!(stdout, *printed, "{what}: {stderr}");
                         let (status, said) = match *end {
@@ -7160,6 +8080,176 @@ fn a_later_signal_ends_a_program_whose_call_to_c_has_not_returned() {
                                 assert_eq!(ran.status.signal(), Some(libc::SIGKILL), "{what}");
                                 (None, String::new())
                             }
+                        };
+                        assert_eq!(ran.status.code(), status, "{what}: {stderr}");
+                        assert_eq!(stderr, said, "{what}");
+                    }
+                })
+            })
+            .collect();
+        for run in runs {
+            join_rethrowing(run);
+        }
+    });
+}
+
+/// A stop signal that finds a callback running waits until C has returned, and one that follows
+/// before then ends the program, naming the call. A JVM runs its hooks while C runs, so only the
+/// program without a hook has a JVM to compare with.
+#[test]
+fn a_later_signal_ends_a_program_that_stays_in_a_callback() {
+    use SignalledEnd::{NamesCall, Status, Waits};
+    use Step::{Await, Input, Kill, Settle, Signal};
+    use libc::{SIGINT, SIGTERM};
+
+    if !on_linux("needs a macOS port: the runtime watches for signals in calls to C on Linux")
+        || !CALLBACKS
+    {
+        return;
+    }
+    let env = upcall_env();
+    let source = fs::read_to_string(fixtures_dir().join("ForeignUpcallSignals.java"))
+        .expect("read the fixture");
+    let fixture = ModalFixture::new("ForeignUpcallSignals");
+    let line_of = |marker: &str| {
+        1 + source
+            .lines()
+            .position(|line| line.ends_with(marker))
+            .expect("the fixture marks the call")
+    };
+
+    let started = "in the callback\n";
+    let once = || vec![Await("in the callback"), Signal(SIGINT), Settle, Input("x")];
+    let twice = || {
+        vec![
+            Await("in the callback"),
+            Signal(SIGINT),
+            Settle,
+            Signal(SIGTERM),
+        ]
+    };
+    let stuck = |method, marker| NamesCall {
+        signal: SIGTERM,
+        method,
+        marker,
+    };
+    let cases = [
+        (
+            "unhooked",
+            vec![Await("in the callback"), Signal(SIGINT)],
+            started,
+            Status(SIGINT),
+        ),
+        (
+            "spin",
+            once(),
+            "in the callback\ncallback done Item[key=7, name=kept]\nreturned\nhook\nhook done\n",
+            Status(SIGINT),
+        ),
+        (
+            "read",
+            once(),
+            "in the callback\ncallback done\nreturned\nhook\nhook done\n",
+            Status(SIGINT),
+        ),
+        (
+            "late",
+            once(),
+            "in the callback\ncallback done\nread true\nrefused: Shutdown in progress\n\
+             returned\nhook\nhook done\n",
+            Status(SIGINT),
+        ),
+        (
+            "spin",
+            vec![Await("in the callback"), Signal(SIGINT), Settle, Kill],
+            started,
+            Waits,
+        ),
+        ("spin", twice(), started, stuck("main", "// stuck spinning")),
+        ("read", twice(), started, stuck("main", "// stuck reading")),
+        (
+            "quick",
+            twice(),
+            started,
+            stuck("main", "// stuck between callbacks"),
+        ),
+        ("sleeps", twice(), started, stuck("main", "// stuck asleep")),
+        (
+            "after",
+            twice(),
+            started,
+            stuck("main", "// stuck after the callback"),
+        ),
+        (
+            "nested",
+            twice(),
+            started,
+            stuck("nested", "// stuck in the callback"),
+        ),
+        ("thread", twice(), started, stuck("call", "// through call")),
+        (
+            "virtual",
+            twice(),
+            started,
+            stuck("call", "// through call"),
+        ),
+        // `exit` began this shutdown, so the first signal is the one that waits.
+        (
+            "exit",
+            twice(),
+            "hook\nin the callback\n",
+            stuck("call", "// through call"),
+        ),
+    ];
+
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|(mode, steps, printed, end)| {
+                let (fixture, env, line_of) = (&fixture, &env, &line_of);
+                scope.spawn(move || {
+                    use std::os::unix::process::ExitStatusExt;
+
+                    let with_library = |mut cmd: Command| {
+                        cmd.envs(*env);
+                        cmd
+                    };
+                    if *mode == "unhooked" {
+                        let what = format!("{mode} on the JVM");
+                        let cmd = with_library(fixture.command(None, mode, &[]));
+                        let jvm = signalled_process(cmd, steps, &what);
+                        assert_eq!(String::from_utf8_lossy(&jvm.stdout), *printed, "{what}");
+                        assert_eq!(jvm.status.code(), Some(128 + SIGINT), "{what}");
+                    }
+                    for how in fixture.compiled(*mode == "spin") {
+                        let what = fixture.what(how, mode);
+                        let cmd = with_library(fixture.command(Some(how), mode, &[]));
+                        let (stdout, ran) =
+                            test_program::signalled_output(&cmd, &what, |out, input, stop, to| {
+                                follow_steps(out, input, to, stop, steps)
+                            });
+                        let stdout = String::from_utf8_lossy(&stdout);
+                        let stderr = String::from_utf8_lossy(&ran.stderr);
+                        assert_eq!(stdout, *printed, "{what}: {stderr}");
+                        let (status, said) = match *end {
+                            Status(signal) => (Some(128 + signal), String::new()),
+                            NamesCall {
+                                signal,
+                                method,
+                                marker,
+                            } => (
+                                Some(128 + signal),
+                                format!(
+                                    "brolgac: call to C has not returned: ForeignUpcallSignals.\
+                                     {method}(ForeignUpcallSignals.java:{})\n",
+                                    line_of(marker)
+                                ),
+                            ),
+                            Waits => {
+                                assert_eq!(ran.status.signal(), Some(libc::SIGKILL), "{what}");
+                                (None, String::new())
+                            }
+                            SignalledEnd::Loading(_) => unreachable!("no case loads a library"),
                         };
                         assert_eq!(ran.status.code(), status, "{what}: {stderr}");
                         assert_eq!(stderr, said, "{what}");
@@ -7411,4 +8501,1037 @@ fn a_struct_by_value_is_refused_when_the_handle_is_made() {
             "{printed}"
         );
     }
+}
+
+#[test]
+fn a_stream_handler_closed_while_it_publishes_matches_openjdk() {
+    assert_fixture_parity_all_modes("LoggingStreamClose", &[]);
+}
+
+/// OpenJDK does not start in a deleted folder, so there is no JVM to compare with.
+#[test]
+fn a_deleted_start_folder_fails_only_what_needs_it() {
+    let (workdir, exe) = build_fixture_natively("DeletedStartFolder");
+    let gone = workdir.path().join("gone");
+    fs::create_dir(&gone).expect("create the folder to delete");
+    let out = Command::new("/bin/sh")
+        .args(["-c", r#"cd "$1" && rmdir "$1" && exec "$2""#, "sh"])
+        .arg(&gone)
+        .arg(&exe)
+        .test_output("DeletedStartFolder");
+    assert!(out.status.success(), "{out:?}");
+    let error = "java.lang.Error: Could not determine current working directory";
+    let mut expected = vec![format!("os: {}", platform::OS_NAME)];
+    for what in [
+        "user.dir",
+        "user.dir or",
+        "absolute",
+        "empty",
+        "absoluteFile",
+        "canonical",
+        "toUri",
+        "toAbsolutePath",
+        "path toUri",
+        "toRealPath",
+    ] {
+        expected.push(format!("{what}: {error}"));
+    }
+    expected.extend(
+        [
+            "already absolute: /a /a",
+            "exists: false false",
+            "write: java.nio.file.NoSuchFileException: a",
+            "set: /elsewhere",
+        ]
+        .map(str::to_owned),
+    );
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(printed.lines().collect::<Vec<_>>(), expected);
+}
+
+/// A program that ends with a lock held writes its records wherever the JVM does. Where the JVM
+/// waits for good, on a handler's or its stream's monitor, we end with the deadlock report.
+#[test]
+fn logging_is_closed_with_a_lock_held_like_openjdk() {
+    let fixture = ModalFixture::new("LoggingShutdownLocks");
+    let mut modes = Vec::new();
+    for target in ["out", "custom"] {
+        for lock in [
+            "Logger.class",
+            "logger",
+            "root",
+            "LogRecord.class",
+            "Runtime",
+        ] {
+            for how in ["exit", "other", "hook"] {
+                modes.push(format!("{target} {lock} {how}"));
+            }
+        }
+    }
+    modes.extend(
+        [
+            "custom handler exit",
+            "buffered Logger.class exit",
+            "buffered System.out exit",
+            "printstream Logger.class exit",
+            "printstream System.out exit",
+        ]
+        .map(str::to_owned),
+    );
+    // A hook runs beside the closing of the handlers, so the lines are compared sorted.
+    let sorted = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.sort_unstable();
+        lines.join("\n")
+    };
+    for mode in &modes {
+        let run = |how| {
+            let what = format!("LoggingShutdownLocks {mode}");
+            let mut output = signalled_process(fixture.command(how, mode, &[]), &[], &what);
+            output.stdout = sorted(&output.stdout).into_bytes();
+            output
+        };
+        let jvm = run(None);
+        for how in fixture.compiled(false) {
+            let mut actual = run(Some(how));
+            let mut expected = jvm.clone();
+            // A hook runs beside the closing: whether its line gets past a closed stream, and
+            // whether the handler it adds is closed, are both open.
+            if mode.ends_with(" hook") {
+                for output in [&mut actual, &mut expected] {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    let kept = text
+                        .lines()
+                        .filter(|line| *line != "hook done" && *line != "tail");
+                    output.stdout = kept.collect::<Vec<_>>().join("\n").into_bytes();
+                }
+            }
+            assert_same_output(&fixture.what(how, mode), &actual, &expected);
+        }
+    }
+}
+
+/// `com.sun.net.httpserver`: what a server sends for exact request bytes, byte for byte.
+#[test]
+fn the_http_server_answers_byte_for_byte_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpServerWire", &[]);
+}
+
+#[test]
+fn the_flow_interfaces_work_as_on_openjdk() {
+    assert_fixture_parity_all_modes("FlowInterfaces", &[]);
+}
+
+#[test]
+fn the_http_client_gets_a_string_on_a_kept_connection() {
+    assert_fixture_parity_all_modes("HttpClientGet", &[]);
+}
+
+#[test]
+fn the_http_client_closes_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientDefaults", &[]);
+}
+
+/// Also that a body fails with what `onComplete` threw, where OpenJDK leaves it pending.
+#[test]
+fn the_http_client_completes_a_gathered_body_also_when_it_throws() {
+    assert_fixture_parity_all_modes("HttpClientGathered", &[]);
+    let (_folder, program) = build_fixture_natively("HttpClientGathered");
+    let run = Command::new(program)
+        .arg("after")
+        .test_output("the bodies after a throw");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpClientGathered.expected"),
+    );
+}
+
+#[test]
+fn the_http_client_checks_and_writes_requests_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientRequests", &[]);
+}
+
+#[test]
+fn the_http_client_keeps_and_ends_connections_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientConnections", &[]);
+}
+
+/// Stray bytes, an early answer, a dropped handler and header values that never go out.
+#[test]
+fn the_http_client_refuses_what_could_be_read_two_ways() {
+    assert_native_output_all_modes(
+        "HttpClientStrict",
+        include_str!("../../../../tests/fixtures/HttpClientStrict.expected"),
+    );
+}
+
+#[test]
+fn the_http_client_reads_answers_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientAnswers", &[]);
+}
+
+/// Framing that two readers in a row could take differently is refused (RFC 9112).
+#[test]
+fn the_http_client_refuses_ambiguous_answers() {
+    let (_folder, program) = build_fixture_natively("HttpClientAnswers");
+    let run = Command::new(program)
+        .arg("strict")
+        .test_output("the refusing client");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpClientAnswers.expected"),
+    );
+}
+
+/// An `https` address builds and fails as the program runs.
+#[test]
+fn the_http_client_fails_an_https_request_as_it_runs() {
+    assert_native_output_all_modes(
+        "HttpClientHttps",
+        include_str!("../../../../tests/fixtures/HttpClientHttps.expected"),
+    );
+}
+
+#[test]
+fn the_http_client_follows_redirects_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientRedirects", &[]);
+}
+
+/// An `https` target, no `Location` and a URI with no host each fail with a reason.
+#[test]
+fn the_http_client_says_why_it_cannot_follow_a_redirect() {
+    let (_folder, program) = build_fixture_natively("HttpClientRedirects");
+    let run = Command::new(program)
+        .arg("strict")
+        .test_output("the refusing client");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpClientRedirects.expected"),
+    );
+}
+
+#[test]
+fn the_http_client_sends_without_waiting_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientAsync", &[]);
+}
+
+#[test]
+fn the_http_client_streams_bodies_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientStreams", &[]);
+}
+
+/// What a paced subscriber, a file that cannot be written and `mapping` do, and that the
+/// connection and the file are left in order.
+#[test]
+fn the_http_client_ends_a_failed_body_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientFailures", &[]);
+}
+
+/// A `mapping` that reads its stream ends also inside another subscriber.
+#[test]
+fn the_http_client_runs_a_wrapped_mapping_beside_its_stream() {
+    let (_folder, program) = build_fixture_natively("HttpClientFailures");
+    let run = Command::new(program)
+        .arg("wrapped")
+        .test_output("the wrapped mapping");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpClientFailures.expected"),
+    );
+}
+
+#[test]
+fn the_http_client_writes_through_a_link_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientDownloadLinks", &[]);
+}
+
+#[test]
+fn the_http_client_goes_through_proxies_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientProxy", &[]);
+}
+
+/// A selector the program has set is asked by a plain socket, which cannot speak SOCKS.
+#[test]
+fn a_socket_refuses_a_socks_proxy_from_the_default_selector() {
+    let (_folder, program) = build_fixture_natively("HttpClientProxy");
+    let run = Command::new(program)
+        .arg("sockets")
+        .test_output("sockets under a selector");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpClientProxy.expected"),
+    );
+}
+
+#[test]
+fn a_set_socks_proxy_host_is_refused_where_openjdk_would_use_it() {
+    assert_fixture_parity_all_modes("SocketSocks", &[]);
+}
+
+/// The loopback address of IPv6 goes directly under a set `socksProxyHost`.
+#[test]
+fn a_set_socks_proxy_host_leaves_ipv6_loopback_direct() {
+    let (_folder, program) = build_fixture_natively("SocketSocks");
+    let run = Command::new(program)
+        .arg("own")
+        .test_output("sockets to ::1");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/SocketSocks.expected"),
+    );
+}
+
+#[test]
+fn cookies_are_parsed_kept_and_sent_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientCookies", &[]);
+}
+
+#[test]
+fn a_client_authenticates_to_servers_and_proxies_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientAuthentication", &[]);
+}
+
+/// A stored domain takes in whole labels, and an address only itself.
+#[test]
+fn a_cookie_domain_takes_in_no_part_of_a_label() {
+    let (_folder, program) = build_fixture_natively("HttpClientCookies");
+    let run = Command::new(program)
+        .arg("domains")
+        .test_output("cookie domains");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpClientCookies.expected"),
+    );
+}
+
+/// A long header and many stored cookies or directories take time in proportion to their number.
+#[test]
+fn cookies_and_passwords_cost_in_proportion_to_their_length() {
+    let (_folder, program) = build_fixture_natively("HttpClientCookies");
+    let run = Command::new(program)
+        .arg("cost")
+        // Collecting at every allocation is another cost, and grows with the heap.
+        .env_remove("JRT_GC_STRESS")
+        .test_output("cookie cost");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "a header of attributes without values, a=b in proportion\n\
+         stored 100000 100000\nleft 50000\nadding and removing cookies in proportion\n\
+         head over a million true\njoining a handler's values in proportion\n\
+         200\nlooking up a password for a deep path in proportion\n"
+    );
+}
+
+/// Before a redirect or a login's resend, only a short body is read.
+#[test]
+fn the_http_client_reads_little_of_an_answer_it_follows() {
+    assert_fixture_parity_all_modes("HttpClientDrain", &[]);
+}
+
+/// A subscriber whose items the library holds back hears of a failure between two calls.
+#[test]
+fn the_http_client_calls_a_subscriber_one_at_a_time() {
+    assert_fixture_parity_all_modes("HttpClientSubscriberCalls", &[]);
+}
+
+/// The server chooses a download's name, so only a plain `filename` of an attachment is taken.
+#[test]
+fn the_http_client_takes_a_download_name_only_from_its_own_parameter() {
+    let (_folder, program) = build_fixture_natively("HttpClientStreams");
+    let run = Command::new(program)
+        .arg("strict")
+        .test_output("the refusing client");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpClientStreams.expected"),
+    );
+}
+
+/// What a peer sends past an answer is never the next request's.
+#[test]
+fn the_http_client_never_hands_stray_bytes_to_the_next_request() {
+    assert_native_output_all_modes(
+        "HttpClientStray",
+        include_str!("../../../../tests/fixtures/HttpClientStray.expected"),
+    );
+}
+
+/// Every limit counts what was received, and a stream behind a publisher is closed once.
+#[test]
+fn the_http_client_limits_what_it_reads_and_closes_what_it_opens() {
+    assert_native_output_all_modes(
+        "HttpClientLimits",
+        include_str!("../../../../tests/fixtures/HttpClientLimits.expected"),
+    );
+}
+
+#[test]
+fn the_http_client_takes_and_hands_out_bodies_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientBodies", &[]);
+}
+
+#[test]
+fn the_http_client_ends_exchanges_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpClientLifecycle", &[]);
+}
+
+/// Only a connect that was tried and failed is a `ConnectException`.
+#[test]
+fn the_http_client_without_a_file_descriptor_fails_with_no_connect_exception() {
+    hard_open_file_limit();
+    assert_open_files_parity(
+        &ModalFixture::new("HttpClientOpenFiles"),
+        "ulimit -n 256 && exec \"$0\" \"$@\"",
+        2000,
+        "before: status 204\nno descriptor left true: another IOException\nafter: status 204\n",
+    );
+}
+
+/// A client that only reads strings carries none of the stream subscriber, the request body
+/// publishers or the regular expressions, and a server carries none of the client.
+#[test]
+fn the_http_client_links_only_what_a_program_asks_for() {
+    use object::{Object, ObjectSymbol};
+
+    let work = TempDir::new().expect("temp dir");
+    let client = "public class Gets { public static void main(String[] args) throws Exception { \
+         System.out.println(java.net.http.HttpClient.newHttpClient().send(\
+         java.net.http.HttpRequest.newBuilder(java.net.URI.create(args[0])).build(), \
+         java.net.http.HttpResponse.BodyHandlers.ofString()).body()); } }";
+    let server = "public class Serves { public static void main(String[] args) throws Exception { \
+         com.sun.net.httpserver.HttpServer.create(\
+         new java.net.InetSocketAddress(0), 0).start(); } }";
+    for (class, source, absent) in [
+        (
+            "Gets",
+            client,
+            &[
+                "Subscribers_24Streamed",
+                "httpclient_Publishers",
+                "java_util_regex",
+                "com_sun_net_httpserver",
+            ][..],
+        ),
+        (
+            "Serves",
+            server,
+            &["brolga_internal_httpclient", "java_net_http"][..],
+        ),
+    ] {
+        let path = work.path().join(format!("{class}.java"));
+        fs::write(&path, source).expect("write the source");
+        let (_classes, binaries) = javac_with_stdlib(&[path]);
+        let exe = work.path().join(class);
+        let opt = OptConfig {
+            symbols: brolgac::Symbols::Kept,
+            ..test_build(OptConfig::all_enabled())
+        };
+        compile_program_to_executable_with_opts(&binaries, class, runtime_staticlib(), &exe, opt)
+            .expect("compiles");
+        let bytes = fs::read(&exe).expect("read the executable");
+        let file = object::File::parse(&*bytes).expect("an ELF file");
+        for part in absent {
+            let linked: Vec<&str> = file
+                .symbols()
+                .filter_map(|s| s.name().ok())
+                .filter(|name| name.starts_with("jm_") && name.contains(part))
+                .take(3)
+                .collect();
+            assert!(linked.is_empty(), "{class} links {part}: {linked:?}");
+        }
+    }
+}
+
+/// Native output: the number of each answer is its own check.
+#[test]
+fn the_http_client_gives_each_of_many_exchanges_its_own_answer() {
+    assert_native_output_all_modes(
+        "HttpClientStress",
+        include_str!("../../../../tests/fixtures/HttpClientStress.expected"),
+    );
+}
+
+#[test]
+fn the_http_server_classes_and_states_match_openjdk() {
+    assert_fixture_parity_all_modes("HttpServerApi", &[]);
+}
+
+#[test]
+fn http_headers_check_and_store_names_and_values_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpHeaders", &[]);
+}
+
+#[test]
+fn http_basic_authentication_answers_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpBasicAuth", &[]);
+}
+
+#[test]
+fn the_http_server_answers_many_connections_on_virtual_threads() {
+    assert_fixture_parity_all_modes("HttpServerLoad", &[]);
+}
+
+/// Every mutator of read-only headers and every documented null check of the package.
+#[test]
+fn the_http_server_package_refuses_changes_and_nulls_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpServerChecks", &[]);
+}
+
+/// The same checks where OpenJDK returns, though the documentation says to throw.
+#[test]
+fn the_http_server_package_throws_where_its_documentation_says() {
+    let (_folder, program) = build_fixture_natively("HttpServerChecks");
+    let run = Command::new(program)
+        .arg("strict")
+        .test_output("the documented checks");
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(text.lines().count(), 45, "{text}");
+    for line in text.lines() {
+        let documented =
+            if line.starts_with("of ") || line.starts_with("with ") || line.starts_with("request ")
+            {
+                "UnsupportedOperationException"
+            } else {
+                "NullPointerException"
+            };
+        assert!(line.ends_with(&format!(": {documented}")), "{line}\n{text}");
+    }
+}
+
+#[test]
+fn the_http_server_stops_within_its_delay_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpServerStop", &[]);
+}
+
+/// `stop` where OpenJDK waits past the delay, or out of the documented order.
+#[test]
+fn the_http_server_never_waits_past_the_delay_of_stop() {
+    let (_folder, program) = build_fixture_natively("HttpServerStop");
+    let race = Command::new(&program)
+        .arg("race")
+        .test_output("start against stop");
+    assert!(race.status.success(), "{race:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&race.stdout),
+        "start against stop: 200 of 200\n"
+    );
+    let run = Command::new(program)
+        .arg("strict")
+        .test_output("the stopping server");
+    let text = String::from_utf8_lossy(&run.stdout);
+    for executor in ["default", "own", "virtual"] {
+        for kind in ["latch", "sleep", "read", "write"] {
+            for delay in [0, 1] {
+                let then = match kind {
+                    "read" | "write" => ", the handler got an IOException",
+                    _ => "",
+                };
+                let line = format!("{executor} {kind} stop({delay}) at the delay{then}\n");
+                assert!(text.contains(&line), "{line}{text}");
+            }
+        }
+        for line in [
+            format!("{executor} stop(30) after the handler true true\n"),
+            format!("{executor} second stop(0) at the delay\nits connection is closed true\n"),
+            format!("{executor} third stop(3) true\n"),
+        ] {
+            assert!(text.contains(&line), "{line}{text}");
+        }
+    }
+    assert!(
+        text.contains("stop(20) with a request queued behind it, early true\n"),
+        "{text}"
+    );
+    for executor in ["default", "own", "virtual"] {
+        for when in ["while waiting", "before"] {
+            let line =
+                format!("{executor} stop(20) interrupted {when}: early true, interrupted true\n");
+            assert!(text.contains(&line), "{line}{text}");
+        }
+    }
+    assert!(
+        text.ends_with(
+            "never started stop(5) early\nnever started again early\nunbound stop(5) early\n"
+        ),
+        "{text}"
+    );
+}
+
+/// What `maxReqTime` and `maxRspTime`, in seconds, cover, and the values that set no limit. The
+/// JVM reads them once, so each value is a run of its own, and all runs go at the same time.
+#[test]
+fn the_http_server_times_requests_and_responses_as_openjdk_does() {
+    // The limits are one second, and a request takes longer when each allocation collects.
+    if under_gc_stress() {
+        return;
+    }
+    let (folder, program) = build_fixture_natively("HttpServerTimes");
+    let classes = folder.path();
+    let program = program.as_path();
+    let waited = |labels: &[&str], said: &str| -> String {
+        labels
+            .iter()
+            .map(|label| format!("{label}:{said}\n"))
+            .collect()
+    };
+    let failed = " read failed head failed write failed close failed";
+    let before_head = " read head failed write failed close failed";
+    let before_body = " read head write failed close failed";
+    let worked = " read head write close";
+    let request = [
+        ("unfinished head", ""),
+        ("late body", failed),
+        ("body read late", failed),
+        ("body read late, no executor", failed),
+        ("body never read", " head failed"),
+        ("body never sent, answered unread", " head"),
+        ("late trailer", failed),
+        ("slow after reading", worked),
+        ("slow with no body", worked),
+    ];
+    let response = [
+        ("slow before the head", before_head),
+        ("slow before the head, no executor", before_head),
+        ("slow before the body", before_body),
+        ("slow before reading a bodyless request", failed),
+        ("slow after reading", before_head),
+        ("late body is not the response", worked),
+        ("slow before reading", worked),
+    ];
+    let lines = |cases: &[(&str, &str)]| -> String {
+        cases
+            .iter()
+            .map(|(label, said)| waited(&[label], said))
+            .collect()
+    };
+    let unlimited = waited(
+        &[
+            "late body",
+            "body read late",
+            "slow before the head",
+            "slow before the body",
+        ],
+        worked,
+    );
+    let mut runs: Vec<(Vec<&str>, String)> = vec![
+        (vec!["request"], lines(&request)),
+        (vec!["response"], lines(&response)),
+    ];
+    for value in [
+        "2147483647",
+        "4294967297",
+        "9223372036854775807",
+        "99999999999999999999",
+        "0",
+        "-1",
+    ] {
+        runs.push((vec!["both", value], unlimited.clone()));
+    }
+    let native = |args: &[&str]| {
+        let run = Command::new(program)
+            .args(args)
+            .test_output("the timed server");
+        (
+            String::from_utf8_lossy(&run.stdout).into_owned(),
+            String::from_utf8_lossy(&run.stderr).into_owned(),
+        )
+    };
+    std::thread::scope(|scope| {
+        for (args, said) in &runs {
+            spawn_in_test(scope, move || {
+                let (jvm, (stdout, stderr)) = std::thread::scope(|both| {
+                    let jvm = both.spawn(|| {
+                        oracle::java()
+                            .arg("-cp")
+                            .arg(classes)
+                            .arg("HttpServerTimes")
+                            .args(args)
+                            .output()
+                            .expect("failed to invoke java")
+                    });
+                    let ours = native(args);
+                    (join_rethrowing(jvm), ours)
+                });
+                assert!(jvm.status.success(), "{args:?}: {jvm:?}");
+                assert_eq!(stdout, String::from_utf8_lossy(&jvm.stdout), "{args:?}");
+                assert_eq!(&stderr, said, "{args:?}");
+            });
+        }
+        spawn_in_test(scope, || {
+            let (stdout, stderr) = native(&["unread"]);
+            assert_eq!(stdout, "answered unread, then slow: nothing early\n");
+            assert_eq!(
+                stderr,
+                "answered unread, then slow: head write failed flush failed\n"
+            );
+        });
+    });
+}
+
+/// Which context each spelling of a path reaches, and so which paths pass an authenticator by.
+#[test]
+fn the_http_server_matches_every_spelling_of_a_path_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpServerPaths", &[]);
+}
+
+/// How far apart the cuts of `HttpServerPieces` are, where each request costs far more.
+fn pieces_step() -> &'static str {
+    if under_gc_stress() || under_asan() {
+        "32"
+    } else if platform::PORTS_RUN_OUT {
+        // Each request takes a port.
+        "8"
+    } else {
+        "1"
+    }
+}
+
+/// A head and a chunked body, cut in two and sent byte by byte.
+#[test]
+fn the_http_server_answers_a_head_in_pieces_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpServerPieces", &[("HTTP_CUT_STEP", pieces_step())]);
+}
+
+/// Each fault and limit, with the head cut in two and sent byte by byte.
+#[test]
+fn the_http_server_refuses_a_head_in_pieces_as_it_does_a_whole_one() {
+    let (_folder, program) = build_fixture_natively("HttpServerPieces");
+    let mut command = Command::new(program);
+    command.arg("strict");
+    // The output is the same at every step.
+    command.env("HTTP_CUT_STEP", pieces_step());
+    let mut expected =
+        include_str!("../../../../tests/fixtures/HttpServerPieces.expected").to_string();
+    // Heads of 32 MiB take minutes under ASan.
+    if under_asan() {
+        command.env("HTTP_LARGE_HEADS", "no");
+        expected = expected
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("from the allowance"))
+            .collect();
+    }
+    let run = command.test_output("the heads in pieces");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected,
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// Requests behind each other on one connection, cut anywhere, each end at the right byte.
+#[test]
+fn the_http_server_ends_pipelined_requests_at_the_right_byte_in_pieces() {
+    let (_folder, program) = build_fixture_natively("HttpServerPipelined");
+    let run = Command::new(program)
+        .env("HTTP_CUT_STEP", pieces_step())
+        .test_output("pipelined requests in pieces");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpServerPipelined.expected"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// Status codes, lengths, lists, versions, trailers and folds. The expected output was read line
+/// by line against RFC 9110 and 9112.
+#[test]
+fn the_http_server_sends_and_reads_messages_as_the_rfcs_say() {
+    assert_native_output_all_modes(
+        "HttpServerMessages",
+        include_str!("../../../../tests/fixtures/HttpServerMessages.expected"),
+    );
+}
+
+/// Each pair of threads on one exchange, and a context changed while requests read it.
+#[test]
+fn the_http_server_keeps_one_response_whole_across_threads() {
+    let (_folder, program) = build_fixture_natively("HttpServerThreads");
+    let run = Command::new(program).test_output("the shared exchanges");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        include_str!("../../../../tests/fixtures/HttpServerThreads.expected"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// Each way an exchange ends, with its connection leaving before and after it: the server then
+/// holds nothing, as it says itself through `TestHooks`.
+#[test]
+fn the_http_server_holds_nothing_once_its_exchanges_are_over() {
+    let folder = javac_class_dir(&[
+        fixtures_dir().join("httpserver/HttpServerHolds.java"),
+        fixtures_dir().join("tasks/jvm/brolga/internal/TestHooks.java"),
+    ]);
+    let mut paths = Vec::new();
+    collect_files_with_ext(folder.path(), "class", &mut paths);
+    paths.retain(|p| !p.starts_with(folder.path().join("brolga")));
+    let mut binaries = stdlib_classes().to_vec();
+    binaries.extend(
+        paths
+            .iter()
+            .map(|p| fs::read(p).expect("read a fixture class")),
+    );
+    let program = folder.path().join("HttpServerHolds");
+    compile_program_to_executable_with_opts(
+        &binaries,
+        "HttpServerHolds",
+        runtime_staticlib(),
+        &program,
+        OptConfig::all_enabled(),
+    )
+    .unwrap_or_else(|e| panic!("HttpServerHolds compilation failed: {e}"));
+    let run = Command::new(program).test_output("the held exchanges");
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{text}{run:?}");
+    let (last, cases) = text
+        .trim_end()
+        .rsplit_once('\n')
+        .map(|(cases, last)| (last, cases))
+        .expect("many lines");
+    assert_eq!(last, "ends with a handler running and a request waiting");
+    for line in cases.lines() {
+        assert!(line.ends_with(": nothing held"), "{line}\n{text}");
+    }
+    assert_eq!(cases.lines().count(), 76, "{text}");
+}
+
+/// Connections that begin to wait, go on, and leave, against a limit of two that may wait.
+#[test]
+fn the_http_server_keeps_no_more_idle_connections_than_its_limit() {
+    assert_fixture_parity_all_modes("HttpServerIdle", &[]);
+}
+
+/// The floor rate's cap, kept connections, trailer limits and draining connections. The waits
+/// are shortened through `TestHooks`, so the fixture compiles against a stand-in for it.
+#[test]
+fn the_http_server_bounds_what_a_client_can_hold() {
+    let folder = javac_class_dir(&[
+        fixtures_dir().join("httpserver/HttpServerFloor.java"),
+        fixtures_dir().join("tasks/jvm/brolga/internal/TestHooks.java"),
+    ]);
+    let mut paths = Vec::new();
+    collect_files_with_ext(folder.path(), "class", &mut paths);
+    paths.retain(|p| !p.starts_with(folder.path().join("brolga")));
+    let mut binaries = stdlib_classes().to_vec();
+    binaries.extend(
+        paths
+            .iter()
+            .map(|p| fs::read(p).expect("read a fixture class")),
+    );
+    let program = folder.path().join("HttpServerFloor");
+    compile_program_to_executable_with_opts(
+        &binaries,
+        "HttpServerFloor",
+        runtime_staticlib(),
+        &program,
+        OptConfig::all_enabled(),
+    )
+    .unwrap_or_else(|e| panic!("HttpServerFloor compilation failed: {e}"));
+    // The large trailers are 100 MB, which take minutes under ASan.
+    let mut command = Command::new(program);
+    let large = if under_asan() {
+        command.env("HTTP_LARGE_HEADS", "no");
+        ""
+    } else {
+        "a line without end, no header limit: failed, too many large request heads at once\n\
+         trailers count against what all may hold: true\n"
+    };
+    let run = command.test_output("the bounded server");
+    let expected = format!(
+        "a request that stalls after 16 MB is given up true\n\
+         a response that stalls after 16 MB is given up true\n\
+         kept, later: 100 then 200\n\
+         kept, later: 404\n\
+         kept, later: 400\n\
+         one trailer line within the limit: read\n\
+         two lines past it together: failed, malformed chunked body\n\
+         201 trailer fields: failed, too many trailer fields\n\
+         {large}\
+         jdk.httpserver.maxConnections 1 while one drains: it goes on with 200, the other got nothing\n\
+         sun.net.httpserver.maxIdleConnections 1 while one drains: it goes on with 200, the other got 200 then 200\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected,
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// Requests given up in a queue let go of their memory, and what stays of them holds a place.
+#[test]
+fn the_http_server_lets_go_of_requests_given_up_in_a_queue() {
+    assert_native_output_all_modes(
+        "HttpServerHeld",
+        "20 MB of heads expired in two queues, and are let go true\n\
+         then both answer true\n\
+         no executor: two expired in the queue, a new connection is refused false\n\
+         no executor: with a handler running, stop returned in time true\n\
+         pool of one: two expired in the queue, a new connection is refused true\n\
+         pool of one: released, then answers true\n\
+         pool of one: with requests expired in the queue, stop returned in time true\n",
+    );
+}
+
+/// Dropped tasks are noticed by collections the server causes, and kept ones stay.
+#[test]
+fn the_http_server_notices_tasks_the_executor_dropped() {
+    assert_native_output_all_modes(
+        "HttpServerDropped",
+        "dropped, expired: nothing, nothing\n\
+         then answers true\n\
+         waiting, the other task dropped: 204, nothing, 204\n\
+         dropped, clients gone: then answers true\n\
+         dropped, clients waiting: then answers true, they got nothing, nothing\n\
+         dropped, and the program collects: nothing\n\
+         waiting, the other task run late: 204, nothing, 204\n\
+         kept: full true, still waiting, run 204\n\
+         all begun: full true, no collection true\n\
+         full with a task waiting: collects, seldom true\n\
+         an Error: nothing, the executor got from the handler\n\
+         run twice at once: 20 answered, 20 runs\n",
+    );
+}
+
+/// What an executor does with a task, how a handler ends and answers from another thread.
+#[test]
+fn the_http_server_treats_executors_and_handlers_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpServerExecutors", &[]);
+}
+
+/// A write past the stated length, and a body left short.
+#[test]
+fn the_http_server_refuses_a_write_past_the_length_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpServerTooMany", &[]);
+}
+
+/// A short body whose `close` failure the handler catches: OpenJDK leaves the client waiting.
+#[test]
+fn the_http_server_closes_on_a_short_body_the_handler_catches() {
+    let (_folder, program) = build_fixture_natively("HttpServerTooMany");
+    let run = Command::new(program)
+        .arg("waits")
+        .test_output("the short bodies");
+    let text = String::from_utf8_lossy(&run.stdout);
+    // 2 ways to fall short one byte at a time, 6 by each array method.
+    assert_eq!(text.matches("\n  <closed>\n").count(), 14, "{text}");
+    assert_eq!(
+        text.matches("close=insufficient bytes written to stream")
+            .count(),
+        14,
+        "{text}"
+    );
+}
+
+/// `Headers.of` refuses every change.
+#[test]
+fn http_headers_of_refuses_every_change_as_openjdk_does() {
+    assert_fixture_parity_all_modes("HttpHeadersFixed", &[]);
+}
+
+/// Handlers that outlive their connection or their exchange still count against the limits.
+#[test]
+fn the_http_server_counts_handlers_that_outlive_their_connections() {
+    // The large heads are 38 MB, which take minutes under ASan.
+    let (env, heads): (&[_], _) = if under_asan() {
+        (&[("HTTP_LARGE_HEADS", "no")], "")
+    } else {
+        (
+            &[],
+            "heads that handlers keep stay counted true\n\
+             released, another is read true\n",
+        )
+    };
+    let expected = format!(
+        "two handlers outlive their connections, a new one is refused true\n\
+         released, then answers true\n\
+         with handlers that outlive their connections, stop returned in time true\n\
+         started, then thrown: nothing, a new one is refused true, stop waited for it true\n\
+         kept: 204, then still waiting, released 204\n\
+         with a request waiting for a place, stop returned in time true, it got nothing\n\
+         {heads}"
+    );
+    assert_native_output_all_modes_with("HttpServerOutlived", env, &expected);
+}
+
+/// The server refuses requests that two servers in a row could read differently (RFC 9112), and
+/// response headers that would end a line.
+#[test]
+fn the_http_server_refuses_ambiguous_requests_and_split_answers() {
+    let (_folder, program) = build_fixture_natively("HttpServerWire");
+    let run = Command::new(program)
+        .arg("strict")
+        .test_output("the refusing server");
+    let text = String::from_utf8_lossy(&run.stdout);
+    let refused = text
+        .matches(" -> HTTP/1.1 400 Bad Request answers 1")
+        .count();
+    // 12 heads that are invalid, 9 lone line feeds or carriage returns in a head, 9 in a chunked
+    // body and 16 malformed chunk extensions.
+    assert_eq!(refused, 46, "{text}");
+    assert!(text.contains("path=/echo body=hi"), "blanks: {text}");
+    assert!(
+        text.contains("handler: read failed, code 400")
+            && text.contains("handler: IOException stream is closed"),
+        "{text}"
+    );
+    assert!(text.contains("path=/echo body=hello"), "trailers: {text}");
+    assert!(text.contains("X-later: 1  Injected: yes"), "{text}");
+    assert!(!text.contains("\n  Injected"), "{text}");
+    assert!(
+        text.contains("handler: IOException invalid response header name"),
+        "{text}"
+    );
+    assert!(
+        text.contains("handler: IOException insufficient bytes written to stream"),
+        "{text}"
+    );
+}
+
+/// The limits against slow, silent and greedy clients, most of which the JVM does not have.
+#[test]
+fn the_http_server_gives_up_slow_silent_and_greedy_clients() {
+    let (_folder, program) = build_fixture_natively("HttpServerLimits");
+    // The large heads are 60 MB, which take minutes under ASan.
+    let mut command = Command::new(program);
+    let large = if under_asan() {
+        command.env("HTTP_LARGE_HEADS", "no");
+        ""
+    } else {
+        "answers beside many large heads true\n"
+    };
+    let run = command.test_output("the limited server");
+    let expected = format!(
+        "an idle connection ends true\n\
+         an unfinished head ends true\n\
+         an unfinished body ends true\n\
+         its handler was told\n\
+         a client that reads nothing is given up\n\
+         a head past the size limit ends true\n\
+         a head line without end ends true\n\
+         {large}\
+         answers beside more silent clients than it keeps true\n\
+         stopped\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected,
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn a_stop_signal_during_concatenation_conversion_keeps_strings_rooted() {
+    assert_signal_parity(
+        &ModalFixture::new("ConcatSignal"),
+        &[SignalCase {
+            jit: true,
+            ..when_ready("convert", libc::SIGTERM)
+        }],
+    );
 }

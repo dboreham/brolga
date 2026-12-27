@@ -2782,7 +2782,8 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
             // Cases which 'this' is very large
             floatResult *= Float.POSITIVE_INFINITY;
         } else {
-            floatResult = (float) doubleValue();
+            int bits = (int) nearest(24, -149, Float.floatToRawIntBits(Float.POSITIVE_INFINITY), powerOfTwo);
+            floatResult = Float.intBitsToFloat(signum() < 0 ? bits | Integer.MIN_VALUE : bits);
         }
         return floatResult;
     }
@@ -2809,14 +2810,7 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
     @Override
     public double doubleValue() {
         int sign = signum();
-        int exponent = 1076; // bias + 53
-        int lowestSetBit;
-        int discardedSize;
         long powerOfTwo = this.bitLength - (long) (scale / LOG10_2);
-        long bits; // IEEE-754 Standard
-        long tempBits; // for temporal calculations
-        BigInteger mantisa;
-
         if ((powerOfTwo < -1074) || (sign == 0)) {
             // Cases which 'this' is very small
             return sign * 0.0d;
@@ -2824,92 +2818,48 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
             // Cases which 'this' is very large
             return sign * Double.POSITIVE_INFINITY;
         }
-        mantisa = getUnscaledValue().abs();
-        // Let be:  this = [u,s], with s > 0
-        if (scale <= 0) {
-            // mantisa = abs(u) * 10^s
-            mantisa = mantisa.multiply(Multiplication.powerOf10(-scale));
-        } else {
-            // (scale > 0)
-            BigInteger[] quotAndRem;
-            BigInteger powerOfTen = Multiplication.powerOf10(scale);
-            int k = 100 - (int) powerOfTwo;
-            int compRem;
+        long bits = nearest(53, -1074, Double.doubleToRawLongBits(Double.POSITIVE_INFINITY), powerOfTwo);
+        return Double.longBitsToDouble(sign < 0 ? bits | Long.MIN_VALUE : bits);
+    }
 
-            if (k > 0) {
-                /* Computing (mantisa * 2^k) , where 'k' is a enough big
-                 * power of '2' to can divide by 10^s */
-                mantisa = mantisa.shiftLeft(k);
-                exponent -= k;
-            }
-            // Computing (mantisa * 2^k) / 10^s
-            quotAndRem = mantisa.divideAndRemainder(powerOfTen);
-            // To check if the fractional part >= 0.5
-            compRem = quotAndRem[1].shiftLeftOneBit().compareTo(powerOfTen);
-            // To add two rounded bits at end of mantisa
-            mantisa = quotAndRem[0].shiftLeft(2).add(BigInteger.valueOf((compRem * (compRem + 3)) / 2 + 1));
-            exponent -= 2;
-        }
-        lowestSetBit = mantisa.getLowestSetBit();
-        discardedSize = mantisa.bitLength() - 54;
-        if (discardedSize > 0) {
-            // (n > 54)
-            // mantisa = (abs(u) * 10^s) >> (n - 54)
-            bits = mantisa.shiftRight(discardedSize).longValue();
-            tempBits = bits;
-            // #bits = 54, to check if the discarded fraction produces a carry
-            if ((((bits & 1) == 1) && (lowestSetBit < discardedSize))
-                    || ((bits & 3) == 3)) {
-                bits += 2;
-            }
+    // The bits, without the sign, of the nearest binary number of `precision` bits and no unit under
+    // 2^minExponent, ties to even (JLS 5.1.3; fixture LongDecimals). Integers only, so no setting of
+    // the processor's floating point changes it (fixture ForeignFpOwn).
+    private long nearest(int precision, int minExponent, long infinity, long powerOfTwo) {
+        BigInteger magnitude = getUnscaledValue().abs();
+        int exponent = 0;
+        if (scale <= 0) {
+            magnitude = magnitude.multiply(Multiplication.powerOf10(-scale));
         } else {
-            // (n <= 54)
-            // mantisa = (abs(u) * 10^s) << (54 - n)
-            bits = mantisa.longValue() << -discardedSize;
-            tempBits = bits;
-            // #bits = 54, to check if the discarded fraction produces a carry:
-            if ((bits & 3) == 3) {
-                bits += 2;
+            // A quotient of about 100 bits, and below it one bit that says whether any more follows.
+            int shift = Math.max(0, 100 - (int) powerOfTwo);
+            BigInteger[] parts = magnitude.shiftLeft(shift).divideAndRemainder(Multiplication.powerOf10(scale));
+            magnitude = parts[0].shiftLeft(1);
+            if (parts[1].signum() != 0) {
+                magnitude = magnitude.setBit(0);
             }
+            exponent = -shift - 1;
         }
-        // Testing bit 54 to check if the carry creates a new binary digit
-        if ((bits & 0x40000000000000L) == 0) {
-            // To drop the last bit of mantisa (first discarded)
-            bits >>= 1;
-            // exponent = 2^(s-n+53+bias)
-            exponent += discardedSize;
-        } else {
-            // #bits = 54
-            bits >>= 2;
-            exponent += discardedSize + 1;
+        int dropped = Math.max(0, Math.max(magnitude.bitLength() - precision, minExponent - exponent));
+        long kept = magnitude.shiftRight(dropped).longValue();
+        if (dropped > 0 && magnitude.testBit(dropped - 1)
+                && ((kept & 1) != 0 || magnitude.getLowestSetBit() < dropped - 1)) {
+            kept++;
         }
-        // To test if the 53-bits number fits in 'double'
-        if (exponent > 2046) {
-            // (exponent - bias > 1023)
-            return sign * Double.POSITIVE_INFINITY;
-        } else if (exponent <= 0) {
-            // (exponent - bias <= -1023)
-            // Denormalized numbers (having exponent == 0)
-            if (exponent < -53) {
-                // exponent - bias < -1076
-                return sign * 0.0d;
-            }
-            // -1076 <= exponent - bias <= -1023
-            // To discard '- exponent + 1' bits
-            bits = tempBits >> 1;
-            tempBits = bits & (-1L >>> (63 + exponent));
-            bits >>= -exponent;
-            // To test if after discard bits, a new carry is generated
-            if (((bits & 3) == 3) || (((bits & 1) == 1) && (tempBits != 0)
-            && (lowestSetBit < discardedSize))) {
-                bits += 1;
-            }
-            exponent = 0;
-            bits >>= 1;
+        int unit = exponent + dropped;
+        // A number with fewer bits takes a smaller unit, as far as the smallest one.
+        int shift = Math.min(precision - (Long.SIZE - Long.numberOfLeadingZeros(kept)), unit - minExponent);
+        if (shift > 0) {
+            kept <<= shift;
+            unit -= shift;
         }
-        // Construct the 64 double bits: [sign(1), exponent(11), mantisa(52)]
-        bits = (sign & 0x8000000000000000L) | ((long) exponent << 52) | (bits & 0xFFFFFFFFFFFFFL);
-        return Double.longBitsToDouble(bits);
+        // The exponent field counts from minExponent, and the leading bit of a normal number's
+        // significand, like a carry out of rounding, adds into it.
+        long steps = (long) unit - minExponent;
+        if (steps >= (infinity >>> (precision - 1)) - 1) {
+            return infinity;
+        }
+        return (steps << (precision - 1)) + kept;
     }
 
     /**

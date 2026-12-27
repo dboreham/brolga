@@ -1,0 +1,239 @@
+LF at 0 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid LF in request header
+  cuts that differ: 0
+LF at 11 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid LF in request header
+  cuts that differ: 0
+LF at 21 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid LF in request header
+  cuts that differ: 0
+LF at 39 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+LF at 50 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+LF at 61 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+CR at 0 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid CR in request header
+  cuts that differ: 0
+CR at 11 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid CR in request header
+  cuts that differ: 0
+CR at 21 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid CR in request header
+  cuts that differ: 0
+CR at 39 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+CR at 50 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+CR at 61 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+0x1 at 0 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid character in request header
+  cuts that differ: 0
+0x1 at 11 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid character in request header
+  cuts that differ: 0
+0x1 at 21 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid character in request header
+  cuts that differ: 0
+0x1 at 39 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+0x1 at 50 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+0x1 at 61 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+LF for the last CR -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+0x1 for the last CR -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+CR for the last LF -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+0x1 for the last LF -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+a folded line -> HTTP/1.1 200 OK | GET /echo {Host=[example], X-after=[b], X-fold=[one two]} body=
+  cuts that differ: 0
+LF at 0 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+LF at 2 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+LF at 3 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+CR at 0 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+CR at 2 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+CR at 3 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+0x1 at 0 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+0x1 at 2 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+0x1 at 3 of a folded line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+0x0 in a value -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+0x7f in a value -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+0x1f in a value -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+0x1 then LF in one line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+0x1 then LF a line later -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+LF then 0x1 in one line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+LF then 0x1 a line later -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+0x1 then CR in one line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+0x1 then CR a line later -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid character in request header
+  cuts that differ: 0
+CR then 0x1 in one line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+CR then 0x1 a line later -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+CR then LF in one line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+CR then LF a line later -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+LF then CR in one line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+LF then CR a line later -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+a bad request line, then LF -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Bad request line
+  cuts that differ: 0
+closed after 1 -> closed without an answer
+  cuts that differ: 0
+closed after 12 -> closed without an answer
+  cuts that differ: 0
+closed after 23 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid CR in request header
+  cuts that differ: 0
+closed after 40 -> closed without an answer
+  cuts that differ: 0
+closed after 51 -> closed without an answer
+  cuts that differ: 0
+closed after 63 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+closed after 167 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+closed after 167 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+closed after 167 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+closed after a control character -> closed without an answer
+  cuts that differ: 0
+a chunked body with trailers -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=hello world
+  cuts that differ: 0
+chunked, LF at 60 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, LF at 64 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, LF at 68 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, LF at 102 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, LF at 109 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, LF at 115 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, LF after the data -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, CR at 60 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, CR at 64 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, CR at 68 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, CR at 102 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, CR at 109 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, CR at 115 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, CR after the data -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, 0x1 at 60 -> closed without an answer
+  cuts that differ: 0
+chunked, 0x1 at 64 -> closed without an answer
+  cuts that differ: 0
+chunked, 0x1 at 68 -> closed without an answer
+  cuts that differ: 0
+chunked, 0x1 at 102 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, 0x1 at 109 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, 0x1 at 115 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+chunked, 0x1 after the data -> closed without an answer
+  cuts that differ: 0
+chunked, closed after 61 -> closed without an answer
+  cuts that differ: 0
+chunked, closed after 66 -> closed without an answer
+  cuts that differ: 0
+chunked, closed after 106 -> closed without an answer
+  cuts that differ: 0
+chunked, closed after 119 -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  cuts that differ: 0
+a head counting 218 -> HTTP/1.1 200 OK | values 63
+  cuts that differ: 0
+a head counting 219 -> HTTP/1.1 200 OK | values 64
+  cuts that differ: 0
+a head counting 220 -> closed without an answer
+  cuts that differ: 0
+a head counting 221 -> closed without an answer
+  cuts that differ: 0
+LF at -2 of the room -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+CR at -2 of the room -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+0x1 at -2 of the room -> closed without an answer
+  cuts that differ: 0
+0x62 at -2 of the room -> closed without an answer
+  cuts that differ: 0
+LF at -1 of the room -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+CR at -1 of the room -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid CR in request header
+  cuts that differ: 0
+0x1 at -1 of the room -> closed without an answer
+  cuts that differ: 0
+0x62 at -1 of the room -> closed without an answer
+  cuts that differ: 0
+LF at 0 of the room -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Failed to parse headers: Invalid LF in request header
+  cuts that differ: 0
+CR at 0 of the room -> closed without an answer
+  cuts that differ: 0
+0x1 at 0 of the room -> closed without an answer
+  cuts that differ: 0
+0x62 at 0 of the room -> closed without an answer
+  cuts that differ: 0
+LF at 1 of the room -> closed without an answer
+  cuts that differ: 0
+CR at 1 of the room -> closed without an answer
+  cuts that differ: 0
+0x1 at 1 of the room -> closed without an answer
+  cuts that differ: 0
+0x62 at 1 of the room -> closed without an answer
+  cuts that differ: 0
+a line without end -> closed without an answer
+  cuts that differ: 0
+a trailer line of 187 -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=
+  cuts that differ: 0
+a trailer line of 188 -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=
+  cuts that differ: 0
+a trailer line of 189 -> closed without an answer
+  cuts that differ: 0
+4 fields -> HTTP/1.1 200 OK | values 4
+  cuts that differ: 0
+4 trailer fields -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=
+  cuts that differ: 0
+5 fields -> HTTP/1.1 200 OK | values 5
+  cuts that differ: 0
+5 trailer fields -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=
+  cuts that differ: 0
+6 fields -> closed without an answer
+  cuts that differ: 0
+6 trailer fields -> closed without an answer
+  cuts that differ: 0
+a chunk line of 4095 -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=z
+  in pieces -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=z
+a chunk line of 4096 -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=z
+  in pieces -> HTTP/1.1 200 OK | POST /echo {Host=[x], Transfer-encoding=[chunked]} body=z
+a chunk line of 4097 -> closed without an answer
+  in pieces -> closed without an answer
+-1 from the allowance -> HTTP/1.1 200 OK | values 33570788
+0 from the allowance -> HTTP/1.1 200 OK | values 33570789
+1 from the allowance -> closed without an answer
+a head still coming after its time ends true
+done

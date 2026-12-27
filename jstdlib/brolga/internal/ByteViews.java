@@ -14,12 +14,18 @@ public final class ByteViews {
     }
 
     /**
-     * Stands for a method of a class that the compiler generates, which makes the handle. The
-     * compiler sends each call there, so this body never runs. It is public because
-     * {@code MethodHandles} calls it from another package.
+     * Makes a handle that reads and writes {@code type} in a byte array. The class of the handle
+     * exists only in a compiled program, so Java code can't create one. The compiler generates the
+     * method that does, and replaces every call of this one with a call of it. This body never
+     * runs.
      */
     public static VarHandle make(Class<?> type, boolean bigEndian) {
-        throw new Error("make is answered where it is called");
+        throw new Error("the compiler replaces every call of make");
+    }
+
+    /** The same for the handles of {@code MethodHandles.byteBufferViewVarHandle}. */
+    public static VarHandle makeOverBuffer(Class<?> type, boolean bigEndian) {
+        throw new Error("the compiler replaces every call of makeOverBuffer");
     }
 
     private static NullPointerException nullArray() {
@@ -53,11 +59,11 @@ public final class ByteViews {
     }
 
     private static short loadShortBig(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeShortBig(byte[] bytes, int index, short value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -83,11 +89,11 @@ public final class ByteViews {
     }
 
     private static short loadShortLittle(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeShortLittle(byte[] bytes, int index, short value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -113,11 +119,11 @@ public final class ByteViews {
     }
 
     private static char loadCharBig(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeCharBig(byte[] bytes, int index, char value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -143,11 +149,11 @@ public final class ByteViews {
     }
 
     private static char loadCharLittle(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeCharLittle(byte[] bytes, int index, char value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -173,11 +179,11 @@ public final class ByteViews {
     }
 
     private static int loadIntBig(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeIntBig(byte[] bytes, int index, int value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -203,11 +209,11 @@ public final class ByteViews {
     }
 
     private static int loadIntLittle(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeIntLittle(byte[] bytes, int index, int value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -233,11 +239,11 @@ public final class ByteViews {
     }
 
     private static long loadLongBig(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeLongBig(byte[] bytes, int index, long value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -263,11 +269,11 @@ public final class ByteViews {
     }
 
     private static long loadLongLittle(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeLongLittle(byte[] bytes, int index, long value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -293,11 +299,11 @@ public final class ByteViews {
     }
 
     private static float loadFloatBig(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeFloatBig(byte[] bytes, int index, float value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -323,11 +329,11 @@ public final class ByteViews {
     }
 
     private static float loadFloatLittle(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeFloatLittle(byte[] bytes, int index, float value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -353,11 +359,11 @@ public final class ByteViews {
     }
 
     private static double loadDoubleBig(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeDoubleBig(byte[] bytes, int index, double value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     @Inline
@@ -383,10 +389,10 @@ public final class ByteViews {
     }
 
     private static double loadDoubleLittle(byte[] bytes, int index) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 
     private static void storeDoubleLittle(byte[] bytes, int index, double value) {
-        throw new Error("answered where it is called");
+        throw new Error("the compiler replaces every call of this method");
     }
 }

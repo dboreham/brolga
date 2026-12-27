@@ -169,6 +169,7 @@ mod tests {
             interface_id: 7,
             _pad: 0,
             methods: methods.as_ptr(),
+            first_method: methods[0],
         }];
         let meta = ClassMeta {
             name_ptr: b"Impl".as_ptr(),

@@ -144,7 +144,7 @@ public class ScriptDateData {
             String.format(script, "%tB %tA %tD", Date.from(ZONED.toInstant()),
                     Date.from(ZONED.toInstant()), Date.from(ZONED.toInstant()));
             System.out.println("formatter-t:known-gap");
-        } catch (java.util.IllegalFormatConversionException e) {
+        } catch (UnsupportedOperationException e) {
             System.out.println("formatter-t:known-gap");
         }
         Locale rootScript = Locale.forLanguageTag("und-Dsrt");

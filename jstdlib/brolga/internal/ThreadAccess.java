@@ -19,6 +19,9 @@ public abstract class ThreadAccess {
     /** Hands what escaped {@code thread} to its handler, or prints it. */
     public abstract void dispatchUncaught(Thread thread, Throwable thrown);
 
+    /** Stores what {@code hook} inherited, before it runs on the stack of another thread. */
+    public abstract void startInheritance(Thread hook);
+
     /** Starts {@code hook} as a shutdown hook's task, unless it was started before. */
     public abstract void startHook(Thread hook);
 

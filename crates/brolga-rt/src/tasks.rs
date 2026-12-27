@@ -46,7 +46,7 @@ use crate::{
     throw_guard::{self, TaskEntries},
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 use crate::{poller::Direction, sched::IoWait};
 
 // The thin word's limit and count position, which compiled code's inline monitor paths use.
@@ -287,6 +287,9 @@ fn page_size() -> usize {
         .expect("the page size is positive")
 }
 
+/// Address space a start leaves for the heap: one region of slabs, and the tables beside it.
+const HEAP_ROOM: usize = 2 * gc::SLAB_REGION_SIZE;
+
 /// A task's stack: one mapping whose lowest page is a guard.
 ///
 /// One guard page is enough only because of the floor margin ([`Shape`]). Cranelift emits no
@@ -338,6 +341,31 @@ impl Stack {
         let guarded = unsafe { libc::mprotect(base, page, libc::PROT_NONE) };
         // Dropping `stack` unmaps it.
         (guarded == 0).then_some(stack)
+    }
+
+    /// Maps a new task's stack. Under an address-space limit it also needs [`HEAP_ROOM`] left
+    /// over, or a program that catches the refusal could not make the objects to report it.
+    fn map_beside_heap(len: usize, page: usize) -> Option<Stack> {
+        let stack = Stack::map(len, page)?;
+        if crate::limits::address_space_limited() {
+            // SAFETY: An anonymous private mapping with no address hint has no preconditions.
+            let room = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    HEAP_ROOM,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if room == libc::MAP_FAILED {
+                return None;
+            }
+            // SAFETY: The range is the mapping just made, which nothing uses.
+            assert_eq!(unsafe { libc::munmap(room, HEAP_ROOM) }, 0);
+        }
+        Some(stack)
     }
 
     /// The lowest usable address, just above the guard page.
@@ -504,6 +532,8 @@ struct Tasks {
     page: usize,
     /// The status the process ends with, once decided.
     ending: Option<i32>,
+    /// [`gc::heap_mark`] as the last collection a `ReferenceQueue.remove` made left it.
+    collect_mark: (usize, usize),
     /// Where a departing task's stack pointer goes, since nothing resumes it.
     graveyard_sp: usize,
     /// Whether the context that just arrived came from the OS stack.
@@ -560,6 +590,7 @@ pub unsafe extern "C" fn jrt_set_task_runner(
         shape: None,
         page: page_size(),
         ending: None,
+        collect_mark: (0, 0),
         graveyard_sp: 0,
         #[cfg(jrt_asan)]
         arrived_from_os: false,
@@ -706,11 +737,13 @@ pub extern "C" fn jrt_task_sleep(nanos: i64) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn jrt_task_park(nanos: i64) {
     let nanos = u64::try_from(nanos).expect("LockSupport never parks for a negative time");
-    // In a callback from C a timed park lets its time pass, as a park may return early and a
-    // permit it leaves is taken by a later one.
+    // In a callback from C nothing can end a timed park early, so it lets its time pass here.
     if gc::in_callback() && nanos != 0 {
-        if !with_tasks(|t| t.sched.is_interrupted(t.sched.running())) {
-            std::thread::sleep(Duration::from_nanos(nanos));
+        let outcome = with_tasks(|t| t.sched.park(Timeout::At(t.sched.deadline_after(0))));
+        match outcome {
+            Outcome::Done(Wake::TimedOut) => std::thread::sleep(Duration::from_nanos(nanos)),
+            Outcome::Done(Wake::Unparked | Wake::Interrupted) => {}
+            other => panic!("a park whose time is up returns at once, not {other:?}"),
         }
         return;
     }
@@ -803,6 +836,92 @@ pub extern "C" fn jrt_task_state(handle: i64) -> i32 {
     })
 }
 
+/// What `ReferenceQueue.remove` reports: the waiter looks at its queue again.
+pub const QUEUE_WOKEN: i32 = 0;
+/// The time `remove` was given has passed.
+pub const QUEUE_TIMED_OUT: i32 = 1;
+/// The wait ended by an interrupt, which it cleared: `InterruptedException`.
+pub const QUEUE_INTERRUPTED: i32 = 2;
+
+/// Waits for something to be added to the `ReferenceQueue` `queue`, or for references the
+/// collector has cleared, for `nanos` nanoseconds or with no time limit when `nanos` is 0.
+///
+/// # Safety
+/// `queue` must be a live, non-null object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_reference_queue_wait(queue: *mut JrtObjectHeader, nanos: i64) -> i32 {
+    let nanos = u64::try_from(nanos).expect("ReferenceQueue rejects a negative time");
+    gc::with_gc_roots([queue], |_| {
+        if gc::in_callback() {
+            return queue_wait_in_callback(nanos);
+        }
+        // Stress mode collects here, between the caller's look at the queue and its wait.
+        if gc::stressed() {
+            let fresh = with_tasks(|t| t.collect_mark == gc::heap_mark());
+            gc::collect_now();
+            if fresh {
+                with_tasks(|t| t.collect_mark = gc::heap_mark());
+            }
+        }
+        let blocked = with_tasks(|t| {
+            let timeout = match nanos {
+                0 => Timeout::Never,
+                nanos => Timeout::At(t.sched.deadline_after(nanos)),
+            };
+            match t.sched.queue_wait(ObjRef(queue as usize), timeout) {
+                Outcome::Done(wake) => Ok(wake),
+                Outcome::Blocked => Err(t.decide()),
+            }
+        });
+        match blocked.unwrap_or_else(block_on) {
+            Wake::Notified => QUEUE_WOKEN,
+            Wake::Collect => {
+                gc::collect_now();
+                with_tasks(|t| t.collect_mark = gc::heap_mark());
+                QUEUE_WOKEN
+            }
+            Wake::TimedOut => QUEUE_TIMED_OUT,
+            Wake::Interrupted => QUEUE_INTERRUPTED,
+            other => panic!("a queue wait does not end by {other:?}"),
+        }
+    })
+}
+
+/// [`jrt_reference_queue_wait`] in a callback from C, where no other task runs, so only the
+/// collector can fill the queue. A wait it does not end lets its time pass.
+fn queue_wait_in_callback(nanos: u64) -> i32 {
+    if with_tasks(|t| t.sched.take_interrupt()) {
+        return QUEUE_INTERRUPTED;
+    }
+    if gc::has_registered_references() {
+        gc::collect_now();
+    }
+    if gc::has_cleared_references() {
+        return QUEUE_WOKEN;
+    }
+    if nanos == 0 {
+        crate::upcalls::cannot_switch();
+    }
+    std::thread::sleep(Duration::from_nanos(nanos));
+    QUEUE_TIMED_OUT
+}
+
+/// Wakes the tasks waiting on `queue`, to which a reference has just been added.
+///
+/// # Safety
+/// `queue` must be a live, non-null object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jrt_reference_queue_filled(queue: *mut JrtObjectHeader) {
+    if cooperative().is_none() {
+        return;
+    }
+    with_tasks(|t| {
+        if t.sched.has_queue_waiters() {
+            t.sched.queue_filled(ObjRef(queue as usize));
+        }
+    });
+}
+
 /// Moves the running task to the tail of the ready queue and runs the head. Returns at once
 /// when no other task is ready.
 #[unsafe(no_mangle)]
@@ -812,7 +931,10 @@ pub extern "C" fn jrt_task_yield() {
     if cooperative().is_none() || gc::in_callback() {
         return;
     }
-    let to = with_tasks(|t| t.sched.yield_now().then(|| t.decide()));
+    let to = with_tasks(|t| {
+        t.serve_queue_waiters();
+        t.sched.yield_now().then(|| t.decide())
+    });
     if let Some(to) = to
         && let Some(status) = transfer(to)
     {
@@ -1092,6 +1214,7 @@ fn report_deadlock(t: &Tasks, waits: &[(TaskRef, Waiting)]) {
                 writeln!(err, "  {who} waiting to join {joined}")
             }
             Waiting::Park => writeln!(err, "  {who} parked"),
+            Waiting::Queue => writeln!(err, "  {who} waiting in ReferenceQueue.remove"),
             Waiting::Sleep => {
                 unreachable!("a sleep holds a live timer, so the scheduler idles until it")
             }
@@ -1154,7 +1277,9 @@ impl Tasks {
         let stack =
             match (if hook { self.hook_stacks.pop() } else { None }).or_else(|| self.pool.pop()) {
                 Some(stack) => stack,
-                None => Stack::map(shape.map_len, self.page)?,
+                // A hook has to run, however little room is left.
+                None if hook => Stack::map(shape.map_len, self.page)?,
+                None => Stack::map_beside_heap(shape.map_len, self.page)?,
             };
         let spawned = if hook {
             self.sched.start_hook_thread(daemon)
@@ -1294,10 +1419,35 @@ impl Tasks {
         }
     }
 
+    /// Tells the scheduler, before it picks a task, what the collector holds for the tasks that
+    /// wait in `ReferenceQueue.remove`. Cleared references not yet in their queues wake them all.
+    /// This is a state and not an event, so it is seen whenever the collection that left them ran.
+    fn serve_queue_waiters(&mut self) {
+        if !self.sched.has_queue_waiters() {
+            return;
+        }
+        if gc::has_cleared_references() {
+            self.sched.wake_queue_waiters();
+        } else {
+            let allocated = self.collect_mark != gc::heap_mark();
+            self.sched.set_collectable(
+                gc::has_registered_references(),
+                allocated,
+                gc::rest_collection_pays(),
+            );
+        }
+    }
+
     /// What runs next, once the running task has yielded, stopped or ended.
     fn decide(&mut self) -> Ctx {
         proof_checks::check_may_switch();
+        // A callback from C keeps the thread. A task that blocked or stopped in one gets no help
+        // from another, so unless the process ends here, its wait never does.
+        if gc::in_callback() && !self.sched.ends_now() {
+            crate::upcalls::cannot_switch();
+        }
         loop {
+            self.serve_queue_waiters();
             match self.sched.schedule() {
                 Next::Run(task) => return self.ctx_of(task),
                 Next::BeginShutdown => self.begin(Begin::Natural),
@@ -1544,13 +1694,15 @@ fn transfer(to: Ctx) -> Option<i32> {
         if t.current == to {
             return None;
         }
-        // Before anything changes hands: a callback from C never switches. The OS stack would
-        // only end the process, which this stack can do as well.
+        // A callback from C never switches. The OS stack would only end the process, which this
+        // stack can do as well.
         if gc::in_callback() {
-            match (to, t.ending) {
-                (Ctx::Os, Some(status)) => return Some(Err(status)),
-                _ => crate::upcalls::cannot_switch(),
-            }
+            assert_eq!(
+                to,
+                Ctx::Os,
+                "a callback leaves its stack only to end the process"
+            );
+            return Some(Err(t.ending.expect("and the scheduler has said how")));
         }
         Some(Ok(t.prepare_switch(to)))
     });
@@ -1715,6 +1867,16 @@ fn main_returned(status: i32) -> i32 {
         t.decide()
     });
     transfer(to).expect("the OS stack resumes only to end the process")
+}
+
+/// Calls `visit` with each mapped task stack, as `[low, high)`.
+pub(crate) fn for_each_stack(visit: &mut dyn FnMut(usize, usize)) {
+    with_tasks(|t| {
+        let records = t.records.iter().flatten().map(|record| &record.stack);
+        for stack in records.chain(&t.pool).chain(&t.hook_stacks).chain(&t.dead) {
+            visit(stack.low(), stack.top());
+        }
+    });
 }
 
 fn for_each_root(visit: &mut dyn FnMut(TaskRoot)) {
@@ -2398,9 +2560,12 @@ fn hooked_exit(status: i32) -> ! {
 
 /// `Runtime.halt` in a program that can register a hook. A pending signal begins the shutdown,
 /// and its ready hooks run first, as they would have on a JVM since the signal came. Hooks that
-/// all end by then end the process with the signal's status.
+/// all end by then end the process with the signal's status. In a callback from C no hook can
+/// run, so the halt is at once.
 fn hooked_halt(status: i32) -> ! {
-    if let Some(signal) = shutdown::pending_signal() {
+    if !gc::in_callback()
+        && let Some(signal) = shutdown::pending_signal()
+    {
         begin_for_signal(signal);
         // Without a deadline a hook could keep the halt from taking effect, so it is then at
         // once.
@@ -2500,14 +2665,14 @@ pub(crate) fn rooted<R>(root: *mut gc::JrtObjectHeader, switch: impl FnOnce() ->
 }
 
 /// The running task, in a program that can start one.
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 pub(crate) fn current_task() -> TaskRef {
     with_tasks(|t| t.sched.running())
 }
 
 /// Parks the running task until its I/O may have progressed, its time comes, or, for a virtual
 /// thread, it is interrupted. Returns which.
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 pub(crate) fn park_io(wait: IoWait, timeout: Timeout) -> Wake {
     with_tasks(|t| match t.sched.io_block(wait, timeout) {
         Outcome::Done(wake) => Ok(wake),
@@ -2519,7 +2684,7 @@ pub(crate) fn park_io(wait: IoWait, timeout: Timeout) -> Wake {
 /// [`park_io`] in a callback from C, which keeps the thread: the whole program waits until `fd`
 /// may have progressed in `direction`, or its time comes. A call that is `queued` waits for the
 /// call of another task, which cannot run, so only its time ends that. A signal waits for C.
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 pub(crate) fn hold_for_io(
     fd: i32,
     direction: Direction,
@@ -2571,14 +2736,14 @@ pub(crate) fn hold_for_io(
 }
 
 /// Readies a task parked by [`park_io`].
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 pub(crate) fn io_ready(task: TaskRef) {
     with_tasks(|t| t.sched.io_ready(task));
 }
 
 /// Lets the others run when the running slice has ended, so that a task whose calls never wait
 /// does not keep the only thread.
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 pub(crate) fn give_way_if_due() {
     let now = Monotonic.now();
     if now >= SLICE_END.load(Ordering::Relaxed) {
@@ -2759,6 +2924,8 @@ fn hooked_wait(wait: Wait) {
 fn wait_in_callback(wait: Wait) {
     match wait {
         Wait::Open { .. } | Wait::Hooks(_) => {}
+        // The caller's one attempt fails on a descriptor that is not ready and does not block.
+        Wait::Ready { fd, .. } if does_not_block(fd) => {}
         Wait::Ready { fd, events, .. } => {
             let mut poll = libc::pollfd {
                 fd,

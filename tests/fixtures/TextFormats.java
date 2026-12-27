@@ -120,6 +120,7 @@ public class TextFormats {
         rounding();
         parsing();
         choices();
+        choiceArrays();
         quotedChoices();
         attributedCopies();
         attributedSubRanges();
@@ -385,6 +386,27 @@ public class TextFormats {
                 + new ChoiceFormat("0#'|'pipe|1#it''s").format(1));
         show("choice equals", () -> c.equals(c.clone()) + " " + (c.hashCode() == c.clone().hashCode()));
         show("choice empty", () -> new ChoiceFormat("").format(1));
+    }
+
+    /** Neither an array handed in nor one handed out writes through to the format. */
+    static void choiceArrays() {
+        double[] limits = {1, 2};
+        String[] formats = {"one", "two"};
+        ChoiceFormat built = new ChoiceFormat(limits, formats);
+        ChoiceFormat set = new ChoiceFormat("0#x");
+        set.setChoices(limits, formats);
+        limits[0] = 9;
+        formats[1] = "changed";
+        System.out.println("choice kept " + built.toPattern() + " " + set.toPattern());
+        built.getLimits()[0] = 9;
+        ((String[]) built.getFormats())[1] = "changed";
+        System.out.println("choice handed out " + built.toPattern() + " " + (built.getLimits() == built.getLimits())
+                + " " + (built.getFormats() == built.getFormats()) + " " + built.getFormats().getClass().getSimpleName());
+        show("choice lengths", () -> {
+            set.setChoices(new double[] {1}, new String[0]);
+            return "set";
+        });
+        System.out.println("choice after refusal " + set.toPattern());
     }
 
     /** A null argument prints as null under every format type, and the caller's array keeps it. */

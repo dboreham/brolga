@@ -77,16 +77,29 @@ public abstract class Charset implements Comparable<Charset> {
             throw new IllegalArgumentException("Null charset name");
         }
         checkCanonicalName(charsetName);
-        String name = charsetName.toLowerCase(Locale.ROOT);
+        String name = lowerAscii(charsetName);
         Charset charset = Charsets.value.get(name);
         return charset != null ? charset : Utf32Names.value.get(name);
+    }
+
+    // brolgac: the key a name is looked up by. A legal charset name is ASCII, and a property value
+    // that is not selects nothing (fixture CharsetProperties). String.toLowerCase would link the
+    // character tables.
+    private static String lowerAscii(String name) {
+        char[] chars = name.toCharArray();
+        for (int i = 0; i < chars.length; i++) {
+            if (chars[i] >= 'A' && chars[i] <= 'Z') {
+                chars[i] += 'a' - 'A';
+            }
+        }
+        return new String(chars);
     }
 
     // brolgac: the charset a system property selects, for the default charset and for IO's
     // input, or null when the name is none of them. The UTF-32 charsets are not among them, so
     // a program that reads text in the default charset links no UTF-32 code.
     public static Charset __jrtPropertyCharset(String name) {
-        return name == null ? null : Charsets.value.get(name.toLowerCase(Locale.ROOT));
+        return name == null ? null : Charsets.value.get(lowerAscii(name));
     }
 
     public static Charset forName(String charsetName) {
@@ -98,8 +111,12 @@ public abstract class Charset implements Comparable<Charset> {
     }
 
     public static Charset forName(String charsetName, Charset fallback) {
-        Charset charset = lookup(charsetName);
-        return charset != null ? charset : fallback;
+        try {
+            Charset charset = lookup(charsetName);
+            return charset != null ? charset : fallback;
+        } catch (IllegalCharsetNameException illegal) {
+            return fallback;
+        }
     }
 
     public static boolean isSupported(String charsetName) {
@@ -221,9 +238,9 @@ public abstract class Charset implements Comparable<Charset> {
                     StandardCharsets.ISO_8859_1, brolga.internal.SingleByteCharset.ISO_8859_15,
                     StandardCharsets.UTF_16, StandardCharsets.UTF_16BE, StandardCharsets.UTF_16LE };
             for (Charset charset : charsets) {
-                value.put(charset.name().toLowerCase(Locale.ROOT), charset);
+                value.put(lowerAscii(charset.name()), charset);
                 for (String alias : charset.aliases) {
-                    value.put(alias.toLowerCase(Locale.ROOT), charset);
+                    value.put(lowerAscii(alias), charset);
                 }
             }
         }
@@ -239,9 +256,9 @@ public abstract class Charset implements Comparable<Charset> {
         static {
             Charset[] charsets = { Utf32Charsets.UTF_32, Utf32Charsets.UTF_32BE, Utf32Charsets.UTF_32LE };
             for (Charset charset : charsets) {
-                value.put(charset.name().toLowerCase(Locale.ROOT), charset);
+                value.put(lowerAscii(charset.name()), charset);
                 for (String alias : charset.aliases) {
-                    value.put(alias.toLowerCase(Locale.ROOT), charset);
+                    value.put(lowerAscii(alias), charset);
                 }
             }
         }

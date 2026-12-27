@@ -1,5 +1,6 @@
 package brolga.internal;
 
+import com.sun.net.httpserver.spi.HttpServerProvider;
 import java.nio.file.spi.FileTypeDetector;
 import java.time.chrono.Chronology;
 import java.time.zone.ZoneRulesProvider;
@@ -47,5 +48,22 @@ public final class ListedProviders {
             detectors.add(detector);
         }
         return detectors;
+    }
+
+    /** The first provider, or the one of the name the system property gave. */
+    public static HttpServerProvider httpServerProvider(
+            ServiceLoader<HttpServerProvider> listed, String named) {
+        if (named == null) {
+            for (HttpServerProvider provider : listed) {
+                return provider;
+            }
+            return null;
+        }
+        for (ServiceLoader.Provider<HttpServerProvider> provider : listed.stream().toList()) {
+            if (provider.type().getName().equals(named)) {
+                return provider.get();
+            }
+        }
+        return null;
     }
 }

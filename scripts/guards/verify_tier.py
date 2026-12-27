@@ -7,7 +7,7 @@ that declares a native method or that the runtime knows by name (`library_reason
 
 The parts in `FOCUSED` run in full only for a change to the runtime, the collector or code
 generation (`memory_causes`). Every other change runs them on the differential tests it adds, edits
-or gives a fixture to (`scripts/changed_tests.py`), and GitHub runs them in full after the merge
+or gives a fixture to (`scripts/changed_tests.py`), and GitHub runs them in full once a day
 (`.github/workflows/stress-suite.yml`).
 
 usage: verify_tier.py paths [--base REV]    print the changed paths, to carry to a machine

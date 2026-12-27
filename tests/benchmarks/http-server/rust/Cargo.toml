@@ -1,0 +1,13 @@
+[package]
+name = "shop"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of the compiler's workspace.
+[workspace]
+
+[dependencies]
+axum = "0.8.9"
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread"] }

@@ -225,6 +225,40 @@ mod tests {
         }
     }
 
+    /// A privileged process ignores the pause report path; the plain child writes it.
+    #[cfg(all(debug_assertions, not(miri)))]
+    #[test]
+    fn a_privileged_process_writes_no_pause_file() {
+        const VARIABLE: &str = "BROLGA_GC_PAUSE_REPORT";
+        if let Ok(mode) = std::env::var(CHILD) {
+            let _guard = (mode == "faked").then(|| faked::set(true));
+            crate::pauses::arm();
+            std::process::exit(0);
+        }
+        let exe = std::env::current_exe().expect("the test binary has a path");
+        for mode in ["faked", "real"] {
+            let path =
+                std::env::temp_dir().join(format!("brolga-pauses-{}-{mode}", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let out = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "privilege::tests::a_privileged_process_writes_no_pause_file",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, mode)
+                .env(VARIABLE, &path)
+                .output()
+                .expect("the test binary starts");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{mode}: {stderr}");
+            let written = path.exists();
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(written, mode == "real", "{VARIABLE} {mode}: {stderr}");
+        }
+    }
+
     /// A panic in a privileged program prints no backtrace. Rust's default hook reads
     /// `RUST_BACKTRACE` and prints instruction pointers, so the runtime's hook replaces it. Each
     /// child panics with the variable set. The control child keeps the default hook and must print

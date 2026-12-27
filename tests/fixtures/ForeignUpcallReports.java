@@ -32,6 +32,36 @@ public class ForeignUpcallReports {
         System.exit(3);
     }
 
+    static void stop() {
+        Runtime.getRuntime().halt(4);
+    }
+
+    static void hook() {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> System.out.println("hook")));
+    }
+
+    // A hook that calls C, which calls back into `target`.
+    static void inHook(String target) {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println("hook");
+            try {
+                down("run", FunctionDescriptor.ofVoid(ADDRESS))
+                        .invokeExact(stub(target, ACTION, Arena.global()));
+            } catch (Throwable e) {
+                throw new AssertionError(e);
+            }
+            System.out.println("hook done");
+        }));
+    }
+
+    static void onThread(String target, boolean virtual) throws Throwable {
+        MemorySegment up = stub(target, ACTION, Arena.global());
+        Runnable call = () -> ownStack("run", up);
+        Thread thread = virtual ? Thread.ofVirtual().unstarted(call) : new Thread(call);
+        thread.start();
+        thread.join();
+    }
+
     static long same(long x) {
         return x;
     }
@@ -47,6 +77,14 @@ public class ForeignUpcallReports {
 
     static long fail(long x) {
         throw new IllegalStateException("from the callback");
+    }
+
+    static void aligned(MemorySegment at) {
+        say();
+    }
+
+    static MemorySegment noSegment() {
+        return null;
     }
 
     // Each reports by failing in one of the ways its name says.
@@ -218,6 +256,30 @@ public class ForeignUpcallReports {
                     down("call_kept", ACTION).invokeExact();
                 }
                 case "exit" -> down("run", take).invokeExact(stub("leave", ACTION, arena));
+                case "exit-on-thread" -> onThread("leave", false);
+                case "exit-on-thread-with-hook" -> {
+                    hook();
+                    onThread("leave", false);
+                }
+                // Neither a file to delete nor a hook that was removed again counts.
+                case "exit-with-a-deletion" -> {
+                    new java.io.File(System.getenv("UPCALL_FILE")).deleteOnExit();
+                    Thread removed = new Thread(() -> System.out.println("removed"));
+                    Runtime.getRuntime().addShutdownHook(removed);
+                    Runtime.getRuntime().removeShutdownHook(removed);
+                    down("run", take).invokeExact(stub("leave", ACTION, arena));
+                }
+                case "halt" -> down("run", take).invokeExact(stub("stop", ACTION, arena));
+                case "halt-with-hook" -> {
+                    hook();
+                    down("run", take).invokeExact(stub("stop", ACTION, arena));
+                }
+                case "halt-on-virtual-with-hook" -> {
+                    hook();
+                    onThread("stop", true);
+                }
+                case "halt-in-hook" -> inHook("stop");
+                case "exit-in-hook" -> inHook("leave");
                 case "uncaught" -> System.out.println((long) down("apply",
                                 FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG))
                         .invokeExact(stub("fail", UNARY, arena), 1L));
@@ -236,6 +298,11 @@ public class ForeignUpcallReports {
                     thread.start();
                     thread.join();
                 }
+                case "misaligned-argument" -> down("apply", FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG))
+                        .invokeExact(stub("aligned",
+                                FunctionDescriptor.ofVoid(ADDRESS.withTargetLayout(JAVA_LONG)), arena), 1L);
+                case "null-result" -> down("run", take).invokeExact(
+                        stub("noSegment", FunctionDescriptor.of(ADDRESS), arena));
                 case "print-throws", "print-exits", "string-throws", "message-throws" -> apply("failOddly");
                 case "err-replaced" -> {
                     var console = System.out;

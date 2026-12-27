@@ -663,6 +663,55 @@ impl JrtCCallOp {
     }
 }
 
+/// The second operand when the first is not zero, else the third. All run before the choice.
+#[pliron_op(
+    name = "jrt.select",
+    format = "$0 `,` $1 `,` $2 `:` type($0)",
+    interfaces = [NOpdsInterface<3>, OneResultInterface],
+)]
+pub struct JrtSelectOp;
+
+/// Codegen emits one conditional move, which takes an `i32` to test and picks between two
+/// integers of the result's type.
+impl Verify for JrtSelectOp {
+    fn verify(&self, ctx: &Context) -> PlironResult<()> {
+        let op = self.get_operation().deref(ctx);
+        let cond = op.get_operand(0).get_type(ctx);
+        let cond = cond.deref(ctx);
+        let cond = cond.downcast_ref::<IntegerType>();
+        if cond.is_none_or(|int| int.width() != 32) {
+            return verify_err!(self.loc(ctx), "jrt.select tests a value that is not an i32");
+        }
+        let result = op.get_result(0).get_type(ctx);
+        if !result.deref(ctx).is::<IntegerType>()
+            || [1, 2]
+                .iter()
+                .any(|&i| op.get_operand(i).get_type(ctx) != result)
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "jrt.select picks between two integers of its result's type"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl JrtSelectOp {
+    pub fn new(ctx: &mut Context, cond: Value, if_true: Value, if_false: Value) -> Self {
+        let result_ty = if_true.get_type(ctx);
+        let op = Operation::new(
+            ctx,
+            Self::get_concrete_op_info(),
+            vec![result_ty],
+            vec![cond, if_true, if_false],
+            vec![],
+            0,
+        );
+        Self { op }
+    }
+}
+
 /// Signed integer comparison producing a 32-bit 0/1 value.
 #[pliron_op(
     name = "jrt.icmp",
@@ -1908,11 +1957,12 @@ impl BranchOpInterface for JrtClassSwitchOp {
 /// Allocates a heap object initialized with the given `ClassMeta` symbol and byte size.
 #[pliron_op(
     name = "jrt.alloc_object",
-    format = "$jrt_alloc_class_meta ` size ` $jrt_alloc_size",
+    format = "$jrt_alloc_class_meta ` size ` $jrt_alloc_size opt_attr($jrt_alloc_in_frame, $BoolAttr, label($in_frame), delimiters(` [`, `]`))",
     interfaces = [NOpdsInterface<0>, OneResultInterface],
     attributes = (
         jrt_alloc_class_meta: StringAttr,
         jrt_alloc_size: IntegerAttr,
+        jrt_alloc_in_frame: BoolAttr,
     ),
     verifier = "succ",
 )]
@@ -1937,6 +1987,15 @@ impl JrtAllocObjectOp {
             IntegerAttr::new(u32_ty, APInt::from_u32(instance_size, bw(32))),
         );
         op
+    }
+
+    /// Puts the object in the frame instead of the heap.
+    pub fn set_in_frame(&self, ctx: &mut Context) {
+        self.set_attr_jrt_alloc_in_frame(ctx, BoolAttr::new(true));
+    }
+
+    pub fn in_frame(&self, ctx: &Context) -> bool {
+        self.get_attr_jrt_alloc_in_frame(ctx).is_some()
     }
 
     pub fn class_meta_symbol(&self, ctx: &Context) -> String {
@@ -3645,6 +3704,163 @@ mod tests {
         for (descriptor, valid) in [('F', true), ('V', true), ('L', false), ('[', false)] {
             let literal = JrtConstPrimitiveClassOp::new(ctx, descriptor);
             assert_eq!(literal.verify(ctx).is_ok(), valid, "{descriptor}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod select_tests {
+    use pliron::{
+        builtin::types::{IntegerType, Signedness},
+        context::Context,
+        op::Op,
+        operation::{Operation, verify_operation},
+        r#type::TypeHandle,
+    };
+
+    use super::*;
+
+    /// Whether a select verifies with a condition, two values and a result of these types.
+    fn verifies(ctx: &mut Context, [cond, a, b, result]: [TypeHandle; 4]) -> bool {
+        let block = BasicBlock::new(ctx, None, vec![cond, a, b]);
+        let operands = block.deref(ctx).arguments().collect();
+        let info = JrtSelectOp::get_concrete_op_info();
+        let op = Operation::new(ctx, info, vec![result], operands, vec![], 0);
+        verify_operation(op, ctx).is_ok()
+    }
+
+    #[test]
+    fn a_select_takes_an_i32_and_two_integers_of_its_result_type() {
+        let ctx = &mut Context::new();
+        let int: TypeHandle = IntegerType::get(ctx, 32, Signedness::Signed).into();
+        let long: TypeHandle = IntegerType::get(ctx, 64, Signedness::Signed).into();
+        let unsigned: TypeHandle = IntegerType::get(ctx, 32, Signedness::Unsigned).into();
+        let reference: TypeHandle = JrtPtrType::get(ctx).into();
+        let float: TypeHandle = FP32Type::get(ctx).into();
+
+        assert!(verifies(ctx, [int, int, int, int]));
+        assert!(verifies(ctx, [int, long, long, long]));
+        for wrong in [
+            [long, int, int, int],
+            [reference, int, int, int],
+            [int, int, long, int],
+            [int, long, int, int],
+            [int, int, int, long],
+            [int, int, unsigned, int],
+            [int, float, float, float],
+            [int, reference, reference, reference],
+        ] {
+            assert!(!verifies(ctx, wrong), "{wrong:?}");
+        }
+    }
+}
+
+const _: () = assert!(brolga_frontend::lifter::MAX_CONCAT_PIECES == brolga_rt::MAX_CONCAT_PIECES);
+
+/// Concatenates already converted pieces within the runtime's stack budget.
+#[pliron_op(
+    name = "jrt.concat",
+    format = "$jrt_concat_descriptor `(` operands(CharSpace(`,`)) `)`",
+    interfaces = [OneResultInterface],
+    attributes = (jrt_concat_descriptor: StringAttr),
+)]
+pub struct JrtConcatOp;
+
+impl JrtConcatOp {
+    pub fn new(ctx: &mut Context, descriptor: String, args: Vec<Value>) -> Self {
+        let ty = JrtPtrType::get(ctx).into();
+        let op = Operation::new(ctx, Self::get_concrete_op_info(), vec![ty], args, vec![], 0);
+        let op = Self { op };
+        op.set_attr_jrt_concat_descriptor(ctx, StringAttr::new(descriptor));
+        op
+    }
+    pub fn signature(&self, ctx: &Context) -> brolga_frontend::descriptor::MethodSignature {
+        brolga_frontend::descriptor::parse_method_descriptor(
+            self.get_attr_jrt_concat_descriptor(ctx)
+                .expect("concat descriptor")
+                .as_str(),
+        )
+        .expect("a concat descriptor parses")
+    }
+}
+
+impl Verify for JrtConcatOp {
+    fn verify(&self, ctx: &Context) -> PlironResult<()> {
+        let signature = self.signature(ctx);
+        let operands: Vec<_> = self.get_operation().deref(ctx).operands().collect();
+        if operands.len() != signature.params.len()
+            || operands.is_empty()
+            || operands.len() > brolga_rt::MAX_CONCAT_PIECES
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "concat pieces exceed their stack budget or disagree with descriptor"
+            );
+        }
+        for (value, kind) in operands.iter().zip(&signature.params) {
+            let ty = value.get_type(ctx);
+            let matches = match kind {
+                brolga_frontend::descriptor::JvmType::Reference(name) => {
+                    name == "java/lang/String" && ty.deref(ctx).is::<JrtPtrType>()
+                }
+                brolga_frontend::descriptor::JvmType::Float => ty.deref(ctx).is::<FP32Type>(),
+                brolga_frontend::descriptor::JvmType::Double => ty.deref(ctx).is::<FP64Type>(),
+                kind => ty
+                    .deref(ctx)
+                    .downcast_ref::<IntegerType>()
+                    .is_some_and(|int| {
+                        int.is_signed()
+                            && int.width()
+                                == if matches!(kind, brolga_frontend::descriptor::JvmType::Long) {
+                                    64
+                                } else {
+                                    32
+                                }
+                    }),
+            };
+            if !matches {
+                return verify_err!(self.loc(ctx), "concat piece type disagrees with its kind");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod concat_tests {
+    use super::*;
+    use pliron::operation::verify_operation;
+
+    #[test]
+    fn concat_verification_rejects_wrong_piece_types_and_stack_overflow() {
+        let ctx = &mut Context::new();
+        let int = IntegerType::get(ctx, 32, Signedness::Signed).into();
+        let long = IntegerType::get(ctx, 64, Signedness::Signed).into();
+        let ptr = JrtPtrType::get(ctx).into();
+        let block = BasicBlock::new(ctx, None, vec![int, long, ptr]);
+        let values: Vec<_> = block.deref(ctx).arguments().collect();
+        for (descriptor, args, valid) in [
+            ("(I)Ljava/lang/String;".to_owned(), vec![values[0]], true),
+            ("(J)Ljava/lang/String;".to_owned(), vec![values[1]], true),
+            (
+                "(Ljava/lang/String;)Ljava/lang/String;".to_owned(),
+                vec![values[2]],
+                true,
+            ),
+            ("(I)Ljava/lang/String;".to_owned(), vec![values[1]], false),
+            ("(J)Ljava/lang/String;".to_owned(), vec![values[0]], false),
+            ("(I)Ljava/lang/String;".to_owned(), vec![values[2]], false),
+            (
+                format!(
+                    "({})Ljava/lang/String;",
+                    "I".repeat(brolga_rt::MAX_CONCAT_PIECES + 1)
+                ),
+                vec![values[0]; brolga_rt::MAX_CONCAT_PIECES + 1],
+                false,
+            ),
+        ] {
+            let op = JrtConcatOp::new(ctx, descriptor, args);
+            assert_eq!(verify_operation(op.get_operation(), ctx).is_ok(), valid);
         }
     }
 }

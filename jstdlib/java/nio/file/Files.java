@@ -187,7 +187,37 @@ public final class Files {
     public static String readString(Path path, Charset cs) throws IOException {
         Objects.requireNonNull(cs);
         byte[] bytes = readAllBytes(path);
-        return cs.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        try {
+            return cs.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (MalformedInputException e) {
+            if (!cs.equals(StandardCharsets.UTF_8)) {
+                throw e;
+            }
+            ByteBuffer in = ByteBuffer.wrap(bytes);
+            cs.newDecoder().decode(in, CharBuffer.allocate(bytes.length), true);
+            throw new MalformedInputException(wholeStringLength(bytes, in.position()));
+        }
+    }
+
+    /**
+     * The length {@code readString} reports for malformed UTF-8 at {@code at}, which is not the
+     * decoder's: that of the whole sequence the lead byte announces where the file holds it, and
+     * otherwise mostly 1 (fixture FileStreamDevices).
+     */
+    private static int wholeStringLength(byte[] bytes, int at) {
+        int lead = bytes[at] & 0xff;
+        int left = bytes.length - at;
+        if (lead >= 0xe0 && lead <= 0xef) {
+            if (left >= 3) {
+                return 3;
+            }
+            if (left == 2) {
+                int second = bytes[at + 1] & 0xff;
+                boolean continues = (second & 0xc0) == 0x80 && (lead != 0xe0 || second >= 0xa0);
+                return continues ? 1 : 2;
+            }
+        }
+        return lead >= 0xf0 && lead <= 0xf7 && left >= 4 ? 4 : 1;
     }
 
     public static BufferedReader newBufferedReader(Path path) throws IOException {

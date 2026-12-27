@@ -8,7 +8,7 @@ import java.util.function.IntBinaryOperator;
 /**
  * The JDK's InflaterInputStream or GZIPInputStream and ours, over equal sources, driven by the
  * same calls. After every call the outcome, the protected state and the calls made on the source
- * must agree.
+ * must agree, except as {@link #damage} says.
  */
 final class StreamTwin {
     /** A source that returns what it is told to, and records the calls made on it. */
@@ -82,11 +82,21 @@ final class StreamTwin {
 
         String state();
 
+        /** The part of the state that says how much input the stream has taken from its source. */
+        String input();
+
+        /** The checksum of what reads have returned, where the stream keeps one. */
+        default long checksum() {
+            return 0;
+        }
+
+        boolean finished();
+
         void dictionary(byte[] dictionary);
     }
 
     private static String inflaterState(java.util.zip.Inflater z) {
-        String s = z.getRemaining() + " " + z.needsInput() + " " + z.needsDictionary() + " " + z.finished();
+        String s = z.needsDictionary() + " " + z.finished();
         try {
             return s + " " + z.getBytesRead() + " " + z.getBytesWritten() + " " + z.getAdler();
         } catch (IllegalStateException e) {
@@ -95,7 +105,7 @@ final class StreamTwin {
     }
 
     private static String inflaterState(ours.Inflater z) {
-        String s = z.getRemaining() + " " + z.needsInput() + " " + z.needsDictionary() + " " + z.finished();
+        String s = z.needsDictionary() + " " + z.finished();
         try {
             return s + " " + z.getBytesRead() + " " + z.getBytesWritten() + " " + z.getAdler();
         } catch (IllegalStateException e) {
@@ -112,8 +122,16 @@ final class StreamTwin {
             return this;
         }
 
+        public String input() {
+            return "len " + len + " " + inf.getRemaining() + " " + inf.needsInput();
+        }
+
+        public boolean finished() {
+            return inf.finished();
+        }
+
         public String state() {
-            return "len " + len + " " + inflaterState(inf);
+            return inflaterState(inf);
         }
 
         public void dictionary(byte[] dictionary) {
@@ -130,8 +148,16 @@ final class StreamTwin {
             return this;
         }
 
+        public String input() {
+            return "len " + len + " " + inf.getRemaining() + " " + inf.needsInput();
+        }
+
+        public boolean finished() {
+            return inf.finished();
+        }
+
         public String state() {
-            return "len " + len + " " + inflaterState(inf);
+            return inflaterState(inf);
         }
 
         public void dictionary(byte[] dictionary) {
@@ -148,8 +174,20 @@ final class StreamTwin {
             return this;
         }
 
+        public String input() {
+            return "len " + len + " " + inf.getRemaining() + " " + inf.needsInput();
+        }
+
+        public long checksum() {
+            return crc.getValue();
+        }
+
+        public boolean finished() {
+            return inf.finished();
+        }
+
         public String state() {
-            return "len " + len + " eos " + eos + " crc " + crc.getValue() + " " + inflaterState(inf);
+            return "eos " + eos + " " + inflaterState(inf);
         }
 
         public void dictionary(byte[] dictionary) {
@@ -166,8 +204,20 @@ final class StreamTwin {
             return this;
         }
 
+        public String input() {
+            return "len " + len + " " + inf.getRemaining() + " " + inf.needsInput();
+        }
+
+        public long checksum() {
+            return crc.getValue();
+        }
+
+        public boolean finished() {
+            return inf.finished();
+        }
+
         public String state() {
-            return "len " + len + " eos " + eos + " crc " + crc.getValue() + " " + inflaterState(inf);
+            return "eos " + eos + " " + inflaterState(inf);
         }
 
         public void dictionary(byte[] dictionary) {
@@ -186,6 +236,28 @@ final class StreamTwin {
     /** What the last call did, the same for both. */
     long produced;
     String thrown;
+
+    /**
+     * What the inflater threw in a skip of more than 512 bytes, or null. The JDK's skip inflates
+     * into at most 512 bytes and ours into more, so the last call before the damage can have filled
+     * its array in one and not in the other. From then on one of the two may ask the source for
+     * more where the other does not, and answer with what that read brought, and a gzip stream's
+     * crc has taken in another part of the output: the status page's row on decompression lists
+     * this. Everything else must still agree.
+     */
+    private String damage;
+
+    private static final String ENDED = "java.io.EOFException: Unexpected end of ZLIB input stream";
+    private static final String SOURCE_FAILED = "java.io.IOException: the source failed";
+
+    /** The count of the skip that is being compared, else 0. */
+    private long skipping;
+
+    private boolean allowed(String x, String y) {
+        if (damage == null || x == null || y == null) return false;
+        String other = x.equals(damage) ? y : y.equals(damage) ? x : null;
+        return ENDED.equals(other) || SOURCE_FAILED.equals(other);
+    }
 
     private StreamTwin(Source sourceA, Source sourceB, String setup) {
         this.sourceA = sourceA;
@@ -240,16 +312,30 @@ final class StreamTwin {
         String log = sourceA.drain();
         history.add(name + " -> " + (x == null ? String.valueOf(first) : x) + "  [" + log + "]");
         if (history.size() > 30) history.removeFirst();
-        if (first != second || (x == null ? y != null : !x.equals(y))) {
+        if (allowed(x, y)) {
+            Compare.count("calls answered differently after a long skip met damage", 1);
+        } else if (first != second || (x == null ? y != null : !x.equals(y))) {
             fail("outcome: jdk " + (x == null ? first : x) + ", ours " + (y == null ? second : y));
         }
         produced = first;
         thrown = x;
         String other = sourceB.drain();
-        if (!log.equals(other)) fail("source calls: jdk " + log + ", ours " + other);
+        if (damage == null && !log.equals(other)) fail("source calls: jdk " + log + ", ours " + other);
+        // A damaged trailer of a gzip member is found once the inflater has finished, and does not count.
+        boolean met = damage == null && skipping > 512 && x != null
+                && x.startsWith("java.util.zip.ZipException: ") && !a.finished();
+        if (met) damage = x;
         if (a != null) {
             String p = a.state();
             String q = b.state();
+            if (damage == null || met) {
+                p = a.input() + " " + p;
+                q = b.input() + " " + q;
+            }
+            if (damage == null) {
+                p = a.checksum() + " " + p;
+                q = b.checksum() + " " + q;
+            }
             if (!p.equals(q)) fail("state: jdk " + p + ", ours " + q);
         }
     }
@@ -275,7 +361,9 @@ final class StreamTwin {
     }
 
     void skip(long n) {
+        skipping = n;
         both("skip(" + n + ")", s -> side(s).stream().skip(n));
+        skipping = 0;
     }
 
     void available() {

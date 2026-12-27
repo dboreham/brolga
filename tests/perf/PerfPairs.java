@@ -398,8 +398,12 @@ public class PerfPairs {
         return f + d;
     }
 
-    static boolean regex(String s) {
-        return s.matches("a+b"); // perf: RegexCompiledPerCall
+    static boolean regex(String s, String pattern) {
+        return s.matches(pattern); // perf: RegexCompiledPerCall
+    }
+
+    static boolean constantRegex(String s) {
+        return s.matches("a+b");
     }
 
     static int splitOnChar(String s) {
@@ -407,7 +411,7 @@ public class PerfPairs {
     }
 
     static int splitOnPattern(String s) {
-        return s.split(", ").length; // perf: RegexCompiledPerCall
+        return s.split(", ").length;
     }
 
     static String format(int n) {
@@ -464,7 +468,7 @@ public class PerfPairs {
         t += lambdaOptimized(n);
         lambdaStored();
         t += (int) (cachedConstants() + uncachedConstants() + (long) floatingConstants());
-        t += boxing(n) + (regex("aab") ? 1 : 0) + format(n).length();
+        t += boxing(n) + (regex("aab", "a+b") ? 1 : 0) + (constantRegex("aab") ? 1 : 0) + format(n).length();
         t += splitOnChar("a,b") + splitOnPattern("a, b");
         t += twoHelpers(ints);
         keepMade(n);

@@ -1,6 +1,6 @@
 package java.security;
 
-/** An entity such as a user or group. {@code implies} is not provided, because it needs {@code Subject}. */
+/** An identity, such as a user. There is no {@code javax.security.auth}, so no {@code implies}. */
 public interface Principal {
     boolean equals(Object another);
 

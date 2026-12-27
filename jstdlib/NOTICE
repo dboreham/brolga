@@ -7,8 +7,8 @@ data/tzdb.bin.gz has its header beside it, in tzdb.bin.gz.txt).
 
 Unicode Common Locale Data Repository (CLDR) 47
     brolga/internal/LocaleData.java, WeekRules.java, ZoneStrings.java, ZoneParseNames.java,
-    ZoneTextNames.java, java/util/TimeZoneNames.java and TimeZoneShortNames.java hold data derived
-    from CLDR.
+    ZoneTextNames.java, ZoneKeys.java, java/util/TimeZoneNames.java and TimeZoneShortNames.java
+    hold data derived from CLDR.
     So do the regions marked "BEGIN generated" in java/util/CalendarNames.java and
     java/text/SimpleDateFormat.java here, and in java/text/DateFormat.java,
     java/text/DateFormatSymbols.java, java/time/format/SimpleDateTimeFormatStyleProvider.java and
@@ -19,6 +19,11 @@ Unicode Common Locale Data Repository (CLDR) 47
 Unicode Character Database 16.0.0
     brolga/internal/NormalizationData.java holds data derived from UnicodeData.txt.
     Copyright (c) Unicode, Inc., under the Unicode License v3, whose text is in LICENSE-UNICODE
+
+Unicode Character Database 3.2
+    brolga/internal/IdnData.java holds the tables of RFC 3454 and Normalization Form KC data, as
+    Python's stringprep and unicodedata modules give them.
+    Copyright (c) Unicode, Inc., under the Unicode License v3, whose text is in LICENSE-UNICODE
     beside this file.
 
 IANA Time Zone Database (tzdata) 2026f
@@ -26,9 +31,10 @@ IANA Time Zone Database (tzdata) 2026f
     come from the tz database, which is in the public domain.
 
 zlib 1.3.1 (https://github.com/madler/zlib, tag v1.3.1, commit 51b7f2a)
-    brolga/internal/Inflate.java and InflateTables.java are altered versions: inflate.c, inflate.h,
-    inftrees.c and inftrees.h translated to Java. They are not the original software. zlib's notice
-    follows, and each of the two files carries it.
+    brolga/internal/Inflate.java, InflateTables.java, Deflate.java and DeflateTrees.java are altered
+    versions: inflate.c, inflate.h, inftrees.c, inftrees.h, deflate.c, deflate.h, trees.c and trees.h
+    translated to Java. They are not the original software. zlib's notice follows, and each of the
+    four files carries it.
 
     Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
 

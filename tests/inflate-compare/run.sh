@@ -15,6 +15,6 @@ for name in Inflater InflaterInputStream GZIPInputStream ByteRange; do
     sed 's/^package java\.util\.zip;$/package ours; import java.util.zip.*;/' \
         "$repo/jstdlib/java/util/zip/$name.java" > "$work/ours/$name.java"
 done
-javac -nowarn -d "$work/classes" "$repo"/jstdlib/brolga/internal/Inflate*.java "$work"/ours/*.java "$here"/*.java \
+javac -nowarn -d "$work/classes" "$repo"/jstdlib/brolga/internal/{Inflate*,Streams}.java "$work"/ours/*.java "$here"/*.java \
     "$repo"/tests/fixtures/packages/inflate/deflate/Bits.java
 exec java ${INFLATE_JAVA_OPTS:-} -cp "$work/classes" Compare "$@"

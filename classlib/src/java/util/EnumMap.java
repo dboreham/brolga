@@ -410,4 +410,9 @@ public class EnumMap<K extends Enum<K>, V> extends AbstractMap<K, V> implements 
         }
         return cachedValues;
     }
+
+    @Override
+    boolean __jrtRemovesByKey() {
+        return true;
+    }
 }

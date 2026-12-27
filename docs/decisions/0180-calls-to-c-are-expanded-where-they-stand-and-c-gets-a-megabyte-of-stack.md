@@ -33,7 +33,7 @@ Games and most native libraries need calls to C. JNI is not planned (decision 00
 | Native Image, handles made during the build | 11.6 to 11.9 | 13.5 | 26.7 |
 | Native Image, handles made at run time | 2,240 | 3,520 | 3,520 |
 
-- **Where the time goes.** `critical` leaves out the change of the thread's state around the call, which one OS thread never needs. With it OpenJDK is faster than brolgac, whose loop repeats the checks of the handle and the arena at every call. A shared arena costs nothing more here, because no other thread can close it during the call.
+- **Where the time goes.** `critical` leaves out the change of the thread's state around the call, which one OS thread never needs. With it OpenJDK is faster than brolgac, whose loop repeats the comparisons of the handle and the arena at every call. Decision 0218 has it load their values once. A shared arena costs nothing more here, because no other thread can close it during the call.
 
 - **Programs without calls to C** (`HelloWorld`, `StackTraces`, `ScopedValueThreads`, `ScopedValueSignal`): the same instructions, symbols and file size. `.rodata` holds 208 more bytes, unused constants of the runtime that the linker keeps.
 

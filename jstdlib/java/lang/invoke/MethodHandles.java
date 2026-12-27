@@ -1,20 +1,21 @@
 package java.lang.invoke;
 
+import brolga.internal.ArrayHandles;
 import brolga.internal.ByteViews;
 import java.nio.ByteOrder;
 import java.util.Objects;
 
 /**
- * The lookup of method handles and {@code VarHandle}s. The compiler answers {@link #lookup} and a
- * lookup's {@code find} methods itself, so the bodies here run only for a use it
- * does not see.
+ * The lookup of method handles and {@code VarHandle}s. The compiler replaces every call of
+ * {@link #lookup} and of a lookup's {@code find} methods with code of its own, so their bodies here
+ * run only for a use that it does not see.
  */
 public class MethodHandles {
     private MethodHandles() {
     }
 
     public static Lookup lookup() {
-        throw new UnsupportedOperationException("lookup() is answered where it is called");
+        throw new UnsupportedOperationException("the compiler replaces every call of lookup");
     }
 
     /** What looks methods up, with the access of the class that asked for it. */
@@ -36,22 +37,22 @@ public class MethodHandles {
 
         public MethodHandle findStatic(Class<?> refc, String name, MethodType type)
                 throws NoSuchMethodException, IllegalAccessException {
-            throw new UnsupportedOperationException("findStatic is answered where it is called");
+            throw new UnsupportedOperationException("the compiler replaces every call of findStatic");
         }
 
         public MethodHandle findVirtual(Class<?> refc, String name, MethodType type)
                 throws NoSuchMethodException, IllegalAccessException {
-            throw new UnsupportedOperationException("findVirtual is answered where it is called");
+            throw new UnsupportedOperationException("the compiler replaces every call of findVirtual");
         }
 
         public VarHandle findVarHandle(Class<?> recv, String name, Class<?> type)
                 throws NoSuchFieldException, IllegalAccessException {
-            throw new UnsupportedOperationException("findVarHandle is answered where it is called");
+            throw new UnsupportedOperationException("the compiler replaces every call of findVarHandle");
         }
 
         public VarHandle findStaticVarHandle(Class<?> decl, String name, Class<?> type)
                 throws NoSuchFieldException, IllegalAccessException {
-            throw new UnsupportedOperationException("findStaticVarHandle is answered where it is called");
+            throw new UnsupportedOperationException("the compiler replaces every call of findStaticVarHandle");
         }
 
         @Override
@@ -60,8 +61,30 @@ public class MethodHandles {
         }
     }
 
+    public static VarHandle arrayElementVarHandle(Class<?> arrayClass) throws IllegalArgumentException {
+        if (arrayClass == null) {
+            throw new NullPointerException("Cannot invoke \"java.lang.Class.isArray()\" because \"arrayClass\" is null");
+        }
+        if (!arrayClass.isArray()) {
+            throw new IllegalArgumentException("not an array: " + arrayClass);
+        }
+        return ArrayHandles.make(arrayClass);
+    }
+
     public static VarHandle byteArrayViewVarHandle(Class<?> viewArrayClass, ByteOrder byteOrder)
             throws IllegalArgumentException {
+        var type = viewType(viewArrayClass, byteOrder);
+        return ByteViews.make(type, byteOrder == ByteOrder.BIG_ENDIAN);
+    }
+
+    public static VarHandle byteBufferViewVarHandle(Class<?> viewArrayClass, ByteOrder byteOrder)
+            throws IllegalArgumentException {
+        var type = viewType(viewArrayClass, byteOrder);
+        return ByteViews.makeOverBuffer(type, byteOrder == ByteOrder.BIG_ENDIAN);
+    }
+
+    /** The type of the numbers of a view, after the checks that both kinds of view make. */
+    private static Class<?> viewType(Class<?> viewArrayClass, ByteOrder byteOrder) {
         Objects.requireNonNull(byteOrder);
         if (viewArrayClass == null) {
             throw new NullPointerException(
@@ -70,11 +93,11 @@ public class MethodHandles {
         if (!viewArrayClass.isArray()) {
             throw new IllegalArgumentException("not an array: " + viewArrayClass);
         }
-        Class<?> type = viewArrayClass.getComponentType();
+        var type = viewArrayClass.getComponentType();
         if (type != short.class && type != char.class && type != int.class && type != long.class
                 && type != float.class && type != double.class) {
             throw new UnsupportedOperationException();
         }
-        return ByteViews.make(type, byteOrder == ByteOrder.BIG_ENDIAN);
+        return type;
     }
 }

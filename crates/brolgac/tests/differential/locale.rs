@@ -85,6 +85,11 @@ fn region_overrides_keep_only_matching_number_data() {
 }
 
 #[test]
+fn region_overrides_select_the_exponent_symbol() {
+    assert_fixture_parity_all_modes("LocaleRegionSymbols", &[]);
+}
+
+#[test]
 fn currency_text_uses_root_data_for_unmatched_scripts() {
     assert_fixture_parity_all_modes("ScriptCurrencyData", &[]);
 }
@@ -521,16 +526,16 @@ fn a_default_set_before_any_other_locale_use_is_the_one_case_mappings_follow() {
     assert_locale_environments("LocaleSetCategoryFirst", &exactly(&environments));
 }
 
-/// A heap too small to read the default locale from the environment, whose variant is made long.
+/// A heap that a fixture can fill, and a default locale whose long variant then has no room.
 /// The JVM does not read `BROLGA_MAX_HEAP`, so it runs with its usual heap.
 fn no_room_for_the_default_locale(language: &str) -> [(&'static str, String); 2] {
-    let variant = "a".repeat(10_000);
+    let variant = "a".repeat(60_000);
     [
         (
             "JAVA_TOOL_OPTIONS",
             format!("-Duser.language={language} -Duser.variant={variant}"),
         ),
-        ("BROLGA_MAX_HEAP", "64k".to_owned()),
+        ("BROLGA_MAX_HEAP", "4m".to_owned()),
     ]
 }
 
@@ -547,7 +552,7 @@ fn a_set_default_that_throws_leaves_the_case_mappings_alone() {
     let env = no_room_for_the_default_locale("en");
     let env = env.each_ref().map(|(name, value)| (*name, value.as_str()));
     let out = run_fixture_natively("LocaleSetAfterFailedRead", &env, &[]);
-    assert_eq!(out, "105\nout of memory\nnot set\n105\n");
+    assert_eq!(out, "105\nout of memory\nnot set\n105\n65536\n");
 }
 
 #[test]

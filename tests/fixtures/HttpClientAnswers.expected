@@ -1,0 +1,24 @@
+status HTTP/1.1 2000 OK ! ProtocolException
+status HTTP/1.1<9>200 OK ! ProtocolException
+bare CR field ! ProtocolException
+no colon ! ProtocolException
+empty name ! ProtocolException
+colon name ! ProtocolException
+cl neg ! ProtocolException
+cl plus ! ProtocolException
+cl junk ! ProtocolException
+cl empty ! ProtocolException
+cl huge ! ProtocolException
+cl twice differ ! ProtocolException
+cl list ! ProtocolException
+cl folded ! ProtocolException
+te folded ! ProtocolException
+chunked ext trailer -> 200 HTTP_1_1 {transfer-encoding=[chunked]} [hi]
+chunked + cl ! ProtocolException
+te gzip ! ProtocolException
+te gzip, chunked ! ProtocolException
+te identity ! ProtocolException
+te 1.0 ! ProtocolException
+chunk bad size ! ProtocolException
+chunk neg size ! ProtocolException
+chunk bare LF ! ProtocolException

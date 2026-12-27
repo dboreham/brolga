@@ -1,0 +1,36 @@
+version 0 .d.example takes d.example www.d.example a.b.d.example D.EXAMPLE
+version 0 d.example takes d.example www.d.example a.b.d.example D.EXAMPLE
+version 0 .example takes
+version 0 example takes
+version 0 h.local takes h.local x.h.local
+version 0 .h.local takes h.local x.h.local
+version 0 .local takes h h.local x.h.local
+version 0 d.example. takes d.example. x.d.example.
+version 0 .d.example. takes d.example. x.d.example.
+version 0 .2.3.4 takes
+version 0 2.3.4 takes
+version 0 1.2.3.4 takes 1.2.3.4
+version 0 [::1] takes [::1]
+version 0 [::A] takes [::a]
+version 1 .d.example takes d.example www.d.example D.EXAMPLE
+version 1 d.example takes d.example D.EXAMPLE
+version 1 .example takes
+version 1 example takes
+version 1 h.local takes h h.local
+version 1 .h.local takes h.local x.h.local
+version 1 .local takes h h.local
+version 1 d.example. takes d.example.
+version 1 .d.example. takes d.example. x.d.example.
+version 1 .2.3.4 takes
+version 1 2.3.4 takes
+version 1 1.2.3.4 takes 1.2.3.4
+version 1 [::1] takes [::1]
+version 1 [::A] takes [::a]
+entries [http://one.example, http://two.example]
+expired [http://one.example]
+removed [] false
+== inside a label
+b.com takes xb.com false
+B.COM takes xb.com false
+http://xb.com/ received [], stored 0
+http://b.com/ received [], stored 0

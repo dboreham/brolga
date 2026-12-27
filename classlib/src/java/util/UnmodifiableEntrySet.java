@@ -89,6 +89,37 @@ class UnmodifiableEntrySet<K, V> extends UnmodifiableSet<Map.Entry<K, V>> {
         }
     }
 
+    // brolgac: the underlying set is asked only contains, of a read-only view, so a caller's equals
+    // gets no entry it could write to (fixture UnmodifiableMapViews).
+    @SuppressWarnings("unchecked")
+    @Override
+    public boolean contains(Object o) {
+        return o instanceof Map.Entry<?, ?> entry
+                && underlyingCollection.contains(new ReadOnly<>((Map.Entry<K, V>) entry));
+    }
+
+    @Override
+    public boolean containsAll(Collection<?> c) {
+        for (Object o : c) {
+            if (!contains(o)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // brolgac: unlike the other sets' equals, this one lets an element's exception out
+    // (CollectionEqualsForeign).
+    @Override
+    public boolean equals(Object o) {
+        return o == this || o instanceof Set<?> other && other.size() == size() && containsAll(other);
+    }
+
+    @Override
+    public int hashCode() {
+        return super.hashCode();
+    }
+
     // brolgac: the underlying spliterator, handing out read-only entries.
     @Override
     public Spliterator<Map.Entry<K, V>> spliterator() {

@@ -202,6 +202,13 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
             associatedMap = hm;
         }
 
+        // The entry and key sets walk themselves whatever the sizes (RemoveAllNull, IdentityViews).
+        @Override
+        public boolean removeAll(Collection<?> c) {
+            Objects.requireNonNull(c);
+            return removeIf(c::contains);
+        }
+
         IdentityHashMap<K, V> hashMap() {
             return associatedMap;
         }
@@ -315,7 +322,8 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
     @SuppressWarnings("this-escape")
     public IdentityHashMap(Map<? extends K, ? extends V> map) {
         this(calculateCapacity(map.size()));
-        putAllImpl(map);
+        // Through putAll(), which a subclass may override (fixture CollectionConstructorCalls).
+        putAll(map);
     }
 
     @Override
@@ -331,9 +339,14 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
     public Object clone() {
         try {
             IdentityHashMap<K, V> map = (IdentityHashMap<K, V>) super.clone();
-            map.elementCount = 0;
+            // The table is copied with no call a subclass can override (fixture CloneCalls).
             map.elementData = newElementArray(elementData.length);
-            map.putAll(this);
+            for (int i = 0; i < elementData.length; i++) {
+                if (elementData[i] != null) {
+                    map.elementData[i] = (HashEntry<K, V>) elementData[i].clone();
+                }
+            }
+            map.modCount = 0;
 
             return map;
         } catch (CloneNotSupportedException e) {
@@ -434,6 +447,10 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
                     return Spliterator.DISTINCT | Spliterator.SIZED;
                 }
 
+                @Override public boolean removeAll(Collection<?> c) {
+                    Objects.requireNonNull(c);
+                    return removeIf(c::contains);
+                }
                 @Override public boolean contains(Object object) {
                     return containsKey(object);
                 }
@@ -449,6 +466,14 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
                 }
                 @Override public Iterator<K> iterator() {
                     return new KeyIterator<>(IdentityHashMap.this);
+                }
+                // The sum of the identity hash codes, as the documentation of this class says.
+                @Override public int hashCode() {
+                    int sum = 0;
+                    for (K key : this) {
+                        sum += System.identityHashCode(key);
+                    }
+                    return sum;
                 }
             };
         }
@@ -503,22 +528,12 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V
         return entry;
     }
 
+    // Each entry goes through put(), which a subclass may override (fixture
+    // CollectionConstructorCalls).
     @Override
     public void putAll(Map<? extends K, ? extends V> map) {
         if (!map.isEmpty()) {
-            putAllImpl(map);
-        }
-    }
-
-    private void putAllImpl(Map<? extends K, ? extends V> map) {
-        int capacity = elementCount + map.size();
-        if (capacity > threshold) {
-            rehash(capacity);
-        }
-        for (Iterator<? extends Entry<? extends K, ? extends V>> iter = map.entrySet().iterator();
-                iter.hasNext();) {
-            Entry<? extends K, ? extends V> entry = iter.next();
-            putImpl(entry.getKey(), entry.getValue());
+            super.putAll(map);
         }
     }
 

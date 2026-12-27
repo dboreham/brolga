@@ -29,10 +29,10 @@ class Multiplication {
     }
 
     /**
-     * Break point in digits (number of {@code int} elements)
-     * between Karatsuba and Pencil and Paper multiply.
+     * The length in {@code int} digits from which Karatsuba splits a product: timed on
+     * {@code multiply} of equal lengths from 1,024 to 16,384 bits.
      */
-    static final int whenUseKaratsuba = 63; // an heuristic value
+    static final int whenUseKaratsuba = 192;
 
     /**
      * An array with powers of ten that fit in the type {@code int}.
@@ -260,22 +260,118 @@ class Multiplication {
         }
     }
 
+    /**
+     * Adds the {@code aLen + bLen} digits of the product to the zeros in {@code t}: over 64-bit limbs,
+     * or digit by digit when an operand is so short that splitting into limbs costs more than it saves.
+     */
     static void multPAP(int[] a, int[] b, int[] t, int aLen, int bLen) {
+        if (Math.min(aLen, bLen) <= 4) {
+            for (int i = 0; i < aLen; i++) {
+                long carry = 0;
+                for (int j = 0; j < bLen; j++) {
+                    carry = unsignedMultAddAdd(a[i], b[j], t[i + j], (int) carry);
+                    t[i + j] = (int) carry;
+                    carry >>>= 32;
+                }
+                t[i + bLen] = (int) carry;
+            }
+            return;
+        }
         if (a == b && aLen == bLen) {
             square(a, aLen, t);
             return;
         }
+        columns(toLimbs(a, aLen, (aLen + 1) >> 1), toLimbs(b, bLen, (bLen + 1) >> 1), t, aLen + bLen);
+    }
 
-        for (int i = 0; i < aLen; i++) {
-            long carry = 0;
-            int aI = a[i];
-            for (int j = 0; j < bLen; j++) {
-               carry = unsignedMultAddAdd(aI, b[j], t[i + j], (int) carry);
-               t[i + j] = (int) carry;
-               carry >>>= 32;
-             }
-             t[i + bLen] = (int) carry;
+    /** The first {@code length} digits of a magnitude as {@code n >= (length + 1) / 2} 64-bit limbs. */
+    static long[] toLimbs(int[] digits, int length, int n) {
+        long[] limbs = new long[n];
+        for (int i = 0; i < length; i++) {
+            limbs[i >> 1] |= (digits[i] & 0xFFFFFFFFL) << (i << 5);
         }
+        return limbs;
+    }
+
+    /**
+     * The first {@code length} digits of {@code x * y}: the product (Handbook of Applied Cryptography,
+     * algorithm 14.12, or 14.16 when {@code x == y}), summed one column at a time.
+     */
+    private static void columns(long[] x, long[] y, int[] t, int length) {
+        // What the columns below carry into this one: c0 + c1 * 2^64.
+        long c0 = 0;
+        long c1 = 0;
+        for (int k = 0, at = 0; at < length; k++) {
+            int from = Math.max(k - y.length + 1, 0);
+            // The low and high words of the column's products are summed apart: s0 and s1 wrap,
+            // h0 and h1 add up the top halves of the same words, which tells how often they wrapped.
+            long s0 = 0;
+            long h0 = 0;
+            long s1 = 0;
+            long h1 = 0;
+            if (x == y) {
+                // x[i] * x[k-i] appears twice for i != k-i: sum one of each pair and double it.
+                for (int i = from, end = (k + 1) >> 1; i < end; i++) {
+                    long p = x[i];
+                    long q = x[k - i];
+                    long low = p * q;
+                    long high = Math.unsignedMultiplyHigh(p, q);
+                    s0 += low;
+                    h0 += low >>> 32;
+                    s1 += high;
+                    h1 += high >>> 32;
+                }
+                s0 <<= 1;
+                h0 <<= 1;
+                s1 <<= 1;
+                h1 <<= 1;
+                if ((k & 1) == 0 && k >> 1 < x.length) {
+                    long p = x[k >> 1];
+                    long low = p * p;
+                    long high = Math.unsignedMultiplyHigh(p, p);
+                    s0 += low;
+                    h0 += low >>> 32;
+                    s1 += high;
+                    h1 += high >>> 32;
+                }
+            } else {
+                for (int i = from, end = Math.min(k + 1, x.length); i < end; i++) {
+                    long p = x[i];
+                    long q = y[k - i];
+                    long low = p * q;
+                    long high = Math.unsignedMultiplyHigh(p, q);
+                    s0 += low;
+                    h0 += low >>> 32;
+                    s1 += high;
+                    h1 += high >>> 32;
+                }
+            }
+            // The column is w0 + w1 * 2^64 + w2 * 2^128, the carry from below included.
+            long w0 = s0 + c0;
+            long low = s1 + wraps(s0, h0);
+            long middle = low + c1;
+            long w1 = middle + carry(s0, c0, w0);
+            c1 = wraps(s1, h1) + carry(s1, low - s1, low) + carry(low, c1, middle) + carry(middle, w1 - middle, w1);
+            c0 = w1;
+            t[at++] = (int) w0;
+            if (at < length) {
+                t[at++] = (int) (w0 >>> 32);
+            }
+        }
+    }
+
+    /** The carry out of the unsigned 64-bit addition {@code a + b = sum}. */
+    static long carry(long a, long b, long sum) {
+        return ((a & b) | ((a | b) & ~sum)) >>> 63;
+    }
+
+    /**
+     * For fewer than 2^32 words with wrapping sum {@code sum} and sum of top halves {@code tops}:
+     * how often the sum wrapped. The words add up to {@code tops * 2^32} plus their low halves.
+     */
+    static long wraps(long sum, long tops) {
+        long shifted = tops << 32;
+        return (tops >>> 32) + carry(shifted, sum - shifted, sum);
     }
 
     /**
@@ -381,36 +477,10 @@ class Multiplication {
         return res;
     }
 
-    /**
-     *  Performs a<sup>2</sup>
-     *  @param a The number to square.
-     *  @param aLen The length of the number to square.
-     */
+    /** Writes the {@code 2 * aLen} digits of the square of {@code a} to {@code res} and returns it. */
     static int[] square(int[] a, int aLen, int[] res) {
-        long carry;
-
-        for (int i = 0; i < aLen; i++) {
-            carry = 0;
-            for (int j = i + 1; j < aLen; j++) {
-                carry = unsignedMultAddAdd(a[i], a[j], res[i + j], (int) carry);
-                res[i + j] = (int) carry;
-                carry >>>= 32;
-            }
-            res[i + aLen] = (int) carry;
-        }
-
-        BitLevel.shiftLeftOneBit(res, res, aLen << 1);
-
-        carry = 0;
-        for (int i = 0, index = 0; i < aLen; i++, index++) {
-            carry = unsignedMultAddAdd(a[i], a[i], res[index], (int) carry);
-            res[index] = (int) carry;
-            carry >>>= 32;
-            index++;
-            carry += res[index] & 0xFFFFFFFFL;
-            res[index] = (int) carry;
-            carry >>>= 32;
-        }
+        long[] x = toLimbs(a, aLen, (aLen + 1) >> 1);
+        columns(x, x, res, aLen << 1);
         return res;
     }
 

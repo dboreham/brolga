@@ -11,20 +11,19 @@
 //! [`INTERRUPTED`], when it fails. An address crosses as the 4 or 16 bytes of the Java array, a
 //! port and a scope id.
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 mod blocking;
-#[cfg_attr(target_os = "linux", path = "linux.rs")]
-#[cfg_attr(not(target_os = "linux"), path = "refused.rs")]
+#[cfg_attr(windows, path = "refused.rs")]
 mod entries;
-#[cfg(unix)]
+#[cfg(not(windows))]
 mod interfaces;
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 mod names;
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 pub(crate) mod sys;
 
 pub use entries::*;
-#[cfg(unix)]
+#[cfg(not(windows))]
 pub use interfaces::jrt_interface_scope;
 
 /// [`interfaces::jrt_interface_scope`] where the runtime has no sockets: no interface has the
@@ -41,7 +40,7 @@ pub unsafe extern "C" fn jrt_interface_scope(
 ) -> i32 {
     -1
 }
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 pub use names::*;
 
 /// The handle was closed, before the call or while it waited.
@@ -59,7 +58,7 @@ pub const OPTION_KEEP_ALIVE: i32 = 3;
 pub const OPTION_LINGER: i32 = 4;
 pub const OPTION_REUSE_PORT: i32 = 5;
 pub const OPTION_OOB_INLINE: i32 = 6;
-/// The buffer sizes are half what Linux reports, which counts its own bookkeeping.
+/// Linux reports twice the buffer size that was set, counting its own bookkeeping.
 pub const OPTION_SEND_BUFFER: i32 = 7;
 pub const OPTION_RECEIVE_BUFFER: i32 = 8;
 pub const OPTION_TRAFFIC_CLASS: i32 = 9;

@@ -18,7 +18,11 @@
 //! share one kind, because `baload` and `bastore` serve both.
 //!
 //! A call writes every field and array element except stable fields (see [`StableFields`]).
-//! Any operation this pass does not know counts as a call.
+//! Any operation this pass does not know counts as a call. A call to C writes nothing in a
+//! program that cannot make a callback: C then runs no Java code and has no address in the heap.
+//!
+//! A `checkcast` of a value to a class an earlier one, which dominates it, cast it to is replaced
+//! by that one's result, since an object never changes its class.
 //!
 //! The walk visits blocks in reverse postorder. A block with one forward predecessor starts from
 //! that predecessor's facts; a join keeps the facts all forward predecessors agree on. A loop
@@ -50,7 +54,7 @@ use brolga_frontend::{
     ClassOrigin, ProgramMetadata, is_constructor_symbol,
     java_dialect::{
         CheckedLocation, ElemKind, JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp,
-        JavaBrOp, JavaCastProofCheckOp, JavaCatchExceptionOp, JavaCheckCastOp,
+        JavaBrOp, JavaCCallOp, JavaCastProofCheckOp, JavaCatchExceptionOp, JavaCheckCastOp,
         JavaCheckExceptionOp, JavaCheckReceiverOp, JavaClearExceptionOp, JavaCondBrOp,
         JavaConstClassOp, JavaConstDoubleOp, JavaConstFloatOp, JavaConstIntOp, JavaConstLongOp,
         JavaConstNullOp, JavaConstPrimitiveClassOp, JavaConstStringOp, JavaDispatchCheckOp,
@@ -64,6 +68,7 @@ use brolga_frontend::{
         JavaSwitchOp, JavaThrowOp, JavaUnaryOp, JavaUnwindReturnOp, JavaUpcastOp, JavaViewLoadOp,
         JavaViewStoreOp,
     },
+    shown_name,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -87,7 +92,7 @@ use crate::{
         OpProvenance,
         decisions::{DecisionLog, LoadKiller, LoadRecord},
         domtree::DomTree,
-        unwrap_upcast,
+        func_has_op, unwrap_upcast,
     },
 };
 
@@ -203,6 +208,11 @@ enum Key {
     },
     Local {
         slot: u16,
+        ty: TypeHandle,
+    },
+    /// The result of a `checkcast`, which nothing writes.
+    Cast {
+        obj: Value,
         ty: TypeHandle,
     },
 }
@@ -399,6 +409,7 @@ struct LoopWrites {
 pub struct LoadElimStats {
     pub loads_eliminated: usize,
     pub loads_hoisted: usize,
+    pub casts_eliminated: usize,
 }
 
 fn functions(ctx: &Context, module: ModuleOp) -> Vec<FuncOp> {
@@ -416,6 +427,8 @@ pub struct LoadElimConfig<'a> {
     pub java_threads: JavaThreads,
     /// Each load removed or moved is read again where it stood, and compared.
     pub checks_trap: bool,
+    /// The program can make callbacks, so a call to C can run any Java code.
+    pub c_calls_run_java: bool,
     /// A planted wrong fact: a poll counts as an op that runs nothing.
     pub poll_effect_free: bool,
     /// A planted wrong fact: in these functions a loop writes nothing in the heap.
@@ -444,6 +457,7 @@ pub fn run_load_elim(
         let mut pass = FuncPass::new(ctx, func, metadata, &stable, &init);
         pass.poll_effect_free = config.poll_effect_free;
         pass.checks_trap = config.checks_trap;
+        pass.c_calls_run_java = config.c_calls_run_java;
         let symbol = func.get_symbol_name(ctx).to_string();
         pass.loop_writes_ignored = config.loop_writes_ignored.contains(&symbol.as_str());
         for (load, check) in pass.run(ctx, log, &mut stats) {
@@ -465,6 +479,9 @@ struct FuncPass<'a> {
     /// A planted wrong fact: a poll counts as an op that runs nothing.
     poll_effect_free: bool,
     checks_trap: bool,
+    c_calls_run_java: bool,
+    /// Whether the function holds a call to C.
+    calls_c: bool,
     /// A planted wrong fact: a loop writes nothing in the heap.
     loop_writes_ignored: bool,
     /// Each load check added, after the load it stands for, which may be erased by now.
@@ -512,6 +529,8 @@ impl<'a> FuncPass<'a> {
             func,
             poll_effect_free: false,
             checks_trap: false,
+            c_calls_run_java: true,
+            calls_c: func_has_op(ctx, func, |op| Operation::is_op::<JavaCCallOp>(op, ctx)),
             loop_writes_ignored: false,
             checks: Vec::new(),
             init,
@@ -732,7 +751,10 @@ impl<'a> FuncPass<'a> {
                 let Some((key, needs_nonnull)) = self.load_key(ctx, op) else {
                     continue;
                 };
-                if matches!(key, Key::Elem { .. }) || state.facts.contains_key(&key) {
+                // A cast can throw.
+                if matches!(key, Key::Elem { .. } | Key::Cast { .. })
+                    || state.facts.contains_key(&key)
+                {
                     continue;
                 }
                 let operands_outside =
@@ -800,7 +822,7 @@ impl<'a> FuncPass<'a> {
             Key::Field { field, .. } => Some(Class::Field(self.names.name_of(field))),
             Key::Static { field } => Some(Class::Static(self.names.name_of(field))),
             Key::Elem { class, .. } => Some(Class::Elem(class)),
-            Key::Length { .. } => None,
+            Key::Length { .. } | Key::Cast { .. } => None,
             Key::Local { slot, .. } => Some(Class::Local(slot)),
         }
     }
@@ -812,7 +834,7 @@ impl<'a> FuncPass<'a> {
     fn load_key(&mut self, ctx: &Context, op: Ptr<Operation>) -> Option<(Key, Option<Value>)> {
         let metadata = self.init.metadata;
         if let Some(get) = Operation::get_op::<JavaGetFieldOp>(op, ctx) {
-            let obj = unwrap_upcast(ctx, op.deref(ctx).get_operand(0));
+            let obj = self.object(ctx, op.deref(ctx).get_operand(0));
             let field =
                 self.names
                     .field(metadata, get.owner(ctx), get.name(ctx), get.descriptor(ctx));
@@ -834,6 +856,10 @@ impl<'a> FuncPass<'a> {
         } else if Operation::is_op::<JavaArrayLengthOp>(op, ctx) {
             let arr = unwrap_upcast(ctx, op.deref(ctx).get_operand(0));
             Some((Key::Length { arr }, Some(arr)))
+        } else if Operation::is_op::<JavaCheckCastOp>(op, ctx) {
+            let obj = self.object(ctx, op.deref(ctx).get_operand(0));
+            let ty = op.deref(ctx).get_result(0).get_type(ctx);
+            self.calls_c.then_some((Key::Cast { obj, ty }, None))
         } else if let Some(load) = Operation::get_op::<JavaLocalLoadOp>(op, ctx) {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
             Some((
@@ -866,6 +892,7 @@ impl<'a> FuncPass<'a> {
             Effect::Writes(Class::Local(store.slot(ctx)))
         } else if is_effect_free(ctx, op, self.stability.fields.java_threads)
             || (self.poll_effect_free && Operation::is_op::<JavaPollSignalOp>(op, ctx))
+            || (!self.c_calls_run_java && Operation::is_op::<JavaCCallOp>(op, ctx))
         {
             Effect::None
         } else {
@@ -927,7 +954,11 @@ impl<'a> FuncPass<'a> {
                         self.check_load(ctx, op, known);
                         result.replace_all_uses_with(ctx, &known);
                         Operation::erase(op, ctx);
-                        stats.loads_eliminated += 1;
+                        if matches!(key, Key::Cast { .. }) {
+                            stats.casts_eliminated += 1;
+                        } else {
+                            stats.loads_eliminated += 1;
+                        }
                         continue;
                     }
                     _ => {
@@ -946,7 +977,7 @@ impl<'a> FuncPass<'a> {
             }
 
             if let Some(put) = Operation::get_op::<JavaPutFieldOp>(op, ctx) {
-                let obj = unwrap_upcast(ctx, op.deref(ctx).get_operand(0));
+                let obj = self.object(ctx, op.deref(ctx).get_operand(0));
                 let value = op.deref(ctx).get_operand(1);
                 let descriptor = put.descriptor(ctx);
                 if forwardable(&descriptor) {
@@ -995,6 +1026,27 @@ impl<'a> FuncPass<'a> {
         }
     }
 
+    /// The value that names the object `value` is. In a function that calls C, that looks through
+    /// the arguments of blocks with one predecessor, which inlining leaves between a handle's
+    /// checks and their loads.
+    fn object(&self, ctx: &Context, value: Value) -> Value {
+        let mut value = unwrap_upcast(ctx, value);
+        while self.calls_c
+            && let DefiningEntity::Block(bb) = value.defining_entity()
+            && let &[pred] = self.dom.preds(bb)
+            && let Some(term) = pred.deref(ctx).get_terminator(ctx)
+            && Operation::is_op::<JavaBrOp>(term, ctx)
+        {
+            let index = bb
+                .deref(ctx)
+                .arguments()
+                .position(|arg| arg == value)
+                .expect("a block argument is one of its block's");
+            value = unwrap_upcast(ctx, term.deref(ctx).get_operand(index));
+        }
+        value
+    }
+
     fn load_record(&self, ctx: &Context, at: Ptr<Operation>) -> LoadRecord {
         let killer = if let Some(put) = Operation::get_op::<JavaPutFieldOp>(at, ctx) {
             LoadKiller::FieldStore {
@@ -1017,6 +1069,7 @@ impl<'a> FuncPass<'a> {
                 class: label.class_name(ctx),
             }
         } else if let Some((owner, name, _)) = crate::perf::callee(ctx, at) {
+            let name = shown_name(&owner, &name).to_owned();
             LoadKiller::Call { owner, name }
         } else {
             LoadKiller::Other {

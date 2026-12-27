@@ -88,10 +88,7 @@ final class RegexCode {
             boolean anchored, boolean surrogates, boolean wideClasses) {
         this.code = code;
         this.tests = tests;
-        this.accepts = new CodePointTest[tests.length];
-        for (int i = 0; i < tests.length; i++) {
-            accepts[i] = tests[i] instanceof CodePointTest.Narrow narrow ? narrow.accepts() : tests[i];
-        }
+        this.accepts = unwrapped(tests);
         this.groupCount = groupCount;
         this.registerCount = registerCount;
         this.firstChar = firstChar;
@@ -99,6 +96,21 @@ final class RegexCode {
         this.anchored = anchored;
         this.surrogates = surrogates;
         this.wideClasses = wideClasses;
+    }
+
+    /** `tests` without their Narrow wrappers, or `tests` itself when none has one. */
+    private static CodePointTest[] unwrapped(CodePointTest[] tests) {
+        CodePointTest[] accepts = tests;
+        for (int i = 0; i < tests.length; i++) {
+            if (tests[i] instanceof CodePointTest.Narrow narrow) {
+                if (accepts == tests) {
+                    accepts = new CodePointTest[tests.length];
+                    System.arraycopy(tests, 0, accepts, 0, tests.length);
+                }
+                accepts[i] = narrow.accepts();
+            }
+        }
+        return accepts;
     }
 
     /** Line terminators outside UNIX_LINES mode. */

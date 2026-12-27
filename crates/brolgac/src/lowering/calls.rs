@@ -3,7 +3,9 @@
 
 use brolga_frontend::{
     CallKind, ClassInfo, ConcreteMethods, FindingKind, MethodInfo, ProgramMetadata, ResolvedMethod,
-    hierarchy::Visibility, is_library_class, java_dialect::DispatchKind,
+    hierarchy::{Visibility, is_concatenation},
+    is_library_class,
+    java_dialect::DispatchKind,
 };
 use rustc_hash::FxHashSet;
 
@@ -125,6 +127,9 @@ pub(crate) fn classify_static(
     name: &str,
     descriptor: &str,
 ) -> CallTarget {
+    if is_concatenation(owner, name) {
+        return CallTarget::Runtime("jrt_concat");
+    }
     match resolve_call_intrinsic(IntrinsicCallKind::Static, owner, name, descriptor) {
         Some(ResolvedIntrinsic::Runtime(sym)) => return CallTarget::Runtime(sym),
         Some(ResolvedIntrinsic::CurrentThread) => return CallTarget::CurrentThread,

@@ -25,6 +25,7 @@ import java.util.random.RandomGenerator;
 import java.util.stream.DoubleStream;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
+import java.util.stream.StreamSupport;
 import brolga.internal.Threads;
 
 public class Random extends Object implements RandomGenerator, Serializable {
@@ -381,60 +382,80 @@ public class Random extends Object implements RandomGenerator, Serializable {
         }
     }
 
+    // brolgac: every stream reports its size, Long.MAX_VALUE for the endless ones, as the JDK
+    // documents them to be equivalent (fixture RandomStreamCharacteristics).
+    @Override
+    public IntStream ints() {
+        return StreamSupport.__jrtDrawnInts(this::nextInt, Long.MAX_VALUE);
+    }
+
     @Override
     public IntStream ints(long streamSize) {
         checkSize(streamSize);
-        return LongStream.range(0, streamSize).mapToInt(i -> nextInt());
+        return StreamSupport.__jrtDrawnInts(this::nextInt, streamSize);
     }
 
     @Override
     public IntStream ints(long streamSize, int origin, int bound) {
         checkSize(streamSize);
         checkRange(origin, bound);
-        return LongStream.range(0, streamSize).mapToInt(i -> RandomGenerator.super.nextInt(origin, bound));
+        return StreamSupport.__jrtDrawnInts(() -> RandomGenerator.super.nextInt(origin, bound), streamSize);
     }
 
     @Override
     public IntStream ints(int origin, int bound) {
         checkRange(origin, bound);
-        return IntStream.generate(() -> RandomGenerator.super.nextInt(origin, bound));
+        // Not through the sized form, which a subclass may override: the JVM calls no override.
+        return StreamSupport.__jrtDrawnInts(() -> RandomGenerator.super.nextInt(origin, bound), Long.MAX_VALUE);
+    }
+
+    @Override
+    public LongStream longs() {
+        return StreamSupport.__jrtDrawnLongs(this::nextLong, Long.MAX_VALUE);
     }
 
     @Override
     public LongStream longs(long streamSize) {
         checkSize(streamSize);
-        return LongStream.range(0, streamSize).map(i -> nextLong());
+        return StreamSupport.__jrtDrawnLongs(this::nextLong, streamSize);
     }
 
     @Override
     public LongStream longs(long streamSize, long origin, long bound) {
         checkSize(streamSize);
         checkRange(origin, bound);
-        return LongStream.range(0, streamSize).map(i -> RandomGenerator.super.nextLong(origin, bound));
+        return StreamSupport.__jrtDrawnLongs(() -> RandomGenerator.super.nextLong(origin, bound), streamSize);
     }
 
     @Override
     public LongStream longs(long origin, long bound) {
         checkRange(origin, bound);
-        return LongStream.generate(() -> RandomGenerator.super.nextLong(origin, bound));
+        // Not through the sized form, which a subclass may override: the JVM calls no override.
+        return StreamSupport.__jrtDrawnLongs(() -> RandomGenerator.super.nextLong(origin, bound), Long.MAX_VALUE);
+    }
+
+    @Override
+    public DoubleStream doubles() {
+        return StreamSupport.__jrtDrawnDoubles(this::nextDouble, Long.MAX_VALUE);
     }
 
     @Override
     public DoubleStream doubles(long streamSize) {
         checkSize(streamSize);
-        return LongStream.range(0, streamSize).mapToDouble(i -> nextDouble());
+        return StreamSupport.__jrtDrawnDoubles(this::nextDouble, streamSize);
     }
 
     @Override
     public DoubleStream doubles(long streamSize, double origin, double bound) {
         checkSize(streamSize);
         checkRange(origin, bound);
-        return LongStream.range(0, streamSize).mapToDouble(i -> RandomGenerator.super.nextDouble(origin, bound));
+        return StreamSupport.__jrtDrawnDoubles(() -> RandomGenerator.super.nextDouble(origin, bound), streamSize);
     }
 
     @Override
     public DoubleStream doubles(double origin, double bound) {
         checkRange(origin, bound);
-        return DoubleStream.generate(() -> RandomGenerator.super.nextDouble(origin, bound));
+        // Not through the sized form, which a subclass may override: the JVM calls no override.
+        return StreamSupport.__jrtDrawnDoubles(() -> RandomGenerator.super.nextDouble(origin, bound), Long.MAX_VALUE);
     }
 }

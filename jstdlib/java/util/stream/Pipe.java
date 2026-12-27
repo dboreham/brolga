@@ -139,6 +139,28 @@ abstract class Pipe {
     /** The number of elements, read when the terminal operation starts; -1 when only traversal tells. */
     abstract long knownSize();
 
+    /**
+     * Binds the source to what it holds now. By the Spliterator documentation, a late-binding
+     * spliterator does that at its first query for the size.
+     */
+    void bindSource() {
+        if (upstream != null) {
+            upstream.bindSource();
+        }
+    }
+
+    /**
+     * What concat does to a half as it is built. The JVM asks each half's size then, which binds a
+     * late-binding source under any stages (fixture ConcatBinding).
+     */
+    void bindAsHalf() {
+        if (upstream != null) {
+            upstream.bindAsHalf();
+        } else {
+            bindSource();
+        }
+    }
+
     /** Marks this stage used by an operation, or throws if it already was. */
     final void link() {
         if (used) {
@@ -168,6 +190,21 @@ abstract class Pipe {
             throw new IllegalArgumentException(Long.toString(n));
         }
         link();
+    }
+
+    /**
+     * A sort that has to hold its input refuses a known size no array can have, before anything is
+     * read. The bound and the message are the JVM's (fixture RandomStreamSorted).
+     */
+    static void requireArraySize(Pipe up) {
+        if (up.state.pastArraySize && up.knownSize() >= PipeState.ARRAY_BOUND) {
+            throw new IllegalArgumentException("Stream size exceeds max array size");
+        }
+    }
+
+    /** Whether a concat input holds such a source. */
+    static boolean pastArraySize(Object input) {
+        return input instanceof Pipe pipe && pipe.state.pastArraySize;
     }
 
     /** The size after limit(max), from the size before it; -1 stays unknown. */
@@ -209,6 +246,9 @@ abstract class Pipe {
         }
 
         long estimate() {
+            if (!started) {
+                bindSource();
+            }
             long n = left();
             return n < 0 ? Pipe.this.estimate() : n;
         }

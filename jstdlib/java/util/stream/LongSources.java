@@ -91,6 +91,7 @@ final class LongSources {
         Range(long start, long last) {
             this.start = start;
             this.last = last;
+            state.noteSize(last - start + 1);
         }
 
         /** A range too long to count reports neither DISTINCT nor SORTED, as on the JVM. */
@@ -183,21 +184,36 @@ final class LongSources {
         }
     }
 
+    /**
+     * generate, and the streams that random generators report a size for (fixture
+     * RandomStreamCharacteristics).
+     */
     static final class Generate extends Source {
         private final LongSupplier supplier;
+        /** How many values there are; negative for the endless stream of generate. */
+        private final long size;
 
-        Generate(LongSupplier supplier) {
+        Generate(LongSupplier supplier, long size) {
             this.supplier = supplier;
+            this.size = size;
+            state.noteSize(size);
         }
 
         @Override
         int ownCharacteristics() {
-            return Spliterator.IMMUTABLE;
+            return size < 0 ? Spliterator.IMMUTABLE
+                    : Spliterator.IMMUTABLE | Spliterator.NONNULL | Spliterator.SUBSIZED;
+        }
+
+        @Override
+        long knownSize() {
+            return size;
         }
 
         @Override
         void push(LongReceiver r) {
-            while (r.take(supplier.getAsLong())) {
+            // A negative count never reaches 0.
+            for (long left = size; left != 0 && r.take(supplier.getAsLong()); left--) {
             }
             r.done();
         }
@@ -205,8 +221,14 @@ final class LongSources {
         @Override
         Cursor cursor(LongReceiver r) {
             return new ObjSources.Step(r::done) {
+                private long left = size;
+
                 @Override
                 boolean advance() {
+                    if (left == 0) {
+                        return false;
+                    }
+                    left--;
                     return r.take(supplier.getAsLong());
                 }
             };
@@ -250,8 +272,15 @@ final class LongSources {
         Concat c = new Concat(a, b);
         // Read once, here: a later change to an input does not show (probe ConcatParallelMode).
         c.state.parallel = a.isParallel() || b.isParallel();
+        c.state.pastArraySize = Pipe.pastArraySize(a) || Pipe.pastArraySize(b);
         c.state.addHandler(a::close);
         c.state.addHandler(b::close);
+        if (a instanceof LongPipe pipe) {
+            pipe.bindAsHalf();
+        }
+        if (b instanceof LongPipe pipe) {
+            pipe.bindAsHalf();
+        }
         return c;
     }
 
@@ -272,6 +301,17 @@ final class LongSources {
                 return sa < 0 || sb < 0 ? -1 : sa + sb;
             }
             return -1;
+        }
+
+        // An outer concat asks the halves of an inner one again, as the JVM does.
+        @Override
+        void bindAsHalf() {
+            if (a instanceof LongPipe pipe) {
+                pipe.bindAsHalf();
+            }
+            if (b instanceof LongPipe pipe) {
+                pipe.bindAsHalf();
+            }
         }
 
         /** What both inputs report, less DISTINCT and SORTED. */
@@ -343,6 +383,7 @@ final class LongSources {
                 @Override
                 public boolean step() {
                     if (!ended) {
+                        drainHalf(second ? b : a);
                         if (current.step()) {
                             return true;
                         }
@@ -358,6 +399,13 @@ final class LongSources {
                     return false;
                 }
             };
+        }
+
+        /** A forEachRemaining of the joined stream is one of the half being read. */
+        private void drainHalf(LongStream s) {
+            if (s instanceof LongPipe pipe) {
+                pipe.state.draining = state.draining && !pipe.state.shortCircuit;
+            }
         }
 
         private static Cursor start(LongStream s, LongStages.Forward forward) {
@@ -422,6 +470,12 @@ final class LongSources {
         @Override
         void forEachNull() {
             bind().forEachRemaining((LongConsumer) null);
+        }
+
+        /** A supplier is asked for its spliterator here, and the spliterator for its size. */
+        @Override
+        void bindAsHalf() {
+            bind().estimateSize();
         }
 
         /** With no operation on it, the stream hands back the spliterator it was given. */

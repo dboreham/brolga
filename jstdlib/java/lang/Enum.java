@@ -1,6 +1,8 @@
 package java.lang;
 
-public abstract class Enum<E extends Enum<E>> implements Comparable<E>, java.io.Serializable {
+import java.lang.constant.Constable;
+
+public abstract class Enum<E extends Enum<E>> implements Constable, Comparable<E>, java.io.Serializable {
     private final String name;
     private final int ordinal;
 

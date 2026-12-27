@@ -98,10 +98,8 @@ abstract class CharBufferImpl extends CharBuffer {
         }
         int sz = remaining();
         if (position > 0) {
-            int src = position;
-            for (int i = 0; i < sz; ++i) {
-                putChar(i, getChar(src++));
-            }
+            // Both kinds of heap buffer copy their own elements in bulk, overlapping or not.
+            putImpl(0, this, position, sz);
         }
         position = sz;
         limit = capacity();

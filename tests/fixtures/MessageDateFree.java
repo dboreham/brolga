@@ -1,3 +1,4 @@
+import java.text.ChoiceFormat;
 import java.text.MessageFormat;
 import java.text.ParsePosition;
 import java.util.Arrays;
@@ -27,5 +28,7 @@ public class MessageDateFree {
         } catch (IllegalArgumentException e) {
             System.out.println(e.getMessage());
         }
+        // The program's own choices, in no message, bring in no newer element type.
+        System.out.println(new ChoiceFormat("0#none|1#one").format(1));
     }
 }

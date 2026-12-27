@@ -88,13 +88,15 @@ pub fn parse_size(text: &str) -> Option<usize> {
     count.checked_mul(unit)
 }
 
-/// The heap limit: the one compiled in, else the one `JAVA_TOOL_OPTIONS` gives, else none. The
+/// The heap limit a setting gives: the one compiled in, else the one `JAVA_TOOL_OPTIONS` gives,
+/// else none, which leaves it to the container. The
 /// compiled one stands for the JVM's command line, which wins over the variable.
 fn heap_limit(compiled: usize, options: Option<usize>) -> usize {
     match (compiled, options) {
-        (0, Some(from_options)) => from_options,
+        (0, Some(from_options)) => from_options.min(isize::MAX.unsigned_abs()),
         (0, None) => usize::MAX,
-        (compiled, _) => compiled,
+        // The largest number stands for no setting, so a maximum that large is cut to half.
+        (compiled, _) => compiled.min(isize::MAX.unsigned_abs()),
     }
 }
 
@@ -124,6 +126,7 @@ pub(crate) fn setting(
         return compiled;
     };
     match raw.to_str().and_then(parse_size).filter(|&v| accept(v)) {
+        Some(value) if var == MAX_HEAP_VAR => value.min(isize::MAX.unsigned_abs()),
         Some(value) => value,
         None => invalid(var, what, &raw),
     }
@@ -163,8 +166,26 @@ pub extern "C" fn jrt_arm_limits(max_heap: usize, stack_size: usize) {
         0 => DEFAULT_STACK_SIZE,
         size => size,
     };
-    gc::set_heap_max(heap);
+    if heap != usize::MAX {
+        let minimum = gc::minimum_heap();
+        if heap < minimum {
+            crate::report(format_args!(
+                "Error occurred during initialization\nToo small maximum heap: minimum is {minimum} bytes"
+            ));
+            std::process::exit(1);
+        }
+    }
+    match heap {
+        usize::MAX => gc::set_heap_max_from_container(),
+        limit => gc::set_heap_max(limit),
+    }
     gc::arm_cushion();
+    if gc::heap_over_limit() {
+        crate::report(format_args!(
+            "Error occurred during initialization\nToo small maximum heap"
+        ));
+        std::process::exit(1);
+    }
     let main_thread = is_main_thread();
     let low = thread_stack_low(main_thread);
     let reserve = stack_reserve(gc::current_frame_pointer() - low);
@@ -369,14 +390,65 @@ fn stack_limits(low: usize, reserve: usize, size: usize) -> (usize, usize) {
     (limit, low + (reserve / 4).max(MIN_STACK_FLOOR))
 }
 
+/// The end of the main thread's stack. The kernel copies the program's file name (`AT_EXECFN`)
+/// into the stack's top page, so the page after that string ends the stack.
+#[cfg(all(not(miri), any(target_os = "linux", windows)))]
+#[inline(always)]
+fn main_stack_top() -> usize {
+    // SAFETY: `AT_EXECFN` is always present on Linux and points to a NUL-terminated string that
+    // lives as long as the process.
+    let name_end = unsafe {
+        let name = libc::getauxval(libc::AT_EXECFN) as *const libc::c_char;
+        name.addr() + libc::strlen(name) + 1
+    };
+    // SAFETY: `sysconf` has no preconditions.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+        .expect("the page size is positive");
+    name_end.next_multiple_of(page)
+}
+
+/// The running thread's stack, as `[low, high)`. Windows gives every thread's bounds, the
+/// first thread's too.
+#[cfg(all(not(miri), any(target_os = "linux", windows)))]
+pub(crate) fn running_thread_stack() -> (usize, usize) {
+    #[cfg(target_os = "linux")]
+    if is_main_thread() {
+        return (thread_stack_low(true), main_stack_top());
+    }
+    // SAFETY: `attr` is initialized by `pthread_getattr_np` before it is read and destroyed
+    // once after; the out-pointers are valid locals.
+    unsafe {
+        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+        assert_eq!(libc::pthread_getattr_np(libc::pthread_self(), &mut attr), 0);
+        let mut addr: *mut libc::c_void = std::ptr::null_mut();
+        let mut size: libc::size_t = 0;
+        assert_eq!(libc::pthread_attr_getstack(&attr, &mut addr, &mut size), 0);
+        libc::pthread_attr_destroy(&mut attr);
+        (addr.addr(), addr.addr() + size)
+    }
+}
+
+#[cfg(all(not(miri), target_os = "macos"))]
+pub(crate) fn running_thread_stack() -> (usize, usize) {
+    // SAFETY: The call queries the current thread's stack mapping.
+    let high = unsafe { libc::pthread_get_stackaddr_np(libc::pthread_self()) };
+    (thread_stack_low(is_main_thread()), high.addr())
+}
+
+/// No address is taken for a stack's, so the checks that ask find nothing.
+#[cfg(miri)]
+pub(crate) fn running_thread_stack() -> (usize, usize) {
+    (0, 0)
+}
+
 /// The lowest address of the current thread's stack. For the main thread under a finite
 /// `RLIMIT_STACK` it is the top of the stack less the limit, the room the kernel keeps free
 /// below it, as glibc computes it. A limit above half the stack's top address is not such a
 /// room, since it can exceed the address space itself. That limit, and an unlimited one, are
 /// read from the thread's mappings through `pthread_getattr_np`, which costs more than the
-/// rest of startup. The kernel copies the program's file name (`AT_EXECFN`) into the stack's
-/// top page, so the page after that string ends the stack.
+/// rest of startup.
 #[cfg(all(not(miri), any(target_os = "linux", windows)))]
+#[inline(always)]
 fn thread_stack_low(main_thread: bool) -> usize {
     if main_thread {
         let mut limit = libc::rlimit {
@@ -386,16 +458,7 @@ fn thread_stack_low(main_thread: bool) -> usize {
         // SAFETY: `limit` is a valid out-pointer.
         let status = unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) };
         assert_eq!(status, 0);
-        // SAFETY: `AT_EXECFN` is always present on Linux and points to a NUL-terminated
-        // string that lives as long as the process.
-        let name_end = unsafe {
-            let name = libc::getauxval(libc::AT_EXECFN) as *const libc::c_char;
-            name.addr() + libc::strlen(name) + 1
-        };
-        // SAFETY: `sysconf` has no preconditions.
-        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
-            .expect("the page size is positive");
-        let top = name_end.next_multiple_of(page);
+        let top = main_stack_top();
         // An unlimited stack is `u64::MAX`, which also fails this test.
         if let Ok(room) = usize::try_from(limit.rlim_cur)
             && room <= top / 2
@@ -642,6 +705,8 @@ mod tests {
         assert_eq!(heap_limit(0, Some(64 << 20)), 64 << 20);
         assert_eq!(heap_limit(64 << 20, None), 64 << 20);
         assert_eq!(heap_limit(0, None), usize::MAX);
+        assert_eq!(heap_limit(usize::MAX, None), isize::MAX.unsigned_abs());
+        assert_eq!(heap_limit(0, Some(usize::MAX)), isize::MAX.unsigned_abs());
     }
 
     #[test]

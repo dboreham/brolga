@@ -46,6 +46,36 @@ public abstract class ByteBuffer extends Buffer implements Comparable<ByteBuffer
         return wrap(array, 0, array.length);
     }
 
+    // brolgac: a coder's step over a run of bytes that are chars of their own value, those below
+    // limit (0x80 or 0x100), between two writable heap buffers. It reads fields, so that a program
+    // that only prints links no array accessor. Other buffers are left to the loop.
+    public final void __jrtDecodeRun(CharBuffer out, int limit) {
+        if (!(this instanceof ByteBufferImpl in) || in.readOnly
+                || !(out instanceof CharBufferOverArray to) || to.readOnly) {
+            return;
+        }
+        int n = widen(in.array, in.start + position, to.array, to.start + to.position,
+                Math.min(limit() - position, to.limit() - to.position), limit);
+        position += n;
+        to.position += n;
+    }
+
+    // brolgac: the same for well-formed UTF-8.
+    public final void __jrtDecodeUtf8(CharBuffer out) {
+        if (!(this instanceof ByteBufferImpl in) || in.readOnly
+                || !(out instanceof CharBufferOverArray to) || to.readOnly) {
+            return;
+        }
+        long done = decodeUtf8(in.array, in.start + position, limit() - position,
+                to.array, to.start + to.position, to.limit() - to.position);
+        position += (int) (done >>> 32);
+        to.position += (int) done;
+    }
+
+    private static native long decodeUtf8(byte[] src, int from, int count, char[] dst, int to, int room);
+
+    private static native int widen(byte[] src, int from, char[] dst, int to, int count, int limit);
+
     public abstract ByteBuffer slice();
 
     public abstract ByteBuffer slice(int index, int length);

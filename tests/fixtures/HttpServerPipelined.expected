@@ -1,0 +1,9 @@
+read and unread bodies -> HTTP/1.1 200 OK | [POST /unread 0] | HTTP/1.1 200 OK | [POST /echo 31 evil inside] | HTTP/1.1 200 OK | [POST /unread 0] | HTTP/1.1 100 Continue | HTTP/1.1 200 OK | [POST /echo 3] | HTTP/1.1 200 OK | [GET /last 0]
+  ways that differ: 0
+a bad second head -> HTTP/1.1 200 OK | [POST /unread 0] | HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Invalid LF in request header
+  ways that differ: 0
+a bad chunk line -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  ways that differ: 0
+a bad trailer -> HTTP/1.1 400 Bad Request | <h1>400 Bad Request</h1>Malformed chunked body
+  ways that differ: 0
+done

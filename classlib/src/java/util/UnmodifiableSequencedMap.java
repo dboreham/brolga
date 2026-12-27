@@ -21,6 +21,10 @@ package java.util;
 
 
 class UnmodifiableSequencedMap<K, V> extends UnmodifiableMap<K, V> implements SequencedMap<K, V> {
+    private SequencedSet<K> sequencedKeys;
+    private SequencedCollection<V> sequencedValueView;
+    private SequencedSet<Entry<K, V>> sequencedEntries;
+
     UnmodifiableSequencedMap(SequencedMap<? extends K, ? extends V> underlyingMap) {
         super(underlyingMap);
     }
@@ -36,38 +40,37 @@ class UnmodifiableSequencedMap<K, V> extends UnmodifiableMap<K, V> implements Se
     }
 
     @Override
-    Set<K> createKeySet() {
-        return new UnmodifiableSequencedSet<>(underlyingSequencedMap().sequencedKeySet(), emptyViewReportsAbsence());
-    }
-
-    @Override
-    Collection<V> createValues() {
-        return new UnmodifiableSequencedCollection<>(underlyingSequencedMap().sequencedValues(), emptyViewReportsAbsence());
-    }
-
-    @Override
-    Set<Entry<K, V>> createEntrySet() {
-        return new UnmodifiableSequencedEntrySet<>(underlyingSequencedMap().sequencedEntrySet(), emptyViewReportsAbsence());
-    }
-
-    @Override
     public SequencedMap<K, V> reversed() {
         return new UnmodifiableSequencedMap<>(underlyingSequencedMap().reversed());
     }
 
+    // Views of their own: keySet(), values() and entrySet() stay plain, as on the JVM (fixture
+    // SortedMapViewKinds).
     @Override
     public SequencedSet<K> sequencedKeySet() {
-        return (SequencedSet<K>) keySet();
+        if (sequencedKeys == null) {
+            sequencedKeys = new UnmodifiableSequencedSet<>(underlyingSequencedMap().sequencedKeySet(),
+                    emptyViewReportsAbsence());
+        }
+        return sequencedKeys;
     }
 
     @Override
     public SequencedCollection<V> sequencedValues() {
-        return (SequencedCollection<V>) values();
+        if (sequencedValueView == null) {
+            sequencedValueView = new UnmodifiableSequencedCollection<>(
+                    underlyingSequencedMap().sequencedValues(), emptyViewReportsAbsence());
+        }
+        return sequencedValueView;
     }
 
     @Override
     public SequencedSet<Entry<K, V>> sequencedEntrySet() {
-        return (SequencedSet<Entry<K, V>>) entrySet();
+        if (sequencedEntries == null) {
+            sequencedEntries = new UnmodifiableSequencedEntrySet<>(
+                    underlyingSequencedMap().sequencedEntrySet(), emptyViewReportsAbsence());
+        }
+        return sequencedEntries;
     }
 
     @Override

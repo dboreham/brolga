@@ -6,19 +6,18 @@
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        op_interfaces::{BranchOpInterface, OneRegionInterface, SingleBlockRegionInterface},
-        ops::{FuncOp, ModuleOp},
+        op_interfaces::{BranchOpInterface, OneRegionInterface},
+        ops::FuncOp,
     },
     context::{Context, Ptr},
     linked_list::ContainsLinkedList,
     op::Op,
-    operation::{Operation, verify_operation},
+    operation::Operation,
     value::Value,
 };
 use rustc_hash::FxHashSet;
 
 use crate::{
-    CompilerError,
     jrt_dialect::{
         CLASS_SWITCH_MAX_CASES, JrtBrOp, JrtClassSwitchOp, JrtCondBrOp, JrtConstI32Op, JrtICmpOp,
         JrtInstanceOfClassOp, JrtSwitchOp,
@@ -29,32 +28,6 @@ use brolga_frontend::java_dialect::JavaCmpPred;
 
 /// A single test has no load to share.
 const MIN_CASES: usize = 2;
-
-/// Replaces each run of class tests in `module` by a `jrt.class_switch`. Returns how many it
-/// made. A block is skipped by one run at most, and a run holds at most
-/// `CLASS_SWITCH_MAX_CASES` tests, so the pass is linear in the program.
-pub(crate) fn run_class_switch(
-    ctx: &mut Context,
-    module: ModuleOp,
-) -> Result<usize, CompilerError> {
-    let funcs: Vec<FuncOp> = module
-        .get_body(ctx, 0)
-        .deref(ctx)
-        .iter(ctx)
-        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
-        .collect();
-    let mut made = 0;
-    for func in funcs {
-        let in_func = switch_func(ctx, func);
-        if in_func > 0 {
-            erase_unreachable_blocks(ctx, func);
-            verify_operation(func.get_operation(), ctx)
-                .map_err(|e| CompilerError::Verification(format!("after class switches: {e}")))?;
-            made += in_func;
-        }
-    }
-    Ok(made)
-}
 
 /// An edge of a `jrt.cond_br`.
 #[derive(Clone)]
@@ -264,7 +237,10 @@ fn run_from(ctx: &Context, head: Ptr<BasicBlock>) -> Option<(Vec<Test>, Vec<Ptr<
     (tests.len() >= MIN_CASES && !leaks).then_some((tests, skipped))
 }
 
-fn switch_func(ctx: &mut Context, func: FuncOp) -> usize {
+/// Replaces each run of class tests in `func` by a `jrt.class_switch`. Returns how many it made.
+/// A block is skipped by one run at most, and a run holds at most `CLASS_SWITCH_MAX_CASES`
+/// tests, so the pass is linear in the program.
+pub(super) fn switch_func(ctx: &mut Context, func: FuncOp) -> usize {
     let has_tests = |ctx: &Context| {
         func.get_region(ctx)
             .deref(ctx)
@@ -304,6 +280,9 @@ fn switch_func(ctx: &mut Context, func: FuncOp) -> usize {
         taken.extend(skipped);
         replace(ctx, head, &tests);
         made += 1;
+    }
+    if made > 0 {
+        erase_unreachable_blocks(ctx, func);
     }
     made
 }

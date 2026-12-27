@@ -3,6 +3,10 @@
 //! says `index >= 0` and one that says `index <= array.length - c`, for a constant `c >= size`.
 //! The `array.length` there also throws for a null array.
 //!
+//! An access bounded by a buffer is of the buffer's offset plus an index, and the buffer's limit
+//! stands for the length: its upper edge says `index <= x - c` for any `x`. It holds for the
+//! index itself or for one of the two terms it adds.
+//!
 //! An edge says these when the branch is on a `java.icmp` that reads, on that edge and with
 //! `index` on the left, as `index >= 0`, `index > -1`, `index <= array.length - c` or
 //! `index < array.length - (c - 1)`. Any other spelling is refused.
@@ -10,6 +14,7 @@
 use brolga_frontend::java_dialect::{
     ElemKind, JavaArrayLengthOp, JavaBinOp, JavaBinOpKind, JavaCmpPred, JavaCondBrOp,
     JavaConstIntOp, JavaICmpOp, JavaLocalLoadOp, JavaLocalStoreOp, JavaViewLoadOp, JavaViewStoreOp,
+    ViewBound,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -29,19 +34,21 @@ use crate::{
     shutdown::mirror,
 };
 
-/// The bytes an access of `op` touches, when it is an access of a view.
-fn access_size(ctx: &Context, op: Ptr<Operation>) -> Option<i32> {
-    let kind = if let Some(load) = Operation::get_op::<JavaViewLoadOp>(op, ctx) {
-        load.elem_kind(ctx)
+/// The bytes an access of `op` touches and what bounds it, when it is an access of a view.
+fn access_size(ctx: &Context, op: Ptr<Operation>) -> Option<(i32, ViewBound)> {
+    let (kind, bound) = if let Some(load) = Operation::get_op::<JavaViewLoadOp>(op, ctx) {
+        (load.elem_kind(ctx), load.bound(ctx))
     } else {
-        Operation::get_op::<JavaViewStoreOp>(op, ctx)?.elem_kind(ctx)
+        let store = Operation::get_op::<JavaViewStoreOp>(op, ctx)?;
+        (store.elem_kind(ctx), store.bound(ctx))
     };
-    Some(match kind {
+    let size = match kind {
         ElemKind::Short | ElemKind::Char => 2,
         ElemKind::Int | ElemKind::Float => 4,
         ElemKind::Long | ElemKind::Double => 8,
         other => panic!("no view of {other:?}"),
-    })
+    };
+    Some((size, bound))
 }
 
 /// The local slots, which hold the parameters wherever locals are not promoted. A load of a slot
@@ -116,7 +123,7 @@ impl Proven {
         successor: usize,
         array: Value,
         index: Value,
-        size: i32,
+        (size, limit): (i32, ViewBound),
     ) {
         let condition = slots.origin(ctx, branch.deref(ctx).get_operand(0));
         let Some(compare) = defined_by::<JavaICmpOp>(ctx, condition) else {
@@ -139,15 +146,18 @@ impl Proven {
             return;
         };
         let constant = |value| defined_by::<JavaConstIntOp>(ctx, value).map(|c| c.value(ctx));
-        // `c`, when the bound is `array.length - c`.
+        // `c`, when the bound is `array.length - c`, or `x - c` for a buffer.
         let short_of_length = || {
             let sub = defined_by::<JavaBinOp>(ctx, bound)
                 .filter(|b| b.kind(ctx) == JavaBinOpKind::Sub)?
                 .get_operation();
             let part = |i| slots.origin(ctx, sub.deref(ctx).get_operand(i));
-            let length = defined_by::<JavaArrayLengthOp>(ctx, part(0))?.get_operation();
-            let measured = length.deref(ctx).get_operand(0);
-            constant(part(1)).filter(|_| slots.origin(ctx, measured) == array)
+            let measures = limit == ViewBound::Buffer
+                || defined_by::<JavaArrayLengthOp>(ctx, part(0)).is_some_and(|length| {
+                    let measured = length.get_operation().deref(ctx).get_operand(0);
+                    slots.origin(ctx, measured) == array
+                });
+            constant(part(1)).filter(|_| measures)
         };
         match pred {
             JavaCmpPred::Ge => self.lower |= constant(bound) == Some(0),
@@ -163,7 +173,7 @@ impl Proven {
 pub(crate) fn verify(ctx: &Context, func: FuncOp) -> Result<(), String> {
     let blocks: Vec<Ptr<BasicBlock>> = func.get_region(ctx).deref(ctx).iter(ctx).collect();
     let ops = || blocks.iter().flat_map(|bb| bb.deref(ctx).iter(ctx));
-    let accesses: Vec<(Ptr<Operation>, i32)> = ops()
+    let accesses: Vec<(Ptr<Operation>, (i32, ViewBound))> = ops()
         .filter_map(|op| Some((op, access_size(ctx, op)?)))
         .collect();
     if accesses.is_empty() {
@@ -171,30 +181,41 @@ pub(crate) fn verify(ctx: &Context, func: FuncOp) -> Result<(), String> {
     }
     let dom = DomTree::build(ctx, func);
     let slots = Slots::of(ctx, &ops().collect::<Vec<_>>(), Rc::clone(&dom));
-    for (access, size) in accesses {
+    for (access, shape) in accesses {
         let array = slots.origin(ctx, access.deref(ctx).get_operand(0));
         let index = slots.origin(ctx, access.deref(ctx).get_operand(1));
-        let mut proven = Proven::default();
-        let mut block = access.deref(ctx).get_parent_block();
-        while let Some(bb) = block {
-            // A block with one edge into it is reached by that edge alone.
-            if let &[pred] = dom.preds(bb)
-                && let Some(branch) = pred.deref(ctx).get_terminator(ctx)
-                && Operation::is_op::<JavaCondBrOp>(branch, ctx)
-            {
-                let branch_ref = branch.deref(ctx);
-                let (taken, other) = (branch_ref.get_successor(0), branch_ref.get_successor(1));
-                if taken != other {
-                    let successor = usize::from(taken != bb);
-                    proven.add(ctx, &slots, branch, successor, array, index, size);
+        let proven = |index| {
+            let mut proven = Proven::default();
+            let mut block = access.deref(ctx).get_parent_block();
+            while let Some(bb) = block {
+                // A block with one edge into it is reached by that edge alone.
+                if let &[pred] = dom.preds(bb)
+                    && let Some(branch) = pred.deref(ctx).get_terminator(ctx)
+                    && Operation::is_op::<JavaCondBrOp>(branch, ctx)
+                {
+                    let branch_ref = branch.deref(ctx);
+                    let (taken, other) = (branch_ref.get_successor(0), branch_ref.get_successor(1));
+                    if taken != other {
+                        let successor = usize::from(taken != bb);
+                        proven.add(ctx, &slots, branch, successor, array, index, shape);
+                    }
                 }
+                block = dom.idom(bb).filter(|&up| up != bb);
             }
-            block = dom.idom(bb).filter(|&up| up != bb);
-        }
-        if !(proven.lower && proven.upper) {
+            proven.lower && proven.upper
+        };
+        let term = || {
+            let sum = defined_by::<JavaBinOp>(ctx, index)
+                .filter(|b| shape.1 == ViewBound::Buffer && b.kind(ctx) == JavaBinOpKind::Add)?
+                .get_operation();
+            let mut terms = (0..2).map(|i| slots.origin(ctx, sum.deref(ctx).get_operand(i)));
+            terms.find(|&term| proven(term))
+        };
+        if !proven(index) && term().is_none() {
             return Err(format!(
-                "`{}` has an access of {size} bytes of a `byte[]` without its bounds check",
-                func.get_symbol_name(ctx)
+                "`{}` has an access of {} bytes of a `byte[]` without its bounds check",
+                func.get_symbol_name(ctx),
+                shape.0
             ));
         }
     }
@@ -300,6 +321,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     struct Program {
         fault: Fault,
+        bound: ViewBound,
         slot: Option<(Operand, Stored)>,
         lower: Spelling,
         upper: Spelling,
@@ -307,6 +329,7 @@ mod tests {
 
     const RIGHT: Program = Program {
         fault: Fault::None,
+        bound: ViewBound::Length,
         slot: None,
         lower: LOWER,
         upper: UPPER,
@@ -467,7 +490,15 @@ mod tests {
                     read(ctx, access, operand)
                 }
             });
-        let load = JavaViewLoadOp::new(ctx, ElemKind::Int, ByteOrder::Big, array, index, i32_ty);
+        let load = JavaViewLoadOp::new(
+            ctx,
+            ElemKind::Int,
+            ByteOrder::Big,
+            program.bound,
+            array,
+            index,
+            i32_ty,
+        );
         push(ctx, access, &load);
         if stored == Some(Stored::InTheRoundBefore) {
             let round = JavaBrOp::new(ctx, check, vec![]);
@@ -509,6 +540,28 @@ mod tests {
             Fault::OtherArray,
         ] {
             assert_refused(verified(Program { fault, ..RIGHT }), fault);
+        }
+    }
+
+    /// What bounds an access of a buffer is the buffer's to say, but both edges still have to
+    /// stand before it.
+    #[test]
+    fn a_buffer_access_needs_both_edges_and_takes_any_bound() {
+        let program = |fault| Program {
+            fault,
+            bound: ViewBound::Buffer,
+            ..RIGHT
+        };
+        for fault in [Fault::None, Fault::OtherArray] {
+            assert_eq!(verified(program(fault)), Ok(()), "{fault:?}");
+        }
+        for fault in [
+            Fault::Removed,
+            Fault::Bypassed,
+            Fault::NoLower,
+            Fault::Narrow,
+        ] {
+            assert_refused(verified(program(fault)), fault);
         }
     }
 

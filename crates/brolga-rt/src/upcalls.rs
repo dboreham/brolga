@@ -311,6 +311,11 @@ extern "C" fn upcall(
     if found != return_address {
         end(ABORTED, "C jumped over a callback, which is not supported");
     }
+    // Linked before the record is cleared and until it is restored, so that a signal handler
+    // always finds one of the two.
+    let segment = CSegment::new(stub_fp, java_fp, return_address, site.has_map != 0);
+    // SAFETY: The segment lives in this frame until it is unlinked below.
+    let previous = unsafe { gc::link_c_segment(&segment) };
     // A callback that interrupts the code above runs whole and puts the same record back.
     clear_boundary();
 
@@ -337,24 +342,34 @@ extern "C" fn upcall(
         registers,
         stack,
     };
-    let java = Java {
-        site,
-        java_fp,
-        stub_fp,
-        return_address,
-    };
     // Most callbacks take few arguments, and a nest of them must not pay for the most.
     let result = if arguments <= FEW_ARGUMENTS {
-        java.call::<FEW_ARGUMENTS>(&call)
+        call.run::<FEW_ARGUMENTS>()
     } else {
-        java.call::<MOST_ARGUMENTS>(&call)
+        call.run::<MOST_ARGUMENTS>()
     };
     if let Some(slot) = slots().slots.get_mut(index) {
         slot.running -= 1;
     }
     // Last, when no lock is held and the table says what it will.
     restore_boundary(site, java_fp);
+    gc::unlink_c_segment(previous);
     result
+}
+
+/// Where the call to C that has not returned will return to, in a program that makes stubs: the
+/// record's call while C runs, and else the call that the innermost callback runs under. A signal
+/// handler may ask.
+#[cfg(target_os = "linux")]
+pub(crate) fn running_call() -> Option<usize> {
+    if JRT_C_BOUNDARY[1].load(Ordering::Relaxed) == 0 {
+        return gc::callback_return_address();
+    }
+    compiler_fence(Ordering::SeqCst);
+    let site = JRT_C_BOUNDARY[0].load(Ordering::Relaxed) as *const CSite;
+    // SAFETY: A valid record holds the address of a `CSite`, which lives as long as the program.
+    let site = unsafe { &*site };
+    Some(site.function as usize + site.return_offset as usize)
 }
 
 /// What C passed to one callback.
@@ -366,25 +381,17 @@ struct Call {
     stack: *const u64,
 }
 
-/// Where Java stood when it called the C that now calls back.
-struct Java<'a> {
-    site: &'a CSite,
-    java_fp: usize,
-    stub_fp: usize,
-    return_address: usize,
-}
-
-impl Java<'_> {
+impl Call {
     /// Runs the callback with room for `N` argument words.
     #[inline(never)]
-    fn call<const N: usize>(&self, call: &Call) -> u64 {
+    fn run<const N: usize>(&self) -> u64 {
         let &Call {
             handle,
             floats,
             arguments,
             registers,
             stack,
-        } = call;
+        } = self;
         let mut words = [0u64; N];
         #[cfg(windows)]
         for (i, word) in words.iter_mut().enumerate().take(arguments) {
@@ -418,14 +425,6 @@ impl Java<'_> {
             };
         }
 
-        let segment = CSegment::new(
-            self.stub_fp,
-            self.java_fp,
-            self.return_address,
-            self.site.has_map != 0,
-        );
-        // SAFETY: The segment lives in this frame until it is unlinked below.
-        let previous = unsafe { gc::link_c_segment(&segment) };
         let run = RUN.load(Ordering::Relaxed) as *const c_void;
         // SAFETY: `jrt_upcalls_init` stored the compiled method of this type.
         let run: Run = unsafe { std::mem::transmute(run) };
@@ -435,7 +434,6 @@ impl Java<'_> {
         if !gc::get_pending_exception().is_null() {
             end(FAILED, "an exception left a callback from C");
         }
-        gc::unlink_c_segment(previous);
         result.cast_unsigned()
     }
 }

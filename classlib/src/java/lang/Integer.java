@@ -19,9 +19,11 @@
  */
 package java.lang;
 
+import java.lang.constant.ConstantDesc;
+import java.lang.constant.Constable;
 import java.util.Objects;
 
-public final class Integer extends Number implements Comparable<Integer> {
+public final class Integer extends Number implements Comparable<Integer>, Constable, ConstantDesc {
     public static final int SIZE = 32;
     public static final int BYTES = SIZE / Byte.SIZE;
     public static final int MIN_VALUE = 0x80000000;
@@ -47,13 +49,18 @@ public final class Integer extends Number implements Comparable<Integer> {
         if (radix < Character.MIN_RADIX || radix > Character.MAX_RADIX || radix == 10) {
             return String.valueOf(i);
         }
+        if ((radix & (radix - 1)) == 0) {
+            long magnitude = i < 0 ? -(long) i : i;
+            return Long.toPowerOfTwoString(magnitude, Long.shiftOf(radix), i < 0);
+        }
         // Collects digits negatively, because MIN_VALUE has no positive counterpart.
         char[] buffer = new char[33];
         int pos = buffer.length;
         int rest = i < 0 ? i : -i;
         do {
-            buffer[--pos] = Character.forDigit(-(rest % radix), radix);
-            rest /= radix;
+            int higher = rest / radix;
+            buffer[--pos] = Long.digitChar(higher * radix - rest);
+            rest = higher;
         } while (rest != 0);
         if (i < 0) {
             buffer[--pos] = '-';

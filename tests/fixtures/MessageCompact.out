@@ -1,0 +1,13 @@
+short | compact_short number style in MessageFormat
+long | compact_long number style in MessageFormat
+static | compact_short number style in MessageFormat
+applied | compact_long number style in MessageFormat
+choice | compact_short number style in MessageFormat
+set choice | compact_long number style in MessageFormat
+computed compact_short | compact_short number style in MessageFormat
+computed static compact_short | compact_short number style in MessageFormat
+computed compact_long | compact_long number style in MessageFormat
+computed static compact_long | compact_long number style in MessageFormat
+computed  COMPACT_short | compact_short number style in MessageFormat
+computed static  COMPACT_short | compact_short number style in MessageFormat
+log | compact_short number style in MessageFormat

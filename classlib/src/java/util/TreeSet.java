@@ -19,6 +19,8 @@
  */
 package java.util;
 
+import java.util.Objects;
+
 import java.util.stream.Stream;
 import java.io.Serializable;
 
@@ -117,6 +119,19 @@ public class TreeSet<E> extends AbstractSet<E> implements NavigableSet<E>, Clone
     @Override
     public boolean add(E e) {
         return map.put(e, VALUE) == null;
+    }
+
+    // An empty set takes a sorted source of the same ordering as it comes, with no add, as the
+    // map's putAll does (fixture TreeMapPutAllSorted).
+    @Override
+    public boolean addAll(Collection<? extends E> c) {
+        if (map instanceof TreeMap<E, Object> tree && tree.isEmpty() && c instanceof SortedSet<?> sorted
+                && sorted.size() != 0 && Objects.equals(tree.comparator(), sorted.comparator())) {
+            int count = sorted.size();
+            tree.fillSorted(c.iterator(), count, VALUE);
+            return true;
+        }
+        return super.addAll(c);
     }
 
     @Override

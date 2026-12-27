@@ -3,10 +3,11 @@
 use ristretto_classfile::{
     ClassAccessFlags, ClassFile, ConstantPool, Field, FieldAccessFlags, FieldType, JAVA_25, Method,
     MethodAccessFlags,
-    attributes::{Attribute, Instruction},
+    attributes::{Annotation, Attribute, Instruction},
 };
 
 use crate::{FrontendError, finding::CodeOffsets};
+use rustc_hash::FxHashMap;
 
 const CLASS: &str = "java/lang/Class";
 const METHOD_TYPE: &str = "java/lang/invoke/MethodType";
@@ -20,6 +21,19 @@ pub(crate) fn class_file_error(e: ristretto_classfile::Error) -> FrontendError {
 /// A class being generated.
 pub(crate) struct Builder {
     pub(crate) class: ClassFile<'static>,
+    /// Where each constant stands in the pool, so that one used often has one entry.
+    pool: FxHashMap<Constant, u16>,
+}
+
+/// A constant that a generated class asks for by its content.
+#[derive(PartialEq, Eq, Hash)]
+enum Constant {
+    Utf8(String),
+    Class(String),
+    Text(String),
+    Field(u16, String, String),
+    Method(u16, String, String),
+    InterfaceMethod(u16, String, String),
 }
 
 /// Instructions being assembled.
@@ -156,6 +170,7 @@ impl Builder {
             .collect::<Result<_, _>>()
             .map_err(class_file_error)?;
         Ok(Self {
+            pool: FxHashMap::default(),
             class: ClassFile {
                 version: JAVA_25,
                 constant_pool: cp,
@@ -181,20 +196,31 @@ impl Builder {
         )
     }
 
+    /// The pool index of `constant`, which `add` puts there the first time.
+    fn constant(
+        &mut self,
+        constant: Constant,
+        add: impl FnOnce(&mut ConstantPool<'static>) -> ristretto_classfile::Result<u16>,
+    ) -> Result<u16, FrontendError> {
+        if let Some(&index) = self.pool.get(&constant) {
+            return Ok(index);
+        }
+        let index = add(&mut self.class.constant_pool).map_err(class_file_error)?;
+        self.pool.insert(constant, index);
+        Ok(index)
+    }
+
+    fn utf8(&mut self, text: &str) -> Result<u16, FrontendError> {
+        self.constant(Constant::Utf8(text.to_owned()), |cp| cp.add_utf8(text))
+    }
+
     pub(crate) fn class(&mut self, name: &str) -> Result<u16, FrontendError> {
-        self.class
-            .constant_pool
-            .add_class(name)
-            .map_err(class_file_error)
+        self.constant(Constant::Class(name.to_owned()), |cp| cp.add_class(name))
     }
 
     /// Pushes the string `text`.
     pub(crate) fn text(&mut self, text: &str) -> Result<Instruction, FrontendError> {
-        let index = self
-            .class
-            .constant_pool
-            .add_string(text)
-            .map_err(class_file_error)?;
+        let index = self.constant(Constant::Text(text.to_owned()), |cp| cp.add_string(text))?;
         Ok(Instruction::Ldc_w(index))
     }
 
@@ -206,13 +232,16 @@ impl Builder {
         interface: bool,
     ) -> Result<u16, FrontendError> {
         let owner = self.class(owner)?;
-        let cp = &mut self.class.constant_pool;
+        let (n, d) = (name.to_owned(), descriptor.to_owned());
         if interface {
-            cp.add_interface_method_ref(owner, name, descriptor)
+            self.constant(Constant::InterfaceMethod(owner, n, d), |cp| {
+                cp.add_interface_method_ref(owner, name, descriptor)
+            })
         } else {
-            cp.add_method_ref(owner, name, descriptor)
+            self.constant(Constant::Method(owner, n, d), |cp| {
+                cp.add_method_ref(owner, name, descriptor)
+            })
         }
-        .map_err(class_file_error)
     }
 
     pub(crate) fn call_static(
@@ -246,10 +275,10 @@ impl Builder {
         descriptor: &str,
     ) -> Result<u16, FrontendError> {
         let owner = self.class(owner)?;
-        self.class
-            .constant_pool
-            .add_field_ref(owner, name, descriptor)
-            .map_err(class_file_error)
+        self.constant(
+            Constant::Field(owner, name.to_owned(), descriptor.to_owned()),
+            |cp| cp.add_field_ref(owner, name, descriptor),
+        )
     }
 
     /// Pushes the `Class` object of the type `descriptor`.
@@ -305,9 +334,8 @@ impl Builder {
     }
 
     pub(crate) fn field(&mut self, name: &str, descriptor: &str) -> Result<(), FrontendError> {
-        let cp = &mut self.class.constant_pool;
-        let name_index = cp.add_utf8(name).map_err(class_file_error)?;
-        let descriptor_index = cp.add_utf8(descriptor).map_err(class_file_error)?;
+        let name_index = self.utf8(name)?;
+        let descriptor_index = self.utf8(descriptor)?;
         let field_type = FieldType::parse(descriptor).map_err(class_file_error)?;
         self.class.fields.push(Field {
             access_flags: FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL,
@@ -319,6 +347,33 @@ impl Builder {
         Ok(())
     }
 
+    /// Has the method last declared ask its callers to take it in, as `@brolga.internal.Inline`
+    /// does.
+    pub(crate) fn request_inline(&mut self) -> Result<(), FrontendError> {
+        let cp = &mut self.class.constant_pool;
+        let name_index = cp
+            .add_utf8("RuntimeInvisibleAnnotations")
+            .map_err(class_file_error)?;
+        let type_index = cp
+            .add_utf8(crate::lifter::INLINE_ANNOTATION)
+            .map_err(class_file_error)?;
+        let method = self
+            .class
+            .methods
+            .last_mut()
+            .expect("a method was declared");
+        method
+            .attributes
+            .push(Attribute::RuntimeInvisibleAnnotations {
+                name_index,
+                annotations: vec![Annotation {
+                    type_index,
+                    elements: Vec::new(),
+                }],
+            });
+        Ok(())
+    }
+
     /// Declares a method, with `code` and its local count unless it is abstract.
     pub(crate) fn method(
         &mut self,
@@ -327,12 +382,11 @@ impl Builder {
         descriptor: &str,
         body: Option<(Code, u16)>,
     ) -> Result<(), FrontendError> {
-        let cp = &mut self.class.constant_pool;
-        let name_index = cp.add_utf8(name).map_err(class_file_error)?;
-        let descriptor_index = cp.add_utf8(descriptor).map_err(class_file_error)?;
+        let name_index = self.utf8(name)?;
+        let descriptor_index = self.utf8(descriptor)?;
         let attributes = match body {
             Some((code, max_locals)) => vec![Attribute::Code {
-                name_index: cp.add_utf8("Code").map_err(class_file_error)?,
+                name_index: self.utf8("Code")?,
                 max_stack: STACK + max_locals,
                 max_locals,
                 code: code.0,
@@ -360,5 +414,49 @@ pub(crate) fn push_small(value: usize) -> Instruction {
         4 => Instruction::Iconst_4,
         5 => Instruction::Iconst_5,
         v => Instruction::Sipush(i16::try_from(v).expect("at most 255 parameters")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interned_pool_entries_keep_member_kinds_and_descriptors_distinct() {
+        let mut builder = Builder::final_class("Pool", "java/lang/Object", &[]).unwrap();
+        let class = builder.class("C").unwrap();
+        let text = builder.text("C").unwrap();
+        let method = builder.method_ref("C", "m", "()V", false).unwrap();
+        let interface = builder.method_ref("C", "m", "()V", true).unwrap();
+        let returning = builder.method_ref("C", "m", "()I", false).unwrap();
+        let field = builder.field_ref("C", "f", "I").unwrap();
+        let wide = builder.field_ref("C", "f", "J").unwrap();
+        let utf8 = builder.utf8("Code").unwrap();
+        assert_ne!(method, interface);
+        assert_ne!(method, returning);
+        assert_ne!(method, builder.method_ref("D", "m", "()V", false).unwrap());
+        assert_ne!(method, builder.method_ref("C", "n", "()V", false).unwrap());
+        assert_ne!(field, wide);
+        assert_ne!(field, builder.field_ref("D", "f", "I").unwrap());
+        assert_ne!(field, builder.field_ref("C", "g", "I").unwrap());
+        assert_ne!(text, Instruction::Ldc_w(class));
+        let entries = builder.class.constant_pool.len();
+        for _ in 0..100 {
+            assert_eq!(builder.class("C").unwrap(), class);
+            assert_eq!(builder.text("C").unwrap(), text);
+            assert_eq!(builder.method_ref("C", "m", "()V", false).unwrap(), method);
+            assert_eq!(
+                builder.method_ref("C", "m", "()V", true).unwrap(),
+                interface
+            );
+            assert_eq!(
+                builder.method_ref("C", "m", "()I", false).unwrap(),
+                returning
+            );
+            assert_eq!(builder.field_ref("C", "f", "I").unwrap(), field);
+            assert_eq!(builder.field_ref("C", "f", "J").unwrap(), wide);
+            assert_eq!(builder.utf8("Code").unwrap(), utf8);
+        }
+        assert_eq!(builder.class.constant_pool.len(), entries);
     }
 }

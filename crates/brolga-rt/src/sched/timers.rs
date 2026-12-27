@@ -148,7 +148,6 @@ impl Timers {
         self.heap.len()
     }
 
-    #[cfg(test)]
     pub(super) fn live(&self) -> usize {
         self.live
     }

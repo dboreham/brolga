@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "brolga-frontend"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pliron",
  "ristretto_classfile",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "brolga-fuzz"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "sha2",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "brolga-rt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "brolga-winposix",
  "flate2",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "brolga-winposix"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "brolgac"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "brolga-frontend",
  "brolga-fuzz",

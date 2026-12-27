@@ -86,14 +86,14 @@ class LinkedHashMapKeySet<K> extends AbstractSet<K> implements SequencedSet<K> {
     @Override
     public final K removeFirst() {
         var e = LinkedHashMap.checkNotNull(reversed ? base.tail : base.head);
-        base.remove(e.key);
+        base.removeByKey(e.key);
         return e.key;
     }
 
     @Override
     public final K removeLast() {
         var e = LinkedHashMap.checkNotNull(reversed ? base.head : base.tail);
-        base.remove(e.key);
+        base.removeByKey(e.key);
         return e.key;
     }
 

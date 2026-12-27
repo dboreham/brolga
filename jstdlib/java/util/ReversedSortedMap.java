@@ -180,6 +180,17 @@ final class ReversedSortedMap<K, V> extends AbstractMap<K, V> implements SortedM
         return base.put(key, value);
     }
 
+    // The view of the whole map hands the argument to the map, so a checked map refuses it whole
+    // (fixture CheckedMapEntries, "putAll").
+    @Override
+    public void putAll(Map<? extends K, ? extends V> m) {
+        if (ranged()) {
+            super.putAll(m);
+        } else {
+            base.putAll(m);
+        }
+    }
+
     @Override
     public V remove(Object key) {
         return !ranged() || inRange(key) ? base.remove(key) : null;
@@ -282,5 +293,10 @@ final class ReversedSortedMap<K, V> extends AbstractMap<K, V> implements SortedM
         public String toString() {
             return key + "=" + getValue();
         }
+    }
+
+    @Override
+    boolean __jrtRemovesByKey() {
+        return true;
     }
 }

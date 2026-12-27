@@ -41,55 +41,98 @@ public final class Arrays {
     }
 
     public static char[] copyOf(char[] array, int length) {
+        // Read first: a null array is reported before a bad length, as on the JVM (FreshCopies).
+        int available = array.length;
+        if (length >= RUNTIME_COPY_BYTES / Character.BYTES) {
+            return copyElements(array, 0, length);
+        }
         char[] result = new char[length];
-        System.arraycopy(array, 0, result, 0, Math.min(length, array.length));
+        System.arraycopy(array, 0, result, 0, Math.min(length, available));
         return result;
     }
 
     public static byte[] copyOf(byte[] array, int length) {
+        // Read first: a null array is reported before a bad length, as on the JVM (FreshCopies).
+        int available = array.length;
+        if (length >= RUNTIME_COPY_BYTES) {
+            return copyElements(array, 0, length);
+        }
         byte[] result = new byte[length];
-        System.arraycopy(array, 0, result, 0, Math.min(length, array.length));
+        System.arraycopy(array, 0, result, 0, Math.min(length, available));
         return result;
     }
 
     public static short[] copyOf(short[] array, int length) {
+        // Read first: a null array is reported before a bad length, as on the JVM (FreshCopies).
+        int available = array.length;
+        if (length >= RUNTIME_COPY_BYTES / Short.BYTES) {
+            return copyElements(array, 0, length);
+        }
         short[] result = new short[length];
-        System.arraycopy(array, 0, result, 0, Math.min(length, array.length));
+        System.arraycopy(array, 0, result, 0, Math.min(length, available));
         return result;
     }
 
     public static int[] copyOf(int[] array, int length) {
+        // Read first: a null array is reported before a bad length, as on the JVM (FreshCopies).
+        int available = array.length;
+        if (length >= RUNTIME_COPY_BYTES / Integer.BYTES) {
+            return copyElements(array, 0, length);
+        }
         int[] result = new int[length];
-        System.arraycopy(array, 0, result, 0, Math.min(length, array.length));
+        System.arraycopy(array, 0, result, 0, Math.min(length, available));
         return result;
     }
 
     public static long[] copyOf(long[] array, int length) {
+        // Read first: a null array is reported before a bad length, as on the JVM (FreshCopies).
+        int available = array.length;
+        if (length >= RUNTIME_COPY_BYTES / Long.BYTES) {
+            return copyElements(array, 0, length);
+        }
         long[] result = new long[length];
-        System.arraycopy(array, 0, result, 0, Math.min(length, array.length));
+        System.arraycopy(array, 0, result, 0, Math.min(length, available));
         return result;
     }
 
     public static float[] copyOf(float[] array, int length) {
+        // Read first: a null array is reported before a bad length, as on the JVM (FreshCopies).
+        int available = array.length;
+        if (length >= RUNTIME_COPY_BYTES / Float.BYTES) {
+            return copyElements(array, 0, length);
+        }
         float[] result = new float[length];
-        System.arraycopy(array, 0, result, 0, Math.min(length, array.length));
+        System.arraycopy(array, 0, result, 0, Math.min(length, available));
         return result;
     }
 
     public static double[] copyOf(double[] array, int length) {
+        // Read first: a null array is reported before a bad length, as on the JVM (FreshCopies).
+        int available = array.length;
+        if (length >= RUNTIME_COPY_BYTES / Double.BYTES) {
+            return copyElements(array, 0, length);
+        }
         double[] result = new double[length];
-        System.arraycopy(array, 0, result, 0, Math.min(length, array.length));
+        System.arraycopy(array, 0, result, 0, Math.min(length, available));
         return result;
     }
 
     public static boolean[] copyOf(boolean[] array, int length) {
+        // Read first: a null array is reported before a bad length, as on the JVM (FreshCopies).
+        int available = array.length;
+        if (length >= RUNTIME_COPY_BYTES) {
+            return copyElements(array, 0, length);
+        }
         boolean[] result = new boolean[length];
-        System.arraycopy(array, 0, result, 0, Math.min(length, array.length));
+        System.arraycopy(array, 0, result, 0, Math.min(length, available));
         return result;
     }
 
     @SuppressWarnings("unchecked")
     public static <T> T[] copyOf(T[] original, int newLength) {
+        if (original != null && newLength >= 0) {
+            return (T[]) copyElements((Object[]) original, 0, newLength);
+        }
         return copyOf(original, newLength, (Class<? extends T[]>) original.getClass());
     }
 
@@ -101,55 +144,170 @@ public final class Arrays {
     }
 
     public static boolean[] copyOfRange(boolean[] array, int from, int to) {
-        boolean[] copy = new boolean[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        int length = checkCopyOfRange(array, from, to);
+        if (length >= RUNTIME_COPY_BYTES) {
+            return longCopyOfRange(array, from, length);
+        }
+        boolean[] copy = new boolean[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
+        return copy;
+    }
+
+    // Apart from copyOfRange, so that the method stays small enough to be inlined.
+    private static boolean[] longCopyOfRange(boolean[] array, int from, int length) {
+        if (array != null && from >= 0 && from <= array.length) {
+            return copyElements(array, from, length);
+        }
+        boolean[] copy = new boolean[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
         return copy;
     }
 
     public static byte[] copyOfRange(byte[] array, int from, int to) {
-        byte[] copy = new byte[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        int length = checkCopyOfRange(array, from, to);
+        if (length >= RUNTIME_COPY_BYTES) {
+            return longCopyOfRange(array, from, length);
+        }
+        byte[] copy = new byte[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
+        return copy;
+    }
+
+    // Apart from copyOfRange, so that the method stays small enough to be inlined.
+    private static byte[] longCopyOfRange(byte[] array, int from, int length) {
+        if (array != null && from >= 0 && from <= array.length) {
+            return copyElements(array, from, length);
+        }
+        byte[] copy = new byte[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
         return copy;
     }
 
     public static char[] copyOfRange(char[] array, int from, int to) {
-        char[] copy = new char[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        int length = checkCopyOfRange(array, from, to);
+        if (length >= RUNTIME_COPY_BYTES / Character.BYTES) {
+            return longCopyOfRange(array, from, length);
+        }
+        char[] copy = new char[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
+        return copy;
+    }
+
+    // Apart from copyOfRange, so that the method stays small enough to be inlined.
+    private static char[] longCopyOfRange(char[] array, int from, int length) {
+        if (array != null && from >= 0 && from <= array.length) {
+            return copyElements(array, from, length);
+        }
+        char[] copy = new char[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
         return copy;
     }
 
     public static short[] copyOfRange(short[] array, int from, int to) {
-        short[] copy = new short[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        int length = checkCopyOfRange(array, from, to);
+        if (length >= RUNTIME_COPY_BYTES / Short.BYTES) {
+            return longCopyOfRange(array, from, length);
+        }
+        short[] copy = new short[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
+        return copy;
+    }
+
+    // Apart from copyOfRange, so that the method stays small enough to be inlined.
+    private static short[] longCopyOfRange(short[] array, int from, int length) {
+        if (array != null && from >= 0 && from <= array.length) {
+            return copyElements(array, from, length);
+        }
+        short[] copy = new short[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
         return copy;
     }
 
     public static int[] copyOfRange(int[] array, int from, int to) {
-        int[] copy = new int[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        int length = checkCopyOfRange(array, from, to);
+        if (length >= RUNTIME_COPY_BYTES / Integer.BYTES) {
+            return longCopyOfRange(array, from, length);
+        }
+        int[] copy = new int[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
+        return copy;
+    }
+
+    // Apart from copyOfRange, so that the method stays small enough to be inlined.
+    private static int[] longCopyOfRange(int[] array, int from, int length) {
+        if (array != null && from >= 0 && from <= array.length) {
+            return copyElements(array, from, length);
+        }
+        int[] copy = new int[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
         return copy;
     }
 
     public static long[] copyOfRange(long[] array, int from, int to) {
-        long[] copy = new long[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        int length = checkCopyOfRange(array, from, to);
+        if (length >= RUNTIME_COPY_BYTES / Long.BYTES) {
+            return longCopyOfRange(array, from, length);
+        }
+        long[] copy = new long[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
+        return copy;
+    }
+
+    // Apart from copyOfRange, so that the method stays small enough to be inlined.
+    private static long[] longCopyOfRange(long[] array, int from, int length) {
+        if (array != null && from >= 0 && from <= array.length) {
+            return copyElements(array, from, length);
+        }
+        long[] copy = new long[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
         return copy;
     }
 
     public static float[] copyOfRange(float[] array, int from, int to) {
-        float[] copy = new float[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        int length = checkCopyOfRange(array, from, to);
+        if (length >= RUNTIME_COPY_BYTES / Float.BYTES) {
+            return longCopyOfRange(array, from, length);
+        }
+        float[] copy = new float[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
+        return copy;
+    }
+
+    // Apart from copyOfRange, so that the method stays small enough to be inlined.
+    private static float[] longCopyOfRange(float[] array, int from, int length) {
+        if (array != null && from >= 0 && from <= array.length) {
+            return copyElements(array, from, length);
+        }
+        float[] copy = new float[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
         return copy;
     }
 
     public static double[] copyOfRange(double[] array, int from, int to) {
-        double[] copy = new double[checkCopyOfRange(from, to)];
-        System.arraycopy(array, from, copy, 0, Math.min(copy.length, array.length - from));
+        int length = checkCopyOfRange(array, from, to);
+        if (length >= RUNTIME_COPY_BYTES / Double.BYTES) {
+            return longCopyOfRange(array, from, length);
+        }
+        double[] copy = new double[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
+        return copy;
+    }
+
+    // Apart from copyOfRange, so that the method stays small enough to be inlined.
+    private static double[] longCopyOfRange(double[] array, int from, int length) {
+        if (array != null && from >= 0 && from <= array.length) {
+            return copyElements(array, from, length);
+        }
+        double[] copy = new double[length];
+        System.arraycopy(array, from, copy, 0, Math.min(length, array.length - from));
         return copy;
     }
 
     @SuppressWarnings("unchecked")
     public static <T> T[] copyOfRange(T[] original, int from, int to) {
+        if (original != null && from >= 0 && from <= original.length && to >= from) {
+            return (T[]) copyElements((Object[]) original, from, to - from);
+        }
         return copyOfRange(original, from, to, (Class<? extends T[]>) original.getClass());
     }
 
@@ -161,6 +319,31 @@ public final class Arrays {
         return copy;
     }
 
+    // Copies of primitive elements this long or longer are made by the runtime, which does not
+    // zero them first. Shorter ones are quicker to allocate and copy in compiled code.
+    private static final int RUNTIME_COPY_BYTES = 64;
+
+    // A new array of the given one's class: its elements from from on, as many as there are up to
+    // length, and the default value after them. The runtime fills it before anything can see it.
+    // The callers check that from is within the array and that length is not negative.
+    private static native char[] copyElements(char[] array, int from, int length);
+
+    private static native byte[] copyElements(byte[] array, int from, int length);
+
+    private static native short[] copyElements(short[] array, int from, int length);
+
+    private static native int[] copyElements(int[] array, int from, int length);
+
+    private static native long[] copyElements(long[] array, int from, int length);
+
+    private static native float[] copyElements(float[] array, int from, int length);
+
+    private static native double[] copyElements(double[] array, int from, int length);
+
+    private static native boolean[] copyElements(boolean[] array, int from, int length);
+
+    private static native Object[] copyElements(Object[] array, int from, int length);
+
     /**
      * The length of the copy {@code copyOfRange} makes. The JVM refuses a range as reversed when this number is
      * negative, also when it has only wrapped around, and leaves every other bad range to the copy.
@@ -171,6 +354,15 @@ public final class Arrays {
             throw new IllegalArgumentException(from + " > " + to);
         }
         return length;
+    }
+
+    // Of a primitive array: the JVM reports a null one before it looks at a range that starts at 0
+    // (fixture ArrayCopyOfNull).
+    private static int checkCopyOfRange(Object array, int from, int to) {
+        if (from == 0 && array == null) {
+            throw new NullPointerException();
+        }
+        return checkCopyOfRange(from, to);
     }
 
     /** Checks the requested half-open range before an array operation. */
@@ -820,7 +1012,24 @@ public final class Arrays {
         return -l - 1;
     }
 
+    /*
+     * The most elements a comparison looks at without calling the runtime, for elements of at most
+     * two bytes and for wider ones. The loop for these is a method of its own, small enough to be
+     * inlined into its callers.
+     */
+    private static final int SHORT_NARROW_MISMATCH = 7;
+    private static final int SHORT_WIDE_MISMATCH = 12;
+
+    /** The index of the first of {@code length} elements that differ, or -1, for ranges already checked. */
+    private static native int mismatchElements(Object a, int aStart, Object b, int bStart, int length);
+
     private static int mismatchImpl(long[] a, int aStart, long[] a2, int a2Start, int length) {
+        return length > SHORT_WIDE_MISMATCH
+                ? (a[aStart] != a2[a2Start] ? 0 : mismatchElements(a, aStart, a2, a2Start, length))
+                : mismatchShort(a, aStart, a2, a2Start, length);
+    }
+
+    private static int mismatchShort(long[] a, int aStart, long[] a2, int a2Start, int length) {
         for (int i = 0; i < length; ++i) {
             if (a[i + aStart] != a2[i + a2Start]) {
                 return i;
@@ -870,6 +1079,12 @@ public final class Arrays {
     }
 
     private static int mismatchImpl(int[] a, int aStart, int[] a2, int a2Start, int length) {
+        return length > SHORT_WIDE_MISMATCH
+                ? (a[aStart] != a2[a2Start] ? 0 : mismatchElements(a, aStart, a2, a2Start, length))
+                : mismatchShort(a, aStart, a2, a2Start, length);
+    }
+
+    private static int mismatchShort(int[] a, int aStart, int[] a2, int a2Start, int length) {
         for (int i = 0; i < length; ++i) {
             if (a[i + aStart] != a2[i + a2Start]) {
                 return i;
@@ -919,6 +1134,12 @@ public final class Arrays {
     }
 
     private static int mismatchImpl(short[] a, int aStart, short[] a2, int a2Start, int length) {
+        return length > SHORT_NARROW_MISMATCH
+                ? (a[aStart] != a2[a2Start] ? 0 : mismatchElements(a, aStart, a2, a2Start, length))
+                : mismatchShort(a, aStart, a2, a2Start, length);
+    }
+
+    private static int mismatchShort(short[] a, int aStart, short[] a2, int a2Start, int length) {
         for (int i = 0; i < length; ++i) {
             if (a[i + aStart] != a2[i + a2Start]) {
                 return i;
@@ -968,6 +1189,12 @@ public final class Arrays {
     }
 
     private static int mismatchImpl(char[] a, int aStart, char[] a2, int a2Start, int length) {
+        return length > SHORT_NARROW_MISMATCH
+                ? (a[aStart] != a2[a2Start] ? 0 : mismatchElements(a, aStart, a2, a2Start, length))
+                : mismatchShort(a, aStart, a2, a2Start, length);
+    }
+
+    private static int mismatchShort(char[] a, int aStart, char[] a2, int a2Start, int length) {
         for (int i = 0; i < length; ++i) {
             if (a[i + aStart] != a2[i + a2Start]) {
                 return i;
@@ -1017,6 +1244,12 @@ public final class Arrays {
     }
 
     private static int mismatchImpl(byte[] a, int aStart, byte[] a2, int a2Start, int length) {
+        return length > SHORT_NARROW_MISMATCH
+                ? (a[aStart] != a2[a2Start] ? 0 : mismatchElements(a, aStart, a2, a2Start, length))
+                : mismatchShort(a, aStart, a2, a2Start, length);
+    }
+
+    private static int mismatchShort(byte[] a, int aStart, byte[] a2, int a2Start, int length) {
         for (int i = 0; i < length; ++i) {
             if (a[i + aStart] != a2[i + a2Start]) {
                 return i;
@@ -1164,6 +1397,12 @@ public final class Arrays {
     }
 
     private static int mismatchImpl(boolean[] a, boolean[] a2, int length) {
+        return length > SHORT_NARROW_MISMATCH
+                ? (a[0] != a2[0] ? 0 : mismatchElements(a, 0, a2, 0, length))
+                : mismatchShort(a, a2, length);
+    }
+
+    private static int mismatchShort(boolean[] a, boolean[] a2, int length) {
         for (int i = 0; i < length; ++i) {
             if (a[i] != a2[i]) {
                 return i;
@@ -1193,6 +1432,12 @@ public final class Arrays {
     }
 
     private static int mismatchImpl(boolean[] a, int aStart, boolean[] a2, int a2Start, int length) {
+        return length > SHORT_NARROW_MISMATCH
+                ? (a[aStart] != a2[a2Start] ? 0 : mismatchElements(a, aStart, a2, a2Start, length))
+                : mismatchShort(a, aStart, a2, a2Start, length);
+    }
+
+    private static int mismatchShort(boolean[] a, int aStart, boolean[] a2, int a2Start, int length) {
         for (int i = 0; i < length; ++i) {
             if (a[i + aStart] != a2[i + a2Start]) {
                 return i;
@@ -1977,6 +2222,11 @@ public final class Arrays {
             this.array = array;
         }
 
+        @Override
+        boolean __jrtKeepsCause(boolean listIterator) {
+            return listIterator;
+        }
+
         @Override public T get(int index) {
             return array[index];
         }
@@ -2051,14 +2301,20 @@ public final class Arrays {
 
     // The indexes below count of the elements filter accepts, followed by count, or null if it
     // accepts none.
-    @SuppressWarnings("unchecked")
     static <E> int[] matchingIndexes(Object[] elements, int count, Predicate<? super E> filter) {
+        return matchingIndexes(elements, 0, count, count, filter);
+    }
+
+    // The same over the range from from to to of count elements.
+    @SuppressWarnings("unchecked")
+    static <E> int[] matchingIndexes(Object[] elements, int from, int to, int count,
+            Predicate<? super E> filter) {
         int[] found = null;
         int matches = 0;
-        for (int i = 0; i < count; i++) {
+        for (int i = from; i < to; i++) {
             if (filter.test((E) elements[i])) {
                 if (found == null) {
-                    found = new int[count - i + 1];
+                    found = new int[to - i + 1];
                 }
                 found[matches++] = i;
             }
@@ -2075,9 +2331,9 @@ public final class Arrays {
         int kept = gaps[0];
         for (int i = 0; gaps[i] < count; i++) {
             int from = gaps[i] + 1;
-            for (int end = gaps[i + 1]; from < end; from++) {
-                elements[kept++] = elements[from];
-            }
+            int run = gaps[i + 1] - from;
+            System.arraycopy(elements, from, elements, kept, run);
+            kept += run;
         }
         Arrays.fill(elements, kept, count, null);
         return kept;

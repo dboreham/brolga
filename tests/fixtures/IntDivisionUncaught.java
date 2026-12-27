@@ -7,3 +7,5 @@ public class IntDivisionUncaught {
         System.out.println("unreached");
     }
 }
+
+// Ends with an uncaught exception.

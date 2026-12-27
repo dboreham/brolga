@@ -1,6 +1,6 @@
 # 0099: A refused system allocation throws `OutOfMemoryError`; three cases stay different from the JVM
 
-- Status: adopted (three listed differences from the JVM)
+- Status: adopted (three listed differences from the JVM); amended by 0234
 - Date: 2026-12-11
 
 ## Decision

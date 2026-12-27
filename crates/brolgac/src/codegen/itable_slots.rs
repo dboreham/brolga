@@ -79,10 +79,13 @@ pub(super) struct ItableSlots {
 
 impl ItableSlots {
     pub(super) fn assign(layout: &ProgramLayout) -> Self {
+        let class_record = layout.class_record_itables();
         let tables: Vec<Vec<u32>> = layout
             .laid_out()
             .filter(|cls| cls.origin != ClassOrigin::BuiltinCore && !cls.itables.is_empty())
-            .map(|cls| cls.itables.iter().map(|t| t.interface_id).collect())
+            .map(|cls| &cls.itables)
+            .chain(class_record.as_ref())
+            .map(|tables| tables.iter().map(|t| t.interface_id).collect())
             .chain(
                 (!layout.array_interface_ids.is_empty())
                     .then(|| layout.array_interface_ids.clone()),

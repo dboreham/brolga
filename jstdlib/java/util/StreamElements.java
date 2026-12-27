@@ -12,6 +12,11 @@ abstract class StreamElements<E> extends AbstractCollection<E> {
     }
 
     @Override
+    public Spliterator<E> spliterator() {
+        return owner.spliterator();
+    }
+
+    @Override
     public int __jrtCharacteristics() {
         return owner.__jrtCharacteristics();
     }

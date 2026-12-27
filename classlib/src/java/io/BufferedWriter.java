@@ -108,7 +108,7 @@ public class BufferedWriter extends Writer {
     }
 
     public void newLine() throws IOException {
-        write(lineSeparator, 0, lineSeparator.length());
+        write(lineSeparator);
     }
 
     // brolgac: an array at least as long as the buffer goes straight to the writer after a

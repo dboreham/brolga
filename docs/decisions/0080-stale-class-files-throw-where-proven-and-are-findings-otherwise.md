@@ -8,7 +8,7 @@
 Class files compiled at different times can disagree: a class became an interface, a member changed between static and instance. Three rules cover it (issue 108).
 
 - **A member instruction that contradicts the class it names throws `IncompatibleClassChangeError` when it executes**, with the JVM's message, after its operands are evaluated: `invokevirtual` of an interface's method, `invokeinterface` of a class's method, `invokestatic` with the wrong constant kind, and a method or field whose staticness changed (JVMS 5.4.3.3, 5.4.3.4, 6.5). A program that never reaches the instruction builds and runs.
-- **Where the JVM would check access first and the compiler cannot show the caller has it, the instruction is an `UnprovenAccess` finding.** Access is shown for a public member of a public class, for the same package, and for a private member in its own class. Class access reads the class file's own `ACC_PUBLIC` flag, not the `InnerClasses` modifiers. Nest mates and the cross-package `protected` rules are not followed, so those are findings where the JVM would throw `IncompatibleClassChangeError`.
+- **Access (JVMS 5.4.4) is checked for every use in a reachable user method, before any member-kind mismatch.** Nests and the `protected` rules are followed. A use that fails is an `UnprovenAccess` finding. Where the caller has access, a mismatch throws. Two orders apply, as in the JVM: a constant of the wrong kind fails before the method is looked up, so only the class's access is checked there, while a member that resolves but changed between static and instance has its access checked first. The check refuses three uses that the JVM would run: a cast or `instanceof` of `null`, a `catch` when nothing is thrown, and a `protected` member on an object that only the verifier knows to be of the right class.
 - **A class with a supertype of the wrong kind, and every subtype of it, is refused wherever reachable code names it** (`WrongSupertype`): `new`, casts, type tests, member owners, array elements, class constants, catch types, pattern-switch labels, lambda and method-reference types, and its own methods. An unused stale class does not block a build. Lowering panics if such a class still reaches an allocation, cast or type test.
 
 ## Evidence
@@ -27,7 +27,7 @@ Class files compiled at different times can disagree: a class became an interfac
 
 ## What would reopen it
 
-A real program needs to catch a linkage error from a stale supertype at run time, or the compiler gains nest and `protected` access rules (decision 0063), which would turn the conservative `UnprovenAccess` cases into throws.
+A real program needs to catch a linkage error from a stale supertype at run time, or runs one of the three uses that the access check refuses and the JVM allows.
 
 ## Later changes
 

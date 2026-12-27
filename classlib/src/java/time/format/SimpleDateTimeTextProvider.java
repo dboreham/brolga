@@ -293,6 +293,7 @@ final class SimpleDateTimeTextProvider extends DateTimeTextProvider {
     private static final String[] ERAS_NARROW = {"B", "A"};
     private static final String[] QUARTERS = {"1st quarter", "2nd quarter", "3rd quarter", "4th quarter"};
     private static final String[] QUARTERS_SHORT = {"Q1", "Q2", "Q3", "Q4"};
+    private static final String[] QUARTERS_NARROW = {"1", "2", "3", "4"};
 
     // Era names of the non-ISO chronologies. Every style has text, the standalone ones included.
     // Japanese and Thai Buddhist names are the same in all four locales; Minguo's root
@@ -344,8 +345,9 @@ final class SimpleDateTimeTextProvider extends DateTimeTextProvider {
      * any other. A null calendar type throws, as on the JDK.
      */
     private static String eraTextName(Chronology chrono) {
-        boolean builtIn = chrono == JapaneseChronology.INSTANCE || chrono == ThaiBuddhistChronology.INSTANCE
-                || chrono == MinguoChronology.INSTANCE;
+        // By class: reading an INSTANCE would link that chronology into every program that prints text.
+        boolean builtIn = chrono instanceof JapaneseChronology || chrono instanceof ThaiBuddhistChronology
+                || chrono instanceof MinguoChronology;
         return builtIn ? chrono.getId() : Objects.requireNonNull(chrono.getCalendarType());
     }
 
@@ -430,6 +432,7 @@ final class SimpleDateTimeTextProvider extends DateTimeTextProvider {
                     put(styles, 1, QUARTERS_SHORT, SHORT_SA);
                 }
             }
+            put(styles, 1, QUARTERS_NARROW, NARROW, NARROW_SA);
         } else {
             return "";  // null marker for map
         }

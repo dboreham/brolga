@@ -1,0 +1,58 @@
+< ampm a readEnglish ! ParseException
+> ampm a readEnglish ! NullPointerException
+< eras G readEnglish ! ParseException
+> eras G readEnglish ! NullPointerException
+< eras GGGG readEnglish ! ParseException
+> eras GGGG readEnglish ! NullPointerException
+< eras unreadable ! ParseException
+> eras unreadable ! NullPointerException
+< months MMM readEnglish = 2678400000
+> months MMM readEnglish ! NullPointerException
+< months MMM readOwn = 2678400000
+> months MMM readOwn ! NullPointerException
+< months MMMM readEnglish = 2678400000
+> months MMMM readEnglish ! NullPointerException
+< months MMMM readOwn ! ParseException
+> months MMMM readOwn ! NullPointerException
+< months LLLL format = [0002]
+> months LLLL format = [February]
+< months LLLL readOwn ! ParseException
+> months LLLL readOwn = 2678400000
+< shortMonths MMM readEnglish ! ParseException
+> shortMonths MMM readEnglish ! NullPointerException
+< shortMonths MMM readOwn ! ParseException
+> shortMonths MMM readOwn ! NullPointerException
+< shortMonths LLL format = [002]
+> shortMonths LLL format = [Feb]
+< shortMonths LLL readEnglish ! ParseException
+> shortMonths LLL readEnglish = 2678400000
+< shortMonths LLL readOwn ! ParseException
+> shortMonths LLL readOwn = 2678400000
+< weekdays E readEnglish = 86400000
+> weekdays E readEnglish ! NullPointerException
+< weekdays E readOwn = 86400000
+> weekdays E readOwn ! NullPointerException
+< weekdays EEEE readEnglish = 86400000
+> weekdays EEEE readEnglish ! NullPointerException
+< shortWeekdays E readEnglish ! ParseException
+> shortWeekdays E readEnglish ! NullPointerException
+< zones z readEnglish ! UnsupportedOperationException
+> zones z readEnglish ! NullPointerException
+< zoneNames z format ! UnsupportedOperationException
+> zoneNames z format = [null]
+< zoneNames z readEnglish ! UnsupportedOperationException
+> zoneNames z readEnglish ! NullPointerException
+< zoneNames z readOwn ! UnsupportedOperationException
+> zoneNames z readOwn ! NullPointerException
+< choice without locale toPattern = {0,choice,0.0#x}
+> choice without locale toPattern ! NullPointerException
+< choice with a null text in a message, hash ! NullPointerException
+> choice with a null text in a message, hash = true
+< choice whose last text is null, hash = true
+> choice whose last text is null, hash ! NullPointerException
+< setNumberFormat null ! UnsupportedOperationException
+> setNumberFormat null = taken
+< setNaN null = taken
+> setNaN null ! NullPointerException
+< setInfinity null = taken
+> setInfinity null ! NullPointerException

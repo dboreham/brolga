@@ -18,6 +18,16 @@ final class IndexSpliterator<E> implements Spliterator<E> {
 
         E get(int index);
 
+        /** The count of changes to bind to. */
+        default int boundModCount() {
+            return modCount();
+        }
+
+        /** How many positions get can read; an array still holds what its list has removed. */
+        default int readable() {
+            return size();
+        }
+
         /** Whether forEachRemaining also notices a change before it hands out anything. */
         default boolean checksBeforeRemaining() {
             return false;
@@ -69,14 +79,14 @@ final class IndexSpliterator<E> implements Spliterator<E> {
 
     private int fence() {
         if (fence < 0) {
-            expected = source.modCount();
+            expected = source.boundModCount();
             fence = source.size();
         }
         return fence;
     }
 
     private E next() {
-        if (index >= source.size()) {
+        if (index >= source.readable()) {
             throw new ConcurrentModificationException();
         }
         return source.get(index++);

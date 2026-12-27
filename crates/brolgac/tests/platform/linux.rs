@@ -254,6 +254,15 @@ pub const LISTS_PROCESSES: bool = true;
 /// Whether the host's own runtime has the waits of macOS.
 pub const HOST_WAITS_ARE_MACOS: bool = false;
 
+/// Whether a test that opens thousands of loopback connections can leave none for the others.
+pub const PORTS_RUN_OUT: bool = false;
+
+/// Whether a connection to a server whose queue is full is reset. It waits here.
+pub const QUEUE_RESETS: bool = false;
+
+/// What a program reads as `os.name`.
+pub const OS_NAME: &str = "Linux";
+
 /// Every running process with its parent's pid.
 pub fn processes() -> Vec<(u32, u32)> {
     let mut found = Vec::new();
@@ -278,6 +287,15 @@ pub fn processes() -> Vec<(u32, u32)> {
 /// The parent's pid, from the text of a `stat` file.
 fn parent_field(stat: &str) -> Option<u32> {
     stat_fields(stat)?.nth(1)?.parse().ok()
+}
+
+/// What `pid` was started with, its name first. None when it is gone.
+pub fn arguments(pid: u32) -> Option<Vec<Vec<u8>>> {
+    let all = fs::read(proc_file(pid, "cmdline")).ok()?;
+    let mut all: Vec<_> = all.split(|&byte| byte == 0).map(<[u8]>::to_vec).collect();
+    // A NUL ends the last one too.
+    all.pop();
+    Some(all)
 }
 
 /// The command name of `pid`, or None when it is gone.

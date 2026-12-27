@@ -1,5 +1,6 @@
 package java.lang.invoke;
 
+import java.lang.constant.Constable;
 import java.util.List;
 import java.util.Objects;
 
@@ -8,7 +9,7 @@ import java.util.Objects;
  * {@code compareAndSet}, into code of the site's own types, so this class declares none of them.
  * Every handle is an object of a class the compiler generates for its field.
  */
-public abstract class VarHandle {
+public abstract class VarHandle implements Constable {
     /** The access modes, each named after the method that performs it. */
     public enum AccessMode {
         GET("get"),
@@ -75,6 +76,11 @@ public abstract class VarHandle {
         this.coordinate = coordinate;
         this.isFinal = isFinal;
         this.exact = exact;
+    }
+
+    /** For the compiler: the class of the object that an indexed handle's index is into. */
+    public Class<?> __jrtSource() {
+        return null;
     }
 
     public Class<?> varType() {

@@ -40,6 +40,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use brolga_frontend::{
     ProgramMetadata,
+    hierarchy::is_concatenation,
     java_dialect::{
         JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBrOp, JavaCatchExceptionOp,
         JavaCheckCastOp, JavaCheckExceptionOp, JavaCmpPred, JavaCondBrOp, JavaConstClassOp,
@@ -109,7 +110,7 @@ pub fn mark_returns_nonnull(ctx: &Context, func: FuncOp) {
         .set(nonnull_return_key(), UnitAttr::new());
 }
 
-/// Whether a call of `owner.name descriptor` runs a native method that
+/// Whether a call of `owner.name descriptor` is a concatenation or runs a native method that
 /// `nullness.native_nonnull_returns` lists. `dispatched` is whether the call is virtual or
 /// interface.
 fn native_nonnull_return(
@@ -119,6 +120,9 @@ fn native_nonnull_return(
     descriptor: &str,
     dispatched: bool,
 ) -> bool {
+    if is_concatenation(owner, name) {
+        return true;
+    }
     metadata
         .nullness
         .native_nonnull_returns

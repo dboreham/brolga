@@ -19,6 +19,8 @@
  */
 package java.lang;
 
+import java.lang.constant.ConstantDesc;
+import java.lang.constant.Constable;
 import java.io.Serializable;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.Charset;
@@ -42,7 +44,8 @@ import java.util.stream.Stream;
  * factory with the same parameters; the constructors' bodies never run. Native methods are
  * runtime functions that the compiler binds by name.
  */
-public final class String implements Serializable, Comparable<String>, CharSequence {
+public final class String implements Serializable, Comparable<String>, CharSequence,
+        Constable, ConstantDesc {
     public static final Comparator<String> CASE_INSENSITIVE_ORDER = (o1, o2) -> o1.compareToIgnoreCase(o2);
 
     public String() {
@@ -497,10 +500,18 @@ public final class String implements Serializable, Comparable<String>, CharSeque
     }
 
     public char[] toCharArray() {
-        char[] array = new char[length()];
-        copyChars(this, 0, array, 0, array.length);
+        int length = length();
+        // The runtime fills a long array without zeroing it first. A short one is quicker to
+        // allocate and fill here.
+        if (length >= 48) {
+            return charsOf(this);
+        }
+        char[] array = new char[length];
+        copyChars(this, 0, array, 0, length);
         return array;
     }
+
+    private static native char[] charsOf(String text);
 
     @Override
     public IntStream chars() {
@@ -635,8 +646,23 @@ public final class String implements Serializable, Comparable<String>, CharSeque
         return encode(id);
     }
 
+    /** The least length for which encoding and decoding call the runtime. */
+    private static final int BULK_CODING = 8;
+
+    private static native int encodeSingle(String text, byte[] out, int limit);
+
+    private static native String decodeSingle(byte[] bytes, int offset, int length, int limit);
+
     /** Decodes bytes, replacing each malformed sequence with U+FFFD. */
     private static String decode(byte[] bytes, int offset, int length, int charset) {
+        // Bytes that are each a char of their own value need no work here. A short input is
+        // decoded sooner than the runtime is called.
+        if (length >= BULK_CODING) {
+            String single = decodeSingle(bytes, offset, length, charset == ISO_8859_1 ? 0x100 : 0x80);
+            if (single != null) {
+                return single;
+            }
+        }
         var out = new char[length];
         int n = 0;
         int end = offset + length;
@@ -701,7 +727,7 @@ public final class String implements Serializable, Comparable<String>, CharSeque
         int single = charset == ISO_8859_1 ? 0x100 : 0x80;
         int length = length();
         byte[] out = new byte[length];
-        for (int i = 0; i < length; i++) {
+        for (int i = length >= BULK_CODING ? encodeSingle(this, out, single) : 0; i < length; i++) {
             char c = charAt(i);
             if (c >= single) {
                 return charset == UTF_8 ? encodeUtf8(i, out) : substitute(i, out, single);
@@ -851,6 +877,14 @@ public final class String implements Serializable, Comparable<String>, CharSeque
         return Pattern.compile(regex).matcher(this).matches();
     }
 
+    /**
+     * {@link #matches} for a constant expression: the lifter renames such calls, here and below.
+     * Private, so that a program without such a call carries nothing for them.
+     */
+    private boolean __jrtMatches(String regex) {
+        return Pattern.__jrtKept(regex).matcher(this).matches();
+    }
+
     public String[] split(String regex) {
         return split(regex, 0);
     }
@@ -867,7 +901,23 @@ public final class String implements Serializable, Comparable<String>, CharSeque
         return Pattern.compile(regex).splitWithDelimiters(this, limit);
     }
 
-    /** The character a one-character regex matches literally, or -1 when it is not one. */
+    private String[] __jrtSplit(String regex) {
+        return __jrtSplit(regex, 0);
+    }
+
+    private String[] __jrtSplit(String regex, int limit) {
+        int ch = literalChar(regex);
+        if (ch >= 0) {
+            return splitByChar((char) ch, limit);
+        }
+        return Pattern.__jrtKept(regex).split(this, limit);
+    }
+
+    private String[] __jrtSplitWithDelimiters(String regex, int limit) {
+        return Pattern.__jrtKept(regex).splitWithDelimiters(this, limit);
+    }
+
+    /** The character a one-character regex matches literally, or -1 when it is not one. From TeaVM's SplitFastPath. */
     private static int literalChar(String regex) {
         if (regex.length() == 1) {
             char c = regex.charAt(0);
@@ -931,6 +981,14 @@ public final class String implements Serializable, Comparable<String>, CharSeque
         return Pattern.compile(regex).matcher(this).replaceFirst(replacement);
     }
 
+    private String __jrtReplaceAll(String regex, String replacement) {
+        return Pattern.__jrtKept(regex).matcher(this).replaceAll(replacement);
+    }
+
+    private String __jrtReplaceFirst(String regex, String replacement) {
+        return Pattern.__jrtKept(regex).matcher(this).replaceFirst(replacement);
+    }
+
     public static String join(CharSequence delimiter, CharSequence... elements) {
         Objects.requireNonNull(delimiter);
         var sb = new StringBuilder();
@@ -965,65 +1023,48 @@ public final class String implements Serializable, Comparable<String>, CharSeque
 
     // brolgac: formatting goes through java.util.Formatter.
     public static String format(String format, Object... args) {
-        return new java.util.Formatter().format(format, args).toString();
+        java.util.Formatter.__jrtDates();
+        return __jrtFormat(format, args);
     }
 
     public static String format(java.util.Locale l, String format, Object... args) {
-        return new java.util.Formatter(l).format(format, args).toString();
+        java.util.Formatter.__jrtDates();
+        return __jrtFormat(l, format, args);
     }
 
     public String formatted(Object... args) {
-        return new java.util.Formatter().format(this, args).toString();
+        java.util.Formatter.__jrtDates();
+        return __jrtFormatted(args);
+    }
+
+    public static String __jrtFormat(String format, Object... args) {
+        return new java.util.Formatter().__jrtFormat(format, args).toString();
+    }
+
+    public static String __jrtFormat(java.util.Locale l, String format, Object... args) {
+        return new java.util.Formatter(l).__jrtFormat(format, args).toString();
+    }
+
+    public String __jrtFormatted(Object... args) {
+        return new java.util.Formatter().__jrtFormat(this, args).toString();
     }
 
     public String repeat(int count) {
         if (count < 0) {
             throw new IllegalArgumentException("count is negative: " + count);
         }
+        // One copy is this string itself, even when it is empty and not "" (DocumentedMethods).
         if (count == 1) {
             return this;
         }
-        int length = length();
-        if (length == 0 || count == 0) {
+        if (count == 0 || isEmpty()) {
             return "";
         }
-        if ((long) length * count > Integer.MAX_VALUE) {
-            throw new OutOfMemoryError("Required length exceeds implementation limit");
-        }
-        var chars = new char[length * count];
-        if (length == 1) {
-            Arrays.fill(chars, charAt(0));
-        } else {
-            // The filling is chosen by the times of tests/probes/RepeatFillBench.java. First a
-            // block of whole copies at the start, about blockSize characters and at least one
-            // copy; then that block, as one range, as often as the rest takes it. The block
-            // stays small, so what is copied from stays close however long the result is.
-            // Every index stays at or below chars.length, apart from one in the strided loop,
-            // which stays below blockSize + mostStrided.
-            final int blockSize = 256;
-            final int mostStrided = 4;
-            int block = length * Math.min(count, Math.max(1, blockSize / length));
-            if (length <= mostStrided) {
-                // A call per copy costs more than these few characters do.
-                for (int i = 0; i < length; i++) {
-                    char c = charAt(i);
-                    for (int at = i; at < block; at += length) {
-                        chars[at] = c;
-                    }
-                }
-            } else {
-                for (int at = 0; at < block; at += length) {
-                    copyChars(this, 0, chars, at, length);
-                }
-            }
-            for (int at = block; at < chars.length;) {
-                int n = Math.min(block, chars.length - at);
-                System.arraycopy(chars, 0, chars, at, n);
-                at += n;
-            }
-        }
-        return fromChars(chars, 0, chars.length);
+        return repeated(this, count);
     }
+
+    // count copies of text, which is not empty, for a count of at least 2.
+    private static native String repeated(String text, int count);
 
     public String translateEscapes() {
         if (indexOf('\\') < 0) {
@@ -1090,7 +1131,7 @@ public final class String implements Serializable, Comparable<String>, CharSeque
                 }
                 default:
                     throw new IllegalArgumentException("Invalid escape sequence: \\" + escape + " \\\\u"
-                            + Integer.toHexString(escape | 0x10000).substring(1).toUpperCase(Locale.ROOT));
+                            + Character.capitalHex(escape | 0x10000).substring(1));
             }
         }
         return new String(chars, 0, j);
@@ -1158,5 +1199,90 @@ public final class String implements Serializable, Comparable<String>, CharSeque
     private int nextLine(int end) {
         boolean pair = end + 1 < length() && charAt(end) == '\r' && charAt(end + 1) == '\n';
         return end + (pair ? 2 : 1);
+    }
+
+    /*
+     * The variants for a constant expression that matches only {@code text}: the lifter renames
+     * such calls and passes the text. None names Pattern (fixture PlainSplit).
+     */
+
+    private boolean __jrtPlainMatches(String text) {
+        return equals(text);
+    }
+
+    private String[] __jrtPlainSplit(String text) {
+        return __jrtPlainSplit(text, 0);
+    }
+
+    private String[] __jrtPlainSplit(String text, int limit) {
+        // The search for a longer text is apart, which keeps this method small enough to take in.
+        return text.length() == 1 ? splitByChar(text.charAt(0), limit) : splitByText(text, limit);
+    }
+
+    private String[] splitByText(String text, int limit) {
+        int width = text.length();
+        int count = 1;
+        for (int at = indexOf(text); at >= 0 && (limit <= 0 || count < limit); at = indexOf(text, at + width)) {
+            ++count;
+        }
+        var result = new String[count];
+        int start = 0;
+        for (int i = 0; i < count - 1; ++i) {
+            int at = indexOf(text, start);
+            result[i] = substring(start, at);
+            start = at + width;
+        }
+        result[count - 1] = substring(start);
+        // Without a match the string stays whole, even when it is empty.
+        if (limit != 0 || count == 1) {
+            return result;
+        }
+        while (count > 0 && result[count - 1].isEmpty()) {
+            --count;
+        }
+        if (count == result.length) {
+            return result;
+        }
+        var trimmed = new String[count];
+        System.arraycopy(result, 0, trimmed, 0, count);
+        return trimmed;
+    }
+
+    private String[] __jrtPlainSplitWithDelimiters(String text, int limit) {
+        int width = text.length();
+        int cuts = 0;
+        for (int at = indexOf(text); at >= 0 && (limit <= 0 || cuts < limit - 1); at = indexOf(text, at + width)) {
+            ++cuts;
+        }
+        // More elements than an array holds ask for the largest one, which is out of memory.
+        var result = new String[cuts < 1 << 30 ? 2 * cuts + 1 : Integer.MAX_VALUE];
+        int start = 0;
+        for (int i = 0; i < cuts; ++i) {
+            int at = indexOf(text, start);
+            result[2 * i] = substring(start, at);
+            result[2 * i + 1] = substring(at, at + width);
+            start = at + width;
+        }
+        result[2 * cuts] = substring(start);
+        // Only the last element can be an empty one that limit zero drops.
+        if (limit != 0 || cuts == 0 || start < length()) {
+            return result;
+        }
+        var trimmed = new String[2 * cuts];
+        System.arraycopy(result, 0, trimmed, 0, 2 * cuts);
+        return trimmed;
+    }
+
+    private String __jrtPlainReplaceAll(String text, String replacement) {
+        return replace(text, replacement);
+    }
+
+    private String __jrtPlainReplaceFirst(String text, String replacement) {
+        int at = indexOf(text);
+        if (at < 0) {
+            return this;
+        }
+        return new StringBuilder().append(this, 0, at).append(replacement)
+                .append(this, at + text.length(), length()).toString();
     }
 }

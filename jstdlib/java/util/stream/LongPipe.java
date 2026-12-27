@@ -319,6 +319,14 @@ abstract class LongPipe extends Pipe implements LongStream {
         });
     }
 
+    /**
+     * forEach(null) on this stage, which the JVM refuses at once. A source made from a spliterator
+     * hands the null on instead, so the spliterator decides (fixture StreamState).
+     */
+    void forEachNull() {
+        throw new NullPointerException();
+    }
+
     @Override
     public void forEachOrdered(LongConsumer action) {
         forEach(action);

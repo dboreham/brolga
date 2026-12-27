@@ -53,9 +53,8 @@ public class StringReader extends Reader {
             return -1;
         }
         int n = Math.min(string.length() - index, len);
-        for (int i = 0; i < n; ++i) {
-            cbuf[off++] = string.charAt(index++);
-        }
+        string.getChars(index, index + n, cbuf, off);
+        index += n;
         return n;
     }
 

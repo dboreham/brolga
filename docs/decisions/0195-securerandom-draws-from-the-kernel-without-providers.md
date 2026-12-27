@@ -11,7 +11,7 @@
 - **The C library may answer without a system call.** From Linux 6.11 and [glibc 2.41](https://github.com/bminor/glibc/blob/glibc-2.41/sysdeps/unix/sysv/linux/getrandom.c) on, `getrandom` runs the kernel's own generator inside the process, through the vDSO. We use that call and don't force a system call. The process then holds a key and a small batch of coming output, in memory that the kernel [wipes on a fork and leaves out of core dumps](https://github.com/torvalds/linux/blob/v6.11/mm/mmap.c), and the generator takes a new key [whenever the kernel reseeds](https://github.com/torvalds/linux/blob/v6.11/lib/vdso/getrandom.c).
 - **A failing source ends the program.** No weaker generator takes its place.
 - **`SHA1PRNG` is refused** with `NoSuchAlgorithmException`. Seeded before its first use, it repeats its stream on a JVM, and kernel bytes can't.
-- **Left out:** every member that takes or returns `Provider`, `SecureRandomSpi` or `SecureRandomParameters`.
+- **Not there yet:** every member that takes or returns `Provider`, `SecureRandomSpi` or `SecureRandomParameters`. #961 counts their uses and weighs a `Provider` with only a name, a version and a description.
 - **Written here, not imported.** TeaVM's class takes its bits from a browser's Web Crypto, ignores seeds and knows three names, so nearly all of it would be replaced.
 
 ## Evidence

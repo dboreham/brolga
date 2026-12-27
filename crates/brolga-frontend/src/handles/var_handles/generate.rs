@@ -13,12 +13,13 @@ use super::{
     GENERATED_FIND_DESCRIPTOR, Held, LOOKUP_PREFIX, Query, SEARCH_PREFIX, Scan, Target, VAR_HANDLE,
     VarPlan, View,
     access::{self, Adapter},
-    views::{BYTE_VIEW, BYTE_VIEWS, MAKE, MAKE_DESCRIPTOR},
+    arrays::{self, ARRAY_HANDLE, PRIMITIVES},
+    views::{BUFFER_VIEW, BUFFER_VIEWS, BYTE_VIEW, BYTE_VIEWS, MAKE, MAKE_DESCRIPTOR},
 };
 use crate::{
     FrontendError,
     handles::{
-        Missing,
+        EXACT_HANDLES_QUERY_CLASS, EXACT_HANDLES_QUERY_METHOD, Missing,
         assembler::{Builder, Code, descriptor_of, load, split, words},
         encoded,
         lookup_tests::{by_lookup, when_one_of},
@@ -41,6 +42,23 @@ pub(crate) const REFUSE: &str = "refuse";
 const CONSTRUCTOR: &str = "(Ljava/lang/Class;Ljava/lang/Class;ZZ)V";
 const VIEW_CONSTRUCTOR: &str = "(Ljava/lang/Class;Z)V";
 const VIEW_FACTORY: &str = "brolga/internal/ByteViewFactory";
+const BUFFER_FACTORY: &str = "brolga/internal/ByteBufferViewFactory";
+const ARRAY_FACTORY: &str = "brolga/internal/ArrayHandleFactory";
+const ELEMENTS_PREFIX: &str = "brolga/internal/VarElements$";
+
+/// Which factories of handles of arrays the program calls.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Factories {
+    pub(super) views: bool,
+    pub(super) buffers: bool,
+    pub(super) arrays: bool,
+}
+
+/// Whether `target` is the elements of a reference type that the build knows. Only accesses of a
+/// handle in a `static final` field run its code, so it has no handles of its own.
+fn known_references(target: &Target) -> bool {
+    matches!(target, Target::Element(Some(of)) if !PRIMITIVES.contains(&of.as_str()))
+}
 
 /// A generated class and the methods it has so far.
 struct Made {
@@ -56,6 +74,24 @@ impl Made {
             name,
             methods: BTreeSet::new(),
         })
+    }
+
+    /// Declares the method that reads or writes the variable of `target` for `mode`, when the
+    /// class of the handle is where it is.
+    fn add_core(&mut self, target: &Target, mode: &str) -> Result<(), FrontendError> {
+        let kind = access::kind(mode).expect("the site is an access");
+        let (descriptor, code, locals) = match target {
+            Target::Element(_) => access::element_core(&mut self.builder, target, kind)?,
+            Target::BufferView(_) if !access::is_plain(mode) => {
+                access::ordered_core(&mut self.builder, target, kind)?
+            }
+            _ => return Ok(()),
+        };
+        self.add(
+            &access::core_name(mode, target),
+            &descriptor,
+            (code, locals),
+        )
     }
 
     /// Declares the static method `name` unless the class has it.
@@ -108,6 +144,8 @@ impl Generator<'_, '_> {
             },
             // The library has the methods that read and write a view.
             Target::View(_) => BYTE_VIEWS.to_owned(),
+            Target::BufferView(_) if access::is_plain(mode) => BUFFER_VIEWS.to_owned(),
+            Target::BufferView(_) | Target::Element(_) => self.handles[target].name.clone(),
         };
         let handle = self
             .handles
@@ -130,8 +168,11 @@ impl Generator<'_, '_> {
             let (descriptor, code, locals) = access::core(&mut core.builder, field, kind)?;
             core.add(kind.method_name(), &descriptor, (code, locals))?;
         }
+        if !matches!(adapter, Adapter::Throws(_)) {
+            handle.add_core(target, mode)?;
+        }
         Ok(match adapter {
-            Adapter::Core => (core_owner, access::core_name(kind, target)),
+            Adapter::Core => (core_owner, access::core_name(mode, target)),
             Adapter::Converts(name) | Adapter::Throws(name) => {
                 if let Some(body) = body {
                     handle.add(&name, site, body)?;
@@ -139,6 +180,47 @@ impl Generator<'_, '_> {
                 (handle.name.clone(), name)
             }
         })
+    }
+}
+
+impl Generator<'_, '_> {
+    /// The body of the access interface's method of `mode` and `descriptor` for the handles of
+    /// reference arrays, whose element type only the run knows.
+    fn any_element_method(
+        &mut self,
+        target: &Target,
+        mode: &str,
+        descriptor: &str,
+    ) -> Result<(Code, u16), FrontendError> {
+        let kind = access::kind(mode).expect("the site is an access");
+        let made = self
+            .handles
+            .get_mut(target)
+            .expect("every target has a class of handles");
+        made.add_core(target, mode)?;
+        let (parameters, result) = split(descriptor);
+        let taking = format!("({FIELD_DESCRIPTOR}{}){result}", parameters.concat());
+        let body = access::any_element_adapter(
+            &mut made.builder,
+            &self.fields.classes,
+            target,
+            &made.name,
+            mode,
+            descriptor,
+        )?;
+        made.add(kind.method_name(), &taking, body)?;
+
+        let mut code = Code::default();
+        code.push(Instruction::Aload_0);
+        let mut slot = 1;
+        for parameter in &parameters {
+            code.push(load(parameter, slot));
+            slot += words(parameter);
+        }
+        made.builder
+            .call_static(&mut code, &made.name, kind.method_name(), &taking)?;
+        code.push(crate::handles::assembler::returns(&result));
+        Ok((code, slot))
     }
 }
 
@@ -207,6 +289,8 @@ fn handle_class(name: String, target: &Target, interfaces: &[&str]) -> Result<Ma
     let superclass = match target {
         Target::Field { .. } => VAR_HANDLE,
         Target::View(_) => BYTE_VIEW,
+        Target::BufferView(_) => BUFFER_VIEW,
+        Target::Element(_) => ARRAY_HANDLE,
     };
     let mut made = Made::new(name, superclass, interfaces)?;
     let name = made.name.clone();
@@ -214,7 +298,22 @@ fn handle_class(name: String, target: &Target, interfaces: &[&str]) -> Result<Ma
 
     let mut code = Code::default();
     code.push(Instruction::Aload_0);
-    builder.class_object(&mut code, target.value())?;
+    if let Target::Element(element) = target {
+        // The array class is what differs between the handles of reference arrays.
+        match element {
+            Some(_) => builder.class_object(&mut code, &target.coordinates()[0])?,
+            None => code.push(Instruction::Aload_1),
+        }
+    } else {
+        builder.class_object(&mut code, target.value())?;
+    }
+    // The handles of reference arrays take their array class before the exact behavior.
+    let taken = u8::from(matches!(target, Target::Element(None)));
+    let takes = if taken == 1 {
+        "(Ljava/lang/Class;Z)V"
+    } else {
+        "(Z)V"
+    };
     let constructor = match target {
         Target::Field { field, coordinate } => {
             match coordinate {
@@ -228,19 +327,30 @@ fn handle_class(name: String, target: &Target, interfaces: &[&str]) -> Result<Ma
             });
             CONSTRUCTOR
         }
-        Target::View(_) => VIEW_CONSTRUCTOR,
+        Target::View(_) | Target::BufferView(_) | Target::Element(_) => VIEW_CONSTRUCTOR,
     };
-    code.push(Instruction::Iload_1);
+    code.push(Instruction::Iload(1 + taken));
     builder.call_special(&mut code, superclass, "<init>", constructor)?;
     code.push(Instruction::Return);
-    builder.method(MethodAccessFlags::PUBLIC, "<init>", "(Z)V", Some((code, 2)))?;
+    let locals = 2 + u16::from(taken);
+    builder.method(
+        MethodAccessFlags::PUBLIC,
+        "<init>",
+        takes,
+        Some((code, locals)),
+    )?;
 
     let mut code = Code::default();
     let class = builder.class(&name)?;
     code.push(Instruction::New(class));
     code.push(Instruction::Dup);
+    if taken == 1 {
+        code.push(Instruction::Aload_0);
+        let source = builder.method_ref(VAR_HANDLE, "__jrtSource", "()Ljava/lang/Class;", false)?;
+        code.push(Instruction::Invokevirtual(source));
+    }
     code.push(Instruction::Iload_1);
-    builder.call_special(&mut code, &name, "<init>", "(Z)V")?;
+    builder.call_special(&mut code, &name, "<init>", takes)?;
     code.push(Instruction::Areturn);
     builder.method(
         MethodAccessFlags::PROTECTED,
@@ -252,11 +362,15 @@ fn handle_class(name: String, target: &Target, interfaces: &[&str]) -> Result<Ma
 }
 
 /// The class that makes a handle of the view that a component type and a byte order name.
-fn view_factory(handles: &BTreeMap<Target, Made>) -> Result<ClassFile<'static>, FrontendError> {
-    let mut builder = Builder::final_class(VIEW_FACTORY, OBJECT, &[])?;
+fn view_factory(
+    handles: &BTreeMap<Target, Made>,
+    factory: &str,
+    target: fn(View) -> Target,
+) -> Result<ClassFile<'static>, FrontendError> {
+    let mut builder = Builder::final_class(factory, OBJECT, &[])?;
     let mut code = Code::default();
     for view in View::all() {
-        let name = &handles[&Target::View(view)].name;
+        let name = &handles[&target(view)].name;
         let mut new = Code::default();
         let class = builder.class(name)?;
         new.push(Instruction::New(class));
@@ -287,6 +401,41 @@ fn view_factory(handles: &BTreeMap<Target, Made>) -> Result<ClassFile<'static>, 
     Ok(builder.class)
 }
 
+/// The class that makes a handle of the elements of an array class.
+fn array_factory(handles: &BTreeMap<Target, Made>) -> Result<ClassFile<'static>, FrontendError> {
+    let mut builder = Builder::final_class(ARRAY_FACTORY, OBJECT, &[])?;
+    let mut code = Code::default();
+    for primitive in PRIMITIVES {
+        let target = Target::Element(Some(primitive.to_owned()));
+        let name = &handles[&target].name;
+        let mut new = Code::default();
+        let class = builder.class(name)?;
+        new.push(Instruction::New(class));
+        new.push(Instruction::Dup);
+        new.push(Instruction::Iconst_0);
+        builder.call_special(&mut new, name, "<init>", "(Z)V")?;
+        new.push(Instruction::Areturn);
+        code.push(Instruction::Aload_0);
+        builder.class_object(&mut code, &target.coordinates()[0])?;
+        code.when_same(new);
+    }
+    let name = &handles[&Target::Element(None)].name;
+    let class = builder.class(name)?;
+    code.push(Instruction::New(class));
+    code.push(Instruction::Dup);
+    code.push(Instruction::Aload_0);
+    code.push(Instruction::Iconst_0);
+    builder.call_special(&mut code, name, "<init>", "(Ljava/lang/Class;Z)V")?;
+    code.push(Instruction::Areturn);
+    builder.method(
+        MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
+        MAKE,
+        arrays::MAKE_DESCRIPTOR,
+        Some((code, 1)),
+    )?;
+    Ok(builder.class)
+}
+
 /// The method of an access interface with `descriptor`, in the class of `target`'s handles:
 /// the exact one for an exact handle, and the other for one that is not.
 fn interface_method(
@@ -309,11 +458,18 @@ fn interface_method(
     };
     let mut code = Code::default();
     if plain != exact {
-        code.push(Instruction::Aload_0);
+        let mut possible = Code::default();
+        possible.push(Instruction::Aload_0);
         let method = builder.method_ref(VAR_HANDLE, "hasInvokeExactBehavior", "()Z", false)?;
-        code.push(Instruction::Invokevirtual(method));
-        let body = call(builder, exact)?;
-        code.when(body);
+        possible.push(Instruction::Invokevirtual(method));
+        possible.when(call(builder, exact)?);
+        builder.call_static(
+            &mut code,
+            EXACT_HANDLES_QUERY_CLASS,
+            EXACT_HANDLES_QUERY_METHOD,
+            "()Z",
+        )?;
+        code.when(possible);
     }
     code.0.extend(call(builder, plain)?.0);
     let locals = 1 + parameters.iter().map(|p| words(p)).sum::<u16>();
@@ -565,76 +721,136 @@ impl Generator<'_, '_> {
         query: &Query,
         candidates: &[Candidates],
     ) -> Result<Vec<ClassFile<'static>>, FrontendError> {
-        let arguments = |code: &mut Code| {
-            code.push(Instruction::Aload_0);
-            code.push(Instruction::Aload_1);
-            code.push(Instruction::Aload_2);
-            code.push(Instruction::Aload_3);
-        };
-        let go_on = |builder: &mut Builder, owner: &str, method: &str| {
-            let mut call = Code::default();
-            arguments(&mut call);
-            builder.call_static(&mut call, owner, method, GENERATED_FIND_DESCRIPTOR)?;
-            call.push(Instruction::Areturn);
-            Ok::<_, FrontendError>(call)
-        };
-        let add = |builder: &mut Builder, method: &str, code: Code| {
-            builder.method(
-                MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
-                method,
-                GENERATED_FIND_DESCRIPTOR,
-                Some((code, 4)),
-            )
-        };
-        let mut classes = Vec::new();
-        let mut own = name.to_owned();
         let mut builder = Builder::final_class(name, OBJECT, &[])?;
         let mut code = Code::default();
-        arguments(&mut code);
+        for slot in 0..4 {
+            code.push(Instruction::Aload(slot));
+        }
         builder.call_static(
             &mut code,
             VAR_HANDLES,
             "arguments",
             &format!("({LOOKUP_TYPE}{CLASS_TYPE}{STRING_TYPE}{CLASS_TYPE})V"),
         )?;
+        let dispatch = Dispatch {
+            name,
+            descriptor: GENERATED_FIND_DESCRIPTOR,
+            parameters: 4,
+            class_slot: 1,
+        };
         if query.class.is_some() {
             let candidates = &candidates[0];
             code.0
                 .extend(self.search(&mut builder, candidates, query)?.0);
-        } else {
-            for (i, candidates) in candidates.iter().enumerate() {
-                if builder.class.constant_pool.len() > FULL {
-                    let next = format!("{name}${}", classes.len() + 1);
-                    code.0.extend(go_on(&mut builder, &next, GENERATED_FIND)?.0);
-                    add(&mut builder, GENERATED_FIND, std::mem::take(&mut code))?;
-                    let started = Builder::final_class(&next, OBJECT, &[])?;
-                    classes.push(std::mem::replace(&mut builder, started).class);
-                    own = next;
-                }
-                let method = format!("in{i}");
-                let mut body = self.search(&mut builder, candidates, query)?;
-                Self::absent(&mut builder, &mut body, query.is_static)?;
-                add(&mut builder, &method, body)?;
-                let call = go_on(&mut builder, &own, &method)?;
-                code.push(Instruction::Aload_1);
-                let class = builder.class(&candidates.class)?;
-                code.push(Instruction::Ldc_w(class));
-                code.when_same(call);
-            }
-            // A class of the JDK that none of these is may have the field.
-            code.push(Instruction::Aload_1);
-            code.push(Instruction::Aload_2);
-            builder.call_static(
-                &mut code,
-                VAR_HANDLES,
-                "unlisted",
-                &format!("({CLASS_TYPE}{STRING_TYPE})V"),
-            )?;
+            Self::absent(&mut builder, &mut code, query.is_static)?;
+            return Ok(vec![dispatch.finish(builder, code)?]);
         }
-        Self::absent(&mut builder, &mut code, query.is_static)?;
-        add(&mut builder, GENERATED_FIND, code)?;
-        classes.push(builder.class);
-        Ok(classes)
+        let classes: Vec<&str> = candidates.iter().map(|c| c.class.as_str()).collect();
+        dispatch.classes(
+            builder,
+            code,
+            &classes,
+            |builder, i| {
+                let mut body = self.search(builder, &candidates[i], query)?;
+                Self::absent(builder, &mut body, query.is_static)?;
+                Ok(body)
+            },
+            |builder, code| {
+                // A class of the JDK that none of these is may have the field.
+                code.push(Instruction::Aload_1);
+                code.push(Instruction::Aload_2);
+                builder.call_static(
+                    code,
+                    VAR_HANDLES,
+                    "unlisted",
+                    &format!("({CLASS_TYPE}{STRING_TYPE})V"),
+                )?;
+                Self::absent(builder, code, query.is_static)
+            },
+        )
+    }
+}
+
+/// A generated `find` method, of reference arguments alone, in a class of its own.
+pub(in crate::handles) struct Dispatch<'a> {
+    pub(in crate::handles) name: &'a str,
+    pub(in crate::handles) descriptor: &'a str,
+    pub(in crate::handles) parameters: u8,
+    /// The slot of the class to search.
+    pub(in crate::handles) class_slot: u8,
+}
+
+impl Dispatch<'_> {
+    fn add(&self, builder: &mut Builder, method: &str, code: Code) -> Result<(), FrontendError> {
+        builder.method(
+            MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
+            method,
+            self.descriptor,
+            Some((code, u16::from(self.parameters))),
+        )
+    }
+
+    fn call(
+        &self,
+        builder: &mut Builder,
+        owner: &str,
+        method: &str,
+    ) -> Result<Code, FrontendError> {
+        let mut call = Code::default();
+        for slot in 0..self.parameters {
+            call.push(Instruction::Aload(slot));
+        }
+        builder.call_static(&mut call, owner, method, self.descriptor)?;
+        call.push(Instruction::Areturn);
+        Ok(call)
+    }
+
+    /// The class whose `find` is `code`.
+    pub(in crate::handles) fn finish(
+        &self,
+        mut builder: Builder,
+        code: Code,
+    ) -> Result<ClassFile<'static>, FrontendError> {
+        self.add(&mut builder, GENERATED_FIND, code)?;
+        Ok(builder.class)
+    }
+
+    /// The classes of a `find` that runs `code`, then `body` of the class among `classes` that
+    /// its class argument is, and `otherwise` if it is none. A class file holds only so many
+    /// constants, so a long list goes on in further classes, each of which the `find` before it
+    /// ends in.
+    pub(in crate::handles) fn classes(
+        &self,
+        mut builder: Builder,
+        mut code: Code,
+        classes: &[&str],
+        mut body: impl FnMut(&mut Builder, usize) -> Result<Code, FrontendError>,
+        otherwise: impl FnOnce(&mut Builder, &mut Code) -> Result<(), FrontendError>,
+    ) -> Result<Vec<ClassFile<'static>>, FrontendError> {
+        let mut made = Vec::new();
+        let mut own = self.name.to_owned();
+        for (i, class) in classes.iter().enumerate() {
+            if builder.class.constant_pool.len() > FULL {
+                let next = format!("{}${}", self.name, made.len() + 1);
+                code.0
+                    .extend(self.call(&mut builder, &next, GENERATED_FIND)?.0);
+                self.add(&mut builder, GENERATED_FIND, std::mem::take(&mut code))?;
+                let started = Builder::final_class(&next, OBJECT, &[])?;
+                made.push(std::mem::replace(&mut builder, started).class);
+                own = next;
+            }
+            let method = format!("in{i}");
+            let body = body(&mut builder, i)?;
+            self.add(&mut builder, &method, body)?;
+            let call = self.call(&mut builder, &own, &method)?;
+            code.push(Instruction::Aload(self.class_slot));
+            let class = builder.class(class)?;
+            code.push(Instruction::Ldc_w(class));
+            code.when_same(call);
+        }
+        otherwise(&mut builder, &mut code)?;
+        made.push(self.finish(builder, code)?);
+        Ok(made)
     }
 }
 
@@ -653,9 +869,21 @@ pub(super) fn generate(
     program: &[String],
     held: &Held,
     scan: Scan,
-    views: bool,
+    factories: Factories,
 ) -> Result<VarPlan, FrontendError> {
     let mut plan = VarPlan::default();
+    // A conservative body also lets whole-program checking lower the generated query.
+    let mut query = Builder::final_class(EXACT_HANDLES_QUERY_CLASS, OBJECT, &[])?;
+    let mut answer = Code::default();
+    answer.push(Instruction::Iconst_1);
+    answer.push(Instruction::Ireturn);
+    query.method(
+        MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
+        EXACT_HANDLES_QUERY_METHOD,
+        "()Z",
+        Some((answer, 0)),
+    )?;
+    plan.classes.push(query.class);
 
     // The searches: each distinct query once, with the classes it can search.
     let mut queries: BTreeMap<Query, Vec<Candidates>> = BTreeMap::new();
@@ -714,8 +942,17 @@ pub(super) fn generate(
     }
     targets.extend(direct.iter().map(|(_, _, _, target, _)| target.clone()));
     // The type and the order can be computed, so a program that asks for a view can get any.
-    if views {
+    if factories.views {
         targets.extend(View::all().map(Target::View));
+    }
+    if factories.buffers {
+        targets.extend(View::all().map(Target::BufferView));
+    }
+    // So can the array class.
+    if factories.arrays {
+        let primitives = PRIMITIVES.map(|of| Target::Element(Some(of.to_owned())));
+        targets.extend(primitives);
+        targets.insert(Target::Element(None));
     }
 
     let interfaces: Vec<String> = virtual_shapes
@@ -741,7 +978,11 @@ pub(super) fn generate(
             .filter(|(_, (mode, site))| access::serves(&fields.classes, target, mode, site))
             .map(|(interface, _)| interface.as_str())
             .collect();
-        let made = handle_class(format!("{HANDLE_PREFIX}{i}"), target, &implemented)?;
+        let made = if known_references(target) {
+            Made::new(format!("{ELEMENTS_PREFIX}{i}"), OBJECT, &[])?
+        } else {
+            handle_class(format!("{HANDLE_PREFIX}{i}"), target, &implemented)?
+        };
         generator.handles.insert(target.clone(), made);
     }
     for (site, mode, descriptor, target, exact) in direct {
@@ -750,9 +991,23 @@ pub(super) fn generate(
     }
     // A handle can be read from anywhere, so each has every shape that goes through an
     // interface.
-    for target in &targets {
+    for target in targets.iter().filter(|t| !known_references(t)) {
         for (mode, descriptor) in &virtual_shapes {
             if !access::serves(&fields.classes, target, mode, descriptor) {
+                continue;
+            }
+            if *target == Target::Element(None) {
+                let body = generator.any_element_method(target, mode, descriptor)?;
+                let made = generator
+                    .handles
+                    .get_mut(target)
+                    .expect("every target has a class of handles");
+                made.builder.method(
+                    MethodAccessFlags::PUBLIC,
+                    &interface_method_name(mode),
+                    descriptor,
+                    Some(body),
+                )?;
                 continue;
             }
             let plain = generator.access(target, mode, descriptor, false)?;
@@ -802,9 +1057,19 @@ pub(super) fn generate(
         plan.finds.insert(site, find);
     }
 
-    if views {
-        plan.classes.push(view_factory(&generator.handles)?);
+    if factories.views {
+        let made = view_factory(&generator.handles, VIEW_FACTORY, Target::View)?;
+        plan.classes.push(made);
         plan.view_factory = Some(VIEW_FACTORY.to_owned());
+    }
+    if factories.buffers {
+        let made = view_factory(&generator.handles, BUFFER_FACTORY, Target::BufferView)?;
+        plan.classes.push(made);
+        plan.buffer_factory = Some(BUFFER_FACTORY.to_owned());
+    }
+    if factories.arrays {
+        plan.classes.push(array_factory(&generator.handles)?);
+        plan.array_factory = Some(ARRAY_FACTORY.to_owned());
     }
     plan.classes.extend(
         generator

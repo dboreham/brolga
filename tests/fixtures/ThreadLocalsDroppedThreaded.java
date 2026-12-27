@@ -10,6 +10,13 @@ public class ThreadLocalsDroppedThreaded {
     static final ThreadLocal<String> KEPT = new ThreadLocal<>();
     static final ThreadLocal<int[]> COUNTED = ThreadLocal.withInitial(() -> new int[1]);
 
+    static final InheritableThreadLocal<byte[]> COPIED = new InheritableThreadLocal<>() {
+        @Override
+        protected byte[] childValue(byte[] parent) {
+            return parent.clone();
+        }
+    };
+
     private static byte[] value(int i) {
         byte[] bytes = new byte[BYTES];
         bytes[i % BYTES] = 1;
@@ -30,6 +37,10 @@ public class ThreadLocalsDroppedThreaded {
             supplied.remove();
             sum += supplied.get()[i % BYTES];
             COUNTED.get()[0]++;
+
+            ThreadLocal<byte[]> inherited = new InheritableThreadLocal<>();
+            inherited.set(value(i));
+            sum += inherited.get()[i % BYTES];
         }
         return sum;
     }
@@ -47,6 +58,13 @@ public class ThreadLocalsDroppedThreaded {
         });
         worker.start();
         worker.join();
+
+        // A thread that never starts takes its copy with it.
+        COPIED.set(value(0));
+        for (int i = 0; i < DROPPED; i++) {
+            new Thread(() -> { });
+        }
+        System.out.println("never started " + COPIED.get()[0]);
 
         System.out.println("main " + sums[0] + " worker " + sums[1]);
         System.out.println(KEPT.get() + " " + COUNTED.get()[0]);

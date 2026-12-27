@@ -84,6 +84,27 @@ public class DocumentedMethods {
             String r = "abc".repeat(count);
             System.out.println("repeat " + count + " " + r.length() + " " + r.hashCode());
         }
+        String fresh = new String("");
+        for (String in : new String[] {"", fresh, "abc", new String("a"), "\u20ac\u20ac"}) {
+            for (int count : new int[] {Integer.MIN_VALUE, -1, 0, 1, 2, Integer.MAX_VALUE}) {
+                // A long result of a text that is not empty needs gigabytes, or fails for its length.
+                if (count == Integer.MAX_VALUE && !in.isEmpty()) continue;
+                t("repeat '" + in + "' " + count, () -> {
+                    String r = in.repeat(count);
+                    return r.length() + " " + (r == "") + " " + (r == in);
+                });
+            }
+        }
+        // Results past the longest array, by one and past an int; only the error's type is compared.
+        String[] longTexts = {"a", "ab", "ab", "abc", "abcd"};
+        int[] longCounts = {Integer.MAX_VALUE, Integer.MAX_VALUE / 2 + 1, Integer.MAX_VALUE, 1431655766, 1 << 30};
+        for (int i = 0; i < longTexts.length; i++) {
+            try {
+                System.out.println("repeat long " + longTexts[i].repeat(longCounts[i]).length());
+            } catch (OutOfMemoryError e) {
+                System.out.println("repeat long " + i + " OutOfMemoryError");
+            }
+        }
         // Lengths and counts on both sides of where String.repeat changes how it fills.
         String letters = "a\u00e9\u20ac\ud83d\ude00bcdefghij".repeat(20);
         for (int length : new int[] {1, 2, 3, 4, 5, 8, 127, 128, 129, 255, 256, 257}) {

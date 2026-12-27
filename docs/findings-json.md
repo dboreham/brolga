@@ -42,7 +42,7 @@ Each report has `schema_version`, now `7`. The number changes with any change to
 | --- | --- | --- |
 | `schema_version` | integer | `7` |
 | `outcome` | string | `built`: the binary was written. `refused`: the findings listed stopped the build or the check. `failed`: the build or the check stopped for a reason that is not a finding, given in `error`. |
-| `findings` | array of findings | every finding the text form prints on standard error, in the order the build meets them: class files named as arguments, then the class path (reserved packages, then class files newer than Java 25, whose `kind.source` names the jar or folder that holds them), then service files, then the finding that stopped the compile |
+| `findings` | array of findings | every finding the text form prints on standard error, in the order the build meets them: class files named by themselves, then the class path (reserved packages, then class files newer than Java 25, whose `kind.source` names the jar or folder that holds them), then service files, then the finding that stopped the compile |
 | `error` | string, only when `outcome` is `failed` | why it stopped, for a person: the message the text form ends with, such as `compilation failed: …`; for a class path archive the compiler refuses, a summary, with each problem on standard error as in the text form |
 | `why` | object, only with `--why` | the chain to the class or package; see [why-in-binary.md](why-in-binary.md) |
 | `size_drivers` | object, only with `--size-drivers` | the references that bring in the most code; see [why-in-binary.md](why-in-binary.md) |
@@ -94,7 +94,7 @@ The `performance` and `exceptions` sections of a check report have their own fin
         "name": "m",
         "descriptor": "()I"
       },
-      "feature_line": "JNI (native methods): left out on purpose. Use a Java implementation, or the planned foreign function API for native code.",
+      "feature_line": "JNI (native methods): left out on purpose. Use a Java implementation, or java.lang.foreign for native code.",
       "gap": "intentional",
       "message": "no implementation for native method App.m()I; JNI is not supported",
       "location": {

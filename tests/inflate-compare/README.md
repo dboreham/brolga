@@ -21,6 +21,10 @@ bash tests/inflate-compare/run.sh WORKDIR MODE [ARGS]
 | `inputs DIR` | Writes the inputs that other compressors are given |
 | `files INPUTDIR DIR...` | Streams from other compressors, against the JDK and against the inputs |
 
+One difference is accepted. After a `skip` of more than 512 bytes meets damaged data, one
+stream may read its source again where the other does not, because the JDK's `skip` inflates into
+shorter arrays. `StreamTwin` says what still has to agree, and `random` counts these calls.
+
 `INFLATE_JAVA_OPTS` passes options to `java`. `-Dthreads=N` sets the number of threads.
 
 ## Other scripts

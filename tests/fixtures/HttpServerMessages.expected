@@ -1,0 +1,474 @@
+-2147483648 length -1 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+-2147483648 length 3 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+-1 length -1 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+-1 length 3 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+0 length -1 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+0 length 3 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+42 length -1 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+42 length 3 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+99 length -1 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+99 length 3 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+100 length -1 => HTTP/1.1 100 Continue|| # second refused
+100 length 3 => HTTP/1.1 100 Continue|| # second refused no body
+101 length -1 => HTTP/1.1 101 || # second refused
+101 length 3 => HTTP/1.1 101 || # second refused no body
+199 length -1 => HTTP/1.1 199 || # second refused
+199 length 3 => HTTP/1.1 199 || # second refused no body
+200 length -1 => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+200 length 3 => HTTP/1.1 200 OK|Content-length: 3||abcHTTP/1.1 200 OK|Content-length: 0|| # second refused
+204 length -1 => HTTP/1.1 204 No Content||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+204 length 3 => HTTP/1.1 204 No Content||HTTP/1.1 200 OK|Content-length: 0|| # second refused no body
+205 length -1 => HTTP/1.1 205 Reset Content|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+205 length 3 => HTTP/1.1 205 Reset Content|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused no body
+299 length -1 => HTTP/1.1 299 |Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+299 length 3 => HTTP/1.1 299 |Content-length: 3||abcHTTP/1.1 200 OK|Content-length: 0|| # second refused
+304 length -1 => HTTP/1.1 304 Not Modified||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+304 length 3 => HTTP/1.1 304 Not Modified||HTTP/1.1 200 OK|Content-length: 0|| # second refused no body
+399 length -1 => HTTP/1.1 399 |Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+399 length 3 => HTTP/1.1 399 |Content-length: 3||abcHTTP/1.1 200 OK|Content-length: 0|| # second refused
+499 length -1 => HTTP/1.1 499 |Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+499 length 3 => HTTP/1.1 499 |Content-length: 3||abcHTTP/1.1 200 OK|Content-length: 0|| # second refused
+599 length -1 => HTTP/1.1 599 |Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+599 length 3 => HTTP/1.1 599 |Content-length: 3||abcHTTP/1.1 200 OK|Content-length: 0|| # second refused
+999 length -1 => HTTP/1.1 999 |Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+999 length 3 => HTTP/1.1 999 |Content-length: 3||abcHTTP/1.1 200 OK|Content-length: 0|| # second refused
+1000 length -1 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+1000 length 3 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+2147483647 length -1 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+2147483647 length 3 => HTTP/1.1 500 Internal Server Error|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+1.0 100 => HTTP/1.1 500 Internal Server Error|Connection: keep-alive|Keep-alive: timeout=30|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+1.0 101 => HTTP/1.1 500 Internal Server Error|Connection: keep-alive|Keep-alive: timeout=30|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # refused, code -1
+1.0 200 => HTTP/1.1 200 OK|Connection: keep-alive|Keep-alive: timeout=30|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+GET 100 with a length of the handler's => HTTP/1.1 100 Continue|| # second refused
+GET 200 with a length of the handler's => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+GET 204 with a length of the handler's => HTTP/1.1 204 No Content||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+GET 205 with a length of the handler's => HTTP/1.1 205 Reset Content|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+GET 304 with a length of the handler's => HTTP/1.1 304 Not Modified|Content-length: 10||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+GET 404 with a length of the handler's => HTTP/1.1 404 Not Found|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+HEAD 100 with a length of the handler's => HTTP/1.1 100 Continue|| # second refused
+HEAD 200 with a length of the handler's => HTTP/1.1 200 OK|Content-length: 10||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+HEAD 204 with a length of the handler's => HTTP/1.1 204 No Content||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+HEAD 205 with a length of the handler's => HTTP/1.1 205 Reset Content|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+HEAD 304 with a length of the handler's => HTTP/1.1 304 Not Modified|Content-length: 10||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+HEAD 404 with a length of the handler's => HTTP/1.1 404 Not Found|Content-length: 10||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+CONNECT 100 with a length of the handler's => HTTP/1.1 100 Continue|| # second refused
+CONNECT 200 with a length of the handler's => HTTP/1.1 200 OK|| # second refused
+CONNECT 204 with a length of the handler's => HTTP/1.1 204 No Content|| # second refused
+CONNECT 205 with a length of the handler's => HTTP/1.1 205 Reset Content|| # second refused
+CONNECT 304 with a length of the handler's => HTTP/1.1 304 Not Modified|Content-length: 10||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+CONNECT 404 with a length of the handler's => HTTP/1.1 404 Not Found|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+HEAD with a length that is no number => HTTP/1.1 200 OK||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+304 with a length that is no number => HTTP/1.1 304 Not Modified||HTTP/1.1 200 OK|Content-length: 0|| # second refused
+Connection: close => HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: close => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+Connection: keep-alive, close => HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: keep-alive, close => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+Connection: close, x => HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: close, x => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+Connection: x,close => HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: x,close => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+Connection: x , CLOSE , => HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: x , CLOSE , => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+Connection: ,close => HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: ,close => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+Connection: closed => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: closed => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+Connection: x;close => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: x;close => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+Connection: keep-alive => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Connection: keep-alive => HTTP/1.1 200 OK|Connection: keep-alive|Keep-alive: timeout=30|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+close on a second line => HTTP/1.1 200 OK|Content-length: 0||
+1.0 keep-alive on a second line => HTTP/1.1 200 OK|Connection: keep-alive|Keep-alive: timeout=30|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+response close => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+response close to 1.0 keep-alive => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+response x,%20close => HTTP/1.1 200 OK|Connection: x, close|Content-length: 0||
+response x,%20close to 1.0 keep-alive => HTTP/1.1 200 OK|Connection: x, close|Content-length: 0||
+response close,%20x => HTTP/1.1 200 OK|Connection: close, x|Content-length: 0||
+response close,%20x to 1.0 keep-alive => HTTP/1.1 200 OK|Connection: close, x|Content-length: 0||
+response x;close => HTTP/1.1 200 OK|Connection: x|Connection: close|Content-length: 0||
+response x;close to 1.0 keep-alive => HTTP/1.1 200 OK|Connection: x|Connection: close|Content-length: 0||
+response close;x => HTTP/1.1 200 OK|Connection: close|Connection: x|Content-length: 0||
+response close;x to 1.0 keep-alive => HTTP/1.1 200 OK|Connection: close|Connection: x|Content-length: 0||
+response x,%0D%0A%20close => HTTP/1.1 200 OK|Connection: x, close|Content-length: 0||
+response x,%0D%0A%20close to 1.0 keep-alive => HTTP/1.1 200 OK|Connection: x, close|Content-length: 0||
+response x,%0D%0A%09close => HTTP/1.1 200 OK|Connection: x, close|Content-length: 0||
+response x,%0D%0A%09close to 1.0 keep-alive => HTTP/1.1 200 OK|Connection: x, close|Content-length: 0||
+response close%00 => HTTP/1.1 200 OK|Connection: close |Content-length: 0||
+response close%00 to 1.0 keep-alive => HTTP/1.1 200 OK|Connection: close |Content-length: 0||
+response %01close => HTTP/1.1 200 OK|Connection:  close|Content-length: 0||
+response %01close to 1.0 keep-alive => HTTP/1.1 200 OK|Connection:  close|Content-length: 0||
+Expect: 100-continue => HTTP/1.1 100 Continue||HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Expect: 100-continue, x => HTTP/1.1 100 Continue||HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Expect: x, 100-Continue => HTTP/1.1 100 Continue||HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Expect: x => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Expect: x|Expect: 100-continue => HTTP/1.1 100 Continue||HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+1.0 Expect => HTTP/1.1 200 OK|Connection: close|Content-length: 14||x=null body=hi
+HTTP/0.0 => HTTP/1.1 505 HTTP Version Not Supported|Content-Length: 65|Content-Type: text/html|Connection: close||pageHTTP/1.x is supported
+HTTP/0.9 => HTTP/1.1 505 HTTP Version Not Supported|Content-Length: 65|Content-Type: text/html|Connection: close||pageHTTP/1.x is supported
+HTTP/1.1 => HTTP/1.1 200 OK|Content-length: 0||
+HTTP/1.9 => HTTP/1.1 200 OK|Content-length: 0||
+HTTP/2.0 => HTTP/1.1 505 HTTP Version Not Supported|Content-Length: 65|Content-Type: text/html|Connection: close||pageHTTP/1.x is supported
+HTTP/3.0 => HTTP/1.1 505 HTTP Version Not Supported|Content-Length: 65|Content-Type: text/html|Connection: close||pageHTTP/1.x is supported
+HTTP/9.9 => HTTP/1.1 505 HTTP Version Not Supported|Content-Length: 65|Content-Type: text/html|Connection: close||pageHTTP/1.x is supported
+trailer T: 1| => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+trailer T:|U:\ta\tb| => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+trailer Connection: close| => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+trailer not-a-field| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer T : 1| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer T\t: 1| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer : v| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer a b: v| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer a(b: v| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer  T: 1| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer T: 1| 2| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer T: 1|\t2| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer Content-Length: 5| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer content-length: 5| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer Transfer-Encoding: chunked| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer Host: y| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer T: 1|bad| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer T: a\0b| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer T: a\x7fb| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+trailer \x01T: 1| => HTTP/1.1 400 Bad Request|Content-Length: 46|Content-Type: text/html|Connection: close||page # read failed
+unread, a good trailer => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+unread, a bad trailer => HTTP/1.1 200 OK|Content-length: 0||
+field X: a| b => HTTP/1.1 200 OK|Content-length: 13||x=[a b] body=
+field X: a|\tb => HTTP/1.1 200 OK|Content-length: 13||x=[a b] body=
+field X: a| \t b => HTTP/1.1 200 OK|Content-length: 15||x=[a   b] body=
+field X: a \t|\t b\t => HTTP/1.1 200 OK|Content-length: 16||x=[a    b] body=
+field X: a\tb|\tc => HTTP/1.1 200 OK|Content-length: 16||x=[a\tb c] body=
+field X:|\tb => HTTP/1.1 200 OK|Content-length: 11||x=[b] body=
+field X: a|\t => HTTP/1.1 200 OK|Content-length: 11||x=[a] body=
+field X: a|\tb|\tc => HTTP/1.1 200 OK|Content-length: 15||x=[a b c] body=
+field X: a\tb => HTTP/1.1 200 OK|Content-length: 14||x=[a\tb] body=
+Transfer-Encoding: , chunked => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Transfer-Encoding: chunked, => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Transfer-Encoding:  ,chunked, , => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Transfer-Encoding: chunked|Transfer-Encoding: => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Transfer-Encoding: |Transfer-Encoding: chunked => HTTP/1.1 200 OK|Content-length: 14||x=null body=hiHTTP/1.1 200 OK|Content-length: 0||
+Transfer-Encoding:  => HTTP/1.1 501 Not Implemented|Content-Length: 63|Content-Type: text/html|Connection: close||page
+Transfer-Encoding: , => HTTP/1.1 501 Not Implemented|Content-Length: 63|Content-Type: text/html|Connection: close||page
+Transfer-Encoding: chunked, chunked => HTTP/1.1 501 Not Implemented|Content-Length: 63|Content-Type: text/html|Connection: close||page
+Transfer-Encoding: gzip, , chunked => HTTP/1.1 501 Not Implemented|Content-Length: 63|Content-Type: text/html|Connection: close||page
+Transfer-Encoding: chunked|Content-Length: 2 => HTTP/1.1 400 Bad Request|Content-Length: 65|Content-Type: text/html|Connection: close||page
+1.1 Host [a] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [a] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [A-1._~!$&'()*+;=z] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [A-1._~!$&'()*+;=z] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [a%41] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [a%41] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [%c3%a9] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [%c3%a9] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [a%] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a%] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a%4] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a%4] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a%zz] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a%zz] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a%4g] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a%4g] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [1.2.3.4] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [1.2.3.4] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [999.1.1.1] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [999.1.1.1] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [01.2.3.4] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [01.2.3.4] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [a:] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [a:] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [a:80] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [a:80] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [a:99999999999] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [a:99999999999] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [:80] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [:80] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [a:x] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a:x] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a:-1] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a:-1] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a:8 0] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a:8 0] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [x:y:z] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [x:y:z] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a::1] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a::1] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[::]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[::1]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[::1]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[::1]:80] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[::1]:80] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[::1]:] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[::1]:] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[1:2:3:4:5:6:7:8]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[1:2:3:4:5:6:7:8]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[1:2:3:4:5:6:7::]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[1:2:3:4:5:6:7::]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[::2:3:4:5:6:7:8]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[::2:3:4:5:6:7:8]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[ABCD:ef01::]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[ABCD:ef01::]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[::ffff:1.2.3.4]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[::ffff:1.2.3.4]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[1:2:3:4:5:6:1.2.3.4]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[1:2:3:4:5:6:1.2.3.4]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[1:2:3:4:5::1.2.3.4]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[1:2:3:4:5::1.2.3.4]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[:]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[:]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[:::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[:::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1:2:3:4:5:6:7]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1:2:3:4:5:6:7]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1:2:3:4:5:6:7:8:9]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1:2:3:4:5:6:7:8:9]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1:2:3:4:5:6:7:8::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1:2:3:4:5:6:7:8::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1::2::3]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1::2::3]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[12345::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[12345::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[g::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[g::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[:1::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[:1::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1::2:]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1::2:]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1.2.3.4]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1.2.3.4]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1.2.3.4::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1.2.3.4::]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::1.2.3.4:5]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[::1.2.3.4:5]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::1.2.3]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[::1.2.3]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::1.2.3.256]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[::1.2.3.256]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::01.2.3.4]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[::01.2.3.4]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::1.2.3.4.5]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[::1.2.3.4.5]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[1:2:3:4:5:6:7:1.2.3.4]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[1:2:3:4:5:6:7:1.2.3.4]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[fe80::1%25eth0]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[fe80::1%25eth0]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[v1.a]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[v1.a]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[V1f.a:b;c]] => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+1.0 Host [[V1f.a:b;c]] => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+1.1 Host [[v.a]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[v.a]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[v1.]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[v1.]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[v1]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[v1]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[vg.a]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[vg.a]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[v1.a/b]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[v1.a/b]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[v1.a,b]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[v1.a,b]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::1] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[::1] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [::1]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [::1]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [::1] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [::1] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::1]x] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[::1]x] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[::1]]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[::1]]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [[[::1]]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [[[::1]]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a[::1]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a[::1]] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a\tb] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a\tb] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a/b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a/b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a?b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a?b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a#b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a#b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a@b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a@b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a\b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a\b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a"b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a"b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a<b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a<b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a>b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a>b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a{b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a{b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a}b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a}b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a|b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a|b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a^b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a^b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a`b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a`b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [caf\xe9] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [caf\xe9] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a\x80] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a\x80] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a,b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a,b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a, b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a, b] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.1 Host [a,] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 Host [a,] => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+1.0 without Host => HTTP/1.1 200 OK|Connection: close|Content-length: 0||
+target http://h/next => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+target HTTPS://h:80/next => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+target ftp://h/next => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+target x:/next => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+target ftp:/next => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+target foo://:1/next => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+target http://[::1]:80/next => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+target http://a%41/next => HTTP/1.1 200 OK|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||
+target http://u@h/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://u:p@h:1/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://@h/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target ftp://u@h/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://h:bad/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://h:1:2/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://a,b/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://caf\xe9/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://[fe80::1%25eth0]/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://[broken/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://a%zz/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://a\b/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http:/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target https:/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http:///next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http:////next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http://:80/next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+target http:next => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET /shown => HTTP/1.1 200 OK|Content-length: 31||uri=/shown path=/shown host=[x]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS /shown => HTTP/1.1 200 OK|Content-length: 31||uri=/shown path=/shown host=[x]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT /shown => HTTP/1.1 200 OK||
+GET /shown?q=/x => HTTP/1.1 200 OK|Content-length: 36||uri=/shown?q=/x path=/shown host=[x]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS /shown?q=/x => HTTP/1.1 200 OK|Content-length: 36||uri=/shown?q=/x path=/shown host=[x]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT /shown?q=/x => HTTP/1.1 200 OK||
+GET /shown#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS /shown#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT /shown#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET /shown# => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS /shown# => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT /shown# => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET /shown?q#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS /shown?q#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT /shown?q#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET shown => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS shown => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT shown => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET shown/x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS shown/x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT shown/x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET ?q => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS ?q => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT ?q => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET #f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS #f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT #f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET a: => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS a: => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT a: => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET urn:x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS urn:x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT urn:x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET http:shown => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS http:shown => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT http:shown => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET mailto:a@b => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS mailto:a@b => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT mailto:a@b => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET http://h => HTTP/1.1 200 OK|Content-length: 29||uri=http://h/ path=/ host=[h]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS http://h => HTTP/1.1 200 OK|Content-length: 29||uri=http://h/ path=/ host=[h]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT http://h => HTTP/1.1 200 OK||
+GET http://h?q=1 => HTTP/1.1 200 OK|Content-length: 33||uri=http://h/?q=1 path=/ host=[h]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS http://h?q=1 => HTTP/1.1 200 OK|Content-length: 33||uri=http://h/?q=1 path=/ host=[h]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT http://h?q=1 => HTTP/1.1 200 OK||
+GET http://h:81 => HTTP/1.1 200 OK|Content-length: 35||uri=http://h:81/ path=/ host=[h:81]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS http://h:81 => HTTP/1.1 200 OK|Content-length: 35||uri=http://h:81/ path=/ host=[h:81]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT http://h:81 => HTTP/1.1 200 OK||
+GET http://h/shown => HTTP/1.1 200 OK|Content-length: 39||uri=http://h/shown path=/shown host=[h]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS http://h/shown => HTTP/1.1 200 OK|Content-length: 39||uri=http://h/shown path=/shown host=[h]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT http://h/shown => HTTP/1.1 200 OK||
+GET http://h/shown#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS http://h/shown#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT http://h/shown#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET http://h/shown# => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS http://h/shown# => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT http://h/shown# => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET http://h#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS http://h#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT http://h#f => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET HTTP://Other:90/shown => HTTP/1.1 200 OK|Content-length: 53||uri=HTTP://Other:90/shown path=/shown host=[Other:90]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS HTTP://Other:90/shown => HTTP/1.1 200 OK|Content-length: 53||uri=HTTP://Other:90/shown path=/shown host=[Other:90]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT HTTP://Other:90/shown => HTTP/1.1 200 OK||
+GET ftp://h/shown => HTTP/1.1 200 OK|Content-length: 38||uri=ftp://h/shown path=/shown host=[h]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS ftp://h/shown => HTTP/1.1 200 OK|Content-length: 38||uri=ftp://h/shown path=/shown host=[h]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT ftp://h/shown => HTTP/1.1 200 OK||
+GET x:/shown => HTTP/1.1 200 OK|Content-length: 33||uri=x:/shown path=/shown host=[x]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS x:/shown => HTTP/1.1 200 OK|Content-length: 33||uri=x:/shown path=/shown host=[x]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT x:/shown => HTTP/1.1 200 OK||
+GET ftp:///shown => HTTP/1.1 200 OK|Content-length: 37||uri=ftp:///shown path=/shown host=[x]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS ftp:///shown => HTTP/1.1 200 OK|Content-length: 37||uri=ftp:///shown path=/shown host=[x]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT ftp:///shown => HTTP/1.1 200 OK||
+GET foo://:1/shown => HTTP/1.1 200 OK|Content-length: 40||uri=foo://:1/shown path=/shown host=[:1]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS foo://:1/shown => HTTP/1.1 200 OK|Content-length: 40||uri=foo://:1/shown path=/shown host=[:1]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT foo://:1/shown => HTTP/1.1 200 OK||
+GET http://[::1]/shown => HTTP/1.1 200 OK|Content-length: 47||uri=http://[::1]/shown path=/shown host=[[::1]]HTTP/1.1 200 OK|Content-length: 0||
+OPTIONS http://[::1]/shown => HTTP/1.1 200 OK|Content-length: 47||uri=http://[::1]/shown path=/shown host=[[::1]]HTTP/1.1 200 OK|Content-length: 0||
+CONNECT http://[::1]/shown => HTTP/1.1 200 OK||
+GET * => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS * => HTTP/1.1 404 Not Found|Content-Length: 50|Content-Type: text/html|Connection: close||page
+CONNECT * => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET h:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS h:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT h:443 => HTTP/1.1 404 Not Found|Content-Length: 50|Content-Type: text/html|Connection: close||page
+GET 1.2.3.4:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS 1.2.3.4:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT 1.2.3.4:443 => HTTP/1.1 404 Not Found|Content-Length: 50|Content-Type: text/html|Connection: close||page
+GET [::1]:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS [::1]:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT [::1]:443 => HTTP/1.1 404 Not Found|Content-Length: 50|Content-Type: text/html|Connection: close||page
+GET h: => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS h: => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT h: => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET :443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS :443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT :443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET [::1] => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS [::1] => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT [::1] => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET u@h:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS u@h:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT u@h:443 => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET h:443/x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS h:443/x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT h:443/x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+GET h:x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+OPTIONS h:x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+CONNECT h:x => HTTP/1.1 400 Bad Request|Content-Length: 39|Content-Type: text/html|Connection: close||page
+1.0 without Host, absolute => HTTP/1.1 200 OK|Connection: close|Content-length: 39||uri=http://h/shown path=/shown host=[h]
+asterisk without Host => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+authority without Host => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+absolute without Host => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+absolute, two Hosts => HTTP/1.1 400 Bad Request|Content-Length: 45|Content-Type: text/html|Connection: close||page
+absolute, bad Host => HTTP/1.1 400 Bad Request|Content-Length: 43|Content-Type: text/html|Connection: close||page
+origin keeps Host => HTTP/1.1 200 OK|Content-length: 36||uri=/shown path=/shown host=[Some:1]HTTP/1.1 200 OK|Content-length: 0||
+lines broken behind the check => HTTP/1.1 200 OK|X-list: a|X-list: b  Evil: 1|X-list: c Evil: 2 Evil: 3    Evil|X-entry: d  Evil: 4|X-entry: ??|Content-length: 0||HTTP/1.1 200 OK|Content-length: 0||

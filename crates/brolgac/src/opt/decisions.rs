@@ -73,6 +73,20 @@ pub enum InlineBlocker {
     OutOfLocalSlots,
 }
 
+impl InlineBlocker {
+    /// Whether the reason is about the caller the call was in.
+    fn depends_on_caller(&self) -> bool {
+        matches!(
+            self,
+            Self::CallerTooLarge { .. }
+                | Self::WouldStrandCalleeCalls { .. }
+                | Self::CallerInlineLimit { .. }
+                | Self::InsideTryBlock
+                | Self::OutOfLocalSlots
+        )
+    }
+}
+
 /// How an allocation escapes, which stops scalar replacement.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(tag = "type")]
@@ -205,6 +219,9 @@ pub struct DecisionLog {
     /// no place of its own, so none is a finding. So are the operations of a loop's copy
     /// without bounds checks.
     pub peeled: FxHashSet<Ptr<Operation>>,
+    /// Functions whose code was moved into another or has no caller left, by symbol. Their
+    /// sites are reported where the copies are.
+    pub gone: FxHashSet<String>,
     /// `java.dispatch_check`s that scalar replacement erased with the allocation of their
     /// receiver, each with that allocation's class. Their calls go unchecked in a test build.
     pub dispatch_checks_dropped: FxHashMap<Ptr<Operation>, String>,
@@ -248,6 +265,18 @@ impl DecisionLog {
     /// Drops what was recorded about a call that has since been inlined.
     pub(crate) fn forget_inline(&mut self, op: Ptr<Operation>) {
         self.inline.remove(&op);
+    }
+
+    /// Gives `copy`, a copy of the call `op`, the records that hold for it wherever it stands.
+    pub(crate) fn copy_call(&mut self, op: Ptr<Operation>, copy: Ptr<Operation>) {
+        if let Some(blocker) = self.devirt.get(&op) {
+            self.devirt.insert(copy, blocker.clone());
+        }
+        if let Some(blocker) = self.inline.get(&op)
+            && !blocker.depends_on_caller()
+        {
+            self.inline.insert(copy, blocker.clone());
+        }
     }
 
     pub(crate) fn begin_load(&mut self) {

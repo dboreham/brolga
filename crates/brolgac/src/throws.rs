@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use brolga_frontend::{
-    BytecodeSite, ClassOrigin, LiftedProgram, MethodId, ProgramMetadata,
+    BytecodeSite, Finding, LiftedProgram, MethodId, ProgramMetadata,
     java_dialect::{
         ElemKind, JavaArrayGetOp, JavaArrayLengthOp, JavaArraySetOp, JavaBinOp, JavaBinOpKind,
         JavaBrOp, JavaCatchExceptionOp, JavaCheckCastOp, JavaCheckExceptionOp,
@@ -21,6 +21,8 @@ use brolga_frontend::{
         JavaNewArrayOp, JavaNewOp, JavaNullCheckOp, JavaPutFieldOp, JavaRefType, JavaSwitchOp,
         JavaThrowOp, JavaUnwindReturnOp,
     },
+    shown_name,
+    shown_names::is_helper,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -112,7 +114,26 @@ impl ThrowsQueryReport {
         )
     }
 
-    pub fn unsupported_program(entry_class: &str, unsupported_findings: usize) -> Self {
+    /// Why class path files the program needs cannot be loaded, when that is why the query
+    /// went unanswered.
+    pub fn class_path_findings(&self) -> &[Finding] {
+        match &self.result {
+            ThrowsQueryResult::Error {
+                error:
+                    ThrowsQueryError::UnsupportedProgram {
+                        class_path_findings,
+                        ..
+                    },
+            } => class_path_findings,
+            _ => &[],
+        }
+    }
+
+    pub fn unsupported_program(
+        entry_class: &str,
+        unsupported_findings: usize,
+        class_path_findings: Vec<Finding>,
+    ) -> Self {
         Self {
             schema_version: THROWS_JSON_SCHEMA_VERSION,
             entry_class: entry_class.to_owned(),
@@ -121,6 +142,7 @@ impl ThrowsQueryReport {
             result: ThrowsQueryResult::Error {
                 error: ThrowsQueryError::UnsupportedProgram {
                     unsupported_findings,
+                    class_path_findings,
                 },
             },
         }
@@ -202,6 +224,8 @@ pub enum ThrowsQueryScope {
 pub enum ThrowsQueryError {
     UnsupportedProgram {
         unsupported_findings: usize,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        class_path_findings: Vec<Finding>,
     },
     InvalidMethodQuery {
         query: String,
@@ -227,7 +251,7 @@ impl From<&MethodId> for MethodRef {
     fn from(m: &MethodId) -> Self {
         Self {
             class: m.class.clone(),
-            method: m.name.clone(),
+            method: shown_name(&m.class, &m.name).to_owned(),
             descriptor: m.descriptor.clone(),
         }
     }
@@ -254,7 +278,7 @@ impl SourceSite {
         let file = lifted.op_frames.source_files.get(&method.class).cloned();
         Self {
             class: method.class.clone(),
-            method: method.name.clone(),
+            method: shown_name(&method.class, &method.name).to_owned(),
             descriptor: method.descriptor.clone(),
             file,
             line: site.and_then(|s| s.line),
@@ -893,7 +917,9 @@ impl ThrowsAnalysis {
                     let mb = &self.methods[b].method;
                     ma.class
                         .cmp(&mb.class)
-                        .then_with(|| ma.name.cmp(&mb.name))
+                        .then_with(|| {
+                            shown_name(&ma.class, &ma.name).cmp(shown_name(&mb.class, &mb.name))
+                        })
                         .then_with(|| ma.descriptor.cmp(&mb.descriptor))
                 });
                 let methods = indices
@@ -915,8 +941,10 @@ impl ThrowsAnalysis {
                         .iter()
                         .enumerate()
                         .filter(|(_, m)| {
-                            m.method.class == parsed.class
-                                && m.method.name == parsed.method
+                            let MethodId { class, name, .. } = &m.method;
+                            *class == parsed.class
+                                && shown_name(class, name) == parsed.method
+                                && !is_helper(class, name)
                                 && parsed
                                     .descriptor
                                     .as_deref()
@@ -930,20 +958,26 @@ impl ThrowsAnalysis {
                             .descriptor
                             .cmp(&self.methods[b].method.descriptor)
                     });
-                    match matches.as_slice() {
+                    // A method and its variant are one method to the program.
+                    let signatures: Vec<&[usize]> = matches
+                        .chunk_by(|&a, &b| {
+                            self.methods[a].method.descriptor == self.methods[b].method.descriptor
+                        })
+                        .collect();
+                    match signatures.as_slice() {
                         [] => ThrowsQueryResult::Error {
                             error: ThrowsQueryError::UnknownMethod { query: raw.clone() },
                         },
-                        &[idx] => ThrowsQueryResult::Ok {
+                        &[bodies] => ThrowsQueryResult::Ok {
                             query: ThrowsQueryScope::Method { query: raw.clone() },
-                            methods: vec![self.build_method_report(idx)],
+                            methods: vec![self.build_merged_report(bodies)],
                         },
                         many => ThrowsQueryResult::Error {
                             error: ThrowsQueryError::AmbiguousMethod {
                                 query: raw.clone(),
                                 candidates: many
                                     .iter()
-                                    .map(|&i| MethodRef::from(&self.methods[i].method))
+                                    .map(|bodies| MethodRef::from(&self.methods[bodies[0]].method))
                                     .collect(),
                             },
                         },
@@ -958,6 +992,30 @@ impl ThrowsAnalysis {
             runtime_errors: RuntimeErrorPolicy::default_policy(),
             result,
         }
+    }
+
+    /// One report for the bodies of one method: every exception and reason of any of them.
+    fn build_merged_report(&self, bodies: &[usize]) -> MethodThrowsReport {
+        let mut reports = bodies.iter().map(|&m| self.build_method_report(m));
+        let mut merged = reports.next().expect("a matched method has a body");
+        let mut exceptions: BTreeMap<String, BTreeSet<ThrowReason>> = BTreeMap::new();
+        for found in std::mem::take(&mut merged.exceptions)
+            .into_iter()
+            .chain(reports.flat_map(|report| report.exceptions))
+        {
+            exceptions
+                .entry(found.class)
+                .or_default()
+                .extend(found.reasons);
+        }
+        merged.exceptions = exceptions
+            .into_iter()
+            .map(|(class, reasons)| ThrownException {
+                class,
+                reasons: reasons.into_iter().collect(),
+            })
+            .collect();
+        merged
     }
 
     fn build_method_report(&self, m: usize) -> MethodThrowsReport {
@@ -1118,7 +1176,7 @@ impl ThrowsAnalysis {
 
         MethodThrowsReport {
             class: func.method.class.clone(),
-            method: func.method.name.clone(),
+            method: shown_name(&func.method.class, &func.method.name).to_owned(),
             descriptor: func.method.descriptor.clone(),
             file: func.file.clone(),
             exceptions,
@@ -1669,11 +1727,7 @@ impl<'a> DispatchResolver<'a> {
         let mut seen_runtime = FxHashSet::default();
 
         for cls in self.instantiated {
-            let builtin_core = self
-                .metadata
-                .get(cls)
-                .is_some_and(|c| c.origin == ClassOrigin::BuiltinCore);
-            if builtin_core || !self.metadata.is_subtype(cls, interface) {
+            if !self.metadata.is_subtype(cls, interface) {
                 continue;
             }
             let layout = self
@@ -1971,7 +2025,7 @@ fn build_function_model(
                 let site = SourceSite::from_op(lifted, sym, op);
                 let declared = MethodRef {
                     class: owner.clone(),
-                    method: name.clone(),
+                    method: shown_name(&owner, &name).to_owned(),
                     descriptor: descriptor.clone(),
                 };
                 let recv_handled = dispatch != CallDispatchKind::Static;
@@ -2585,7 +2639,7 @@ pub(crate) fn ref_descriptor(ctx: &Context, val: Value) -> Option<String> {
 }
 
 /// Iterative Tarjan SCC in bottom-up topological order (callees before callers).
-fn tarjan_sccs(n: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(crate) fn tarjan_sccs(n: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     struct State<'a> {
         adj: &'a [Vec<usize>],
         index: usize,

@@ -475,8 +475,8 @@ def validate_verdict_entries(entries, source, kind, fields):
                 raise VerdictFieldError(f'{label}: reason exceeds 300 characters')
 
 
-def verdict_index(external=None):
-    data = tomllib.loads(own_file('tests/status/recalled-verdicts.toml', None))
+def verdict_index(external=None, rev=None):
+    data = tomllib.loads(own_file('tests/status/recalled-verdicts.toml', rev))
     extra = tomllib.loads(external.read_text()) if external else {}
     validate_verdict_entries(data.get('verdict', []), 'tests/status/recalled-verdicts.toml',
                              'verdict', {'file', 'method', 'sha256', 'verdict', 'ground', 'judge', 'reason'})

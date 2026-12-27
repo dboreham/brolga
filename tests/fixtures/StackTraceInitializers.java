@@ -64,3 +64,5 @@ public class StackTraceInitializers {
         System.out.println(Later.x);
     }
 }
+
+// Ends with an uncaught exception.

@@ -19,7 +19,10 @@
  */
 package java.lang;
 
-public final class Double extends Number implements Comparable<Double> {
+import java.lang.constant.ConstantDesc;
+import java.lang.constant.Constable;
+
+public final class Double extends Number implements Comparable<Double>, Constable, ConstantDesc {
     public static final double POSITIVE_INFINITY = 1 / 0.0;
     public static final double NEGATIVE_INFINITY = -POSITIVE_INFINITY;
     public static final double NaN = 0 / 0.0;

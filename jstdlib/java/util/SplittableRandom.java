@@ -5,6 +5,7 @@ import java.util.stream.DoubleStream;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * A generator whose instances can be split into independent ones. The API does not fix the values
@@ -150,13 +151,13 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
     public Stream<SplittableGenerator> splits(long streamSize, SplittableGenerator source) {
         checkSize(streamSize);
         Objects.requireNonNull(source, "source should be non-null");
-        return LongStream.range(0, streamSize).<SplittableGenerator>mapToObj(i -> split(source));
+        return StreamSupport.<SplittableGenerator>__jrtDrawn(() -> split(source), streamSize);
     }
 
     @Override
     public IntStream ints(long streamSize) {
         checkSize(streamSize);
-        return LongStream.range(0, streamSize).mapToInt(i -> nextInt());
+        return StreamSupport.__jrtDrawnInts(this::nextInt, streamSize);
     }
 
     @Override
@@ -168,8 +169,8 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
     public IntStream ints(long streamSize, int randomNumberOrigin, int randomNumberBound) {
         checkSize(streamSize);
         checkRange(randomNumberOrigin, randomNumberBound);
-        return LongStream.range(0, streamSize)
-                .mapToInt(i -> nextInt(randomNumberOrigin, randomNumberBound));
+        return StreamSupport.__jrtDrawnInts(
+                () -> nextInt(randomNumberOrigin, randomNumberBound), streamSize);
     }
 
     @Override
@@ -180,7 +181,7 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
     @Override
     public LongStream longs(long streamSize) {
         checkSize(streamSize);
-        return LongStream.range(0, streamSize).map(i -> nextLong());
+        return StreamSupport.__jrtDrawnLongs(this::nextLong, streamSize);
     }
 
     @Override
@@ -192,8 +193,8 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
     public LongStream longs(long streamSize, long randomNumberOrigin, long randomNumberBound) {
         checkSize(streamSize);
         checkRange(randomNumberOrigin, randomNumberBound);
-        return LongStream.range(0, streamSize)
-                .map(i -> nextLong(randomNumberOrigin, randomNumberBound));
+        return StreamSupport.__jrtDrawnLongs(
+                () -> nextLong(randomNumberOrigin, randomNumberBound), streamSize);
     }
 
     @Override
@@ -204,7 +205,7 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
     @Override
     public DoubleStream doubles(long streamSize) {
         checkSize(streamSize);
-        return LongStream.range(0, streamSize).mapToDouble(i -> nextDouble());
+        return StreamSupport.__jrtDrawnDoubles(this::nextDouble, streamSize);
     }
 
     @Override
@@ -217,8 +218,8 @@ public final class SplittableRandom implements RandomGenerator, RandomGenerator.
             double randomNumberBound) {
         checkSize(streamSize);
         checkRange(randomNumberOrigin, randomNumberBound);
-        return LongStream.range(0, streamSize)
-                .mapToDouble(i -> nextDouble(randomNumberOrigin, randomNumberBound));
+        return StreamSupport.__jrtDrawnDoubles(
+                () -> nextDouble(randomNumberOrigin, randomNumberBound), streamSize);
     }
 
     @Override

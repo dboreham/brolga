@@ -205,6 +205,13 @@ final class ZoneRegion extends ZoneId implements Serializable, NamedZone {
 
     //-----------------------------------------------------------------------
     @Override
+    public String __jrtShortName(long second, long nano, java.util.Locale locale) {
+        Instant at = Instant.ofEpochSecond(second, nano);
+        return java.util.TimeZone.getTimeZone(id).getDisplayName(getRules().isDaylightSavings(at),
+                java.util.TimeZone.SHORT, locale);
+    }
+
+    @Override
     public String getId() {
         return id;
     }

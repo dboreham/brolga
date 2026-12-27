@@ -1,5 +1,6 @@
 package java.lang.invoke;
 
+import java.lang.constant.Constable;
 import brolga.internal.foreign.Region;
 import java.lang.foreign.AddressLayout;
 import java.lang.foreign.MemorySegment;
@@ -10,7 +11,7 @@ import java.lang.foreign.MemorySegment;
  * it. A handle is a downcall handle, which {@code java.lang.foreign.Linker} makes, or an object of
  * a class the compiler generates for a method that a {@code Lookup} finds.
  */
-public abstract class MethodHandle {
+public abstract class MethodHandle implements Constable {
     private final MethodType type;
 
     MethodHandle(MethodType type) {

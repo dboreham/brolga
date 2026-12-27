@@ -19,6 +19,7 @@
  */
 package java.util.logging;
 
+import brolga.internal.ShutdownHooks;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -42,8 +43,12 @@ public class Logger {
     public static final String GLOBAL_LOGGER_NAME = "global";
 
     private static final Map<String, Logger> loggers = new HashMap<>();
+    // Guards the registry. No program can take it, so none holds up the shutdown with it: the JVM
+    // ends with Logger.class held, and closes its handlers (fixture LoggingShutdownLocks).
+    private static final Object registry = new Object();
     private static Logger root;
     private static boolean consoleAdded;
+    private static boolean closingAtEnd;
 
     private final String name;
     private Logger parent;
@@ -68,8 +73,14 @@ public class Logger {
      * The logger with this name, created when it does not exist. Its parent is the nearest
      * existing ancestor, and existing descendants that had a more distant parent adopt it.
      */
-    public static synchronized Logger getLogger(String name) {
+    public static Logger getLogger(String name) {
         Objects.requireNonNull(name);
+        synchronized (registry) {
+            return registered(name);
+        }
+    }
+
+    private static Logger registered(String name) {
         Logger logger = loggers.get(name);
         if (logger != null) {
             return logger;
@@ -90,10 +101,12 @@ public class Logger {
     }
 
     /** A new logger with no name, whose parent is the root logger. */
-    public static synchronized Logger getAnonymousLogger() {
-        Logger logger = new Logger(null, null);
-        logger.parent = root();
-        return logger;
+    public static Logger getAnonymousLogger() {
+        synchronized (registry) {
+            Logger logger = new Logger(null, null);
+            logger.parent = root();
+            return logger;
+        }
     }
 
     private static Logger root() {
@@ -361,6 +374,63 @@ public class Logger {
 
     public void addHandler(Handler handler) throws SecurityException {
         ownHandlers().add(Objects.requireNonNull(handler));
+        closeAtEnd(this);
+    }
+
+    // Only the loggers that have a name in the hierarchy are closed (fixture LoggingShutdown).
+    private static void closeAtEnd(Logger logger) {
+        synchronized (registry) {
+            if (!closingAtEnd && loggers.get(logger.name) == logger) {
+                closingAtEnd = true;
+                ShutdownHooks.atEnd(Logger::closeHandlers);
+            }
+        }
+    }
+
+    /**
+     * What {@code LogManager.reset} documents, at the end of the program: every named logger's
+     * handlers are removed and closed, and its level is unset, {@code INFO} for the root. What a
+     * {@code close} throws is dropped (fixture LoggingShutdown).
+     */
+    private static void closeHandlers() {
+        // Set before the first close: a close that logs reaches the root logger, which gets no
+        // console handler once it is reset (fixtures LoggingShutdown, LoggingShutdownThreads).
+        consoleAdded = true;
+        for (Logger logger : named()) {
+            for (Handler handler : logger.handlers.toArray(new Handler[0])) {
+                logger.drop(handler);
+                try {
+                    handler.close();
+                } catch (Throwable ignored) {
+                    // The next handler is closed all the same.
+                }
+            }
+            logger.level = logger == root ? Level.INFO : null;
+        }
+    }
+
+    // A copy, root first, made under the lock that getLogger changes the map under.
+    private static List<Logger> named() {
+        synchronized (registry) {
+            List<Logger> named = new ArrayList<>();
+            named.add(root);
+            for (Logger logger : loggers.values()) {
+                if (logger != root) {
+                    named.add(logger);
+                }
+            }
+            return named;
+        }
+    }
+
+    /** Removes this very handler, without asking its {@code equals}. */
+    private void drop(Handler handler) {
+        for (int i = 0; i < handlers.size(); i++) {
+            if (handlers.get(i) == handler) {
+                handlers.remove(i);
+                return;
+            }
+        }
     }
 
     public void removeHandler(Handler handler) throws SecurityException {

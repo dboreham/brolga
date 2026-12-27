@@ -36,6 +36,6 @@ Without this a program stuck in C could only be killed. The owner chose the rule
 ## What would reopen it
 
 - Java threads that are OS threads.
-- Calls from C into Java. A C frame further down the stack then no longer means that the program waits for C, so the walk has to stop at the first frame of Java.
+- Calls from C into Java. A C frame further down the stack then no longer means that the program waits for C, so the walk has to stop at the first frame of Java. Decision 0202 answers this for a program that makes stubs: where the unwinder finds no call, the watch reads it from the record. In such a program, a second signal in the few instructions between C's return and the clearing of the record counts as one during the call.
 - A common C library built without unwind tables.
 - A walk that is seen to hang or crash.

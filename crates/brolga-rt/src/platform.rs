@@ -142,6 +142,120 @@ pub(crate) const OPEN_FOLDER_FLAGS: libc::c_int =
 #[cfg(target_os = "macos")]
 pub(crate) const OPEN_FOLDER_FLAGS: libc::c_int = libc::O_SEARCH | libc::O_CLOEXEC;
 
+/// Whether a relative seek moves the position of `fd`. Linux keeps a device such as `/dev/null`
+/// where it is.
+#[cfg(target_os = "linux")]
+pub(crate) fn seek_moves(_fd: libc::c_int) -> bool {
+    true
+}
+
+/// Whether a relative seek is to move the position of `fd`. macOS counts a position for a device
+/// such as `/dev/null` too, which says nothing about what can be read, and so does Windows for
+/// `NUL`.
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn seek_moves(fd: libc::c_int) -> bool {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `st` has room for one `stat`, which a successful call fills in.
+    let mode = unsafe {
+        if libc::fstat(fd, st.as_mut_ptr()) != 0 {
+            return true;
+        }
+        st.assume_init().st_mode
+    };
+    mode & libc::S_IFMT != libc::S_IFCHR
+}
+
+/// The largest block that the C library is asked for. macOS's keeps freed blocks above this size
+/// resident, without a bound on their sum when their sizes differ. A sanitizer and Miri have to see
+/// every block.
+#[cfg(all(target_os = "macos", not(any(jrt_asan, miri))))]
+const LARGEST_LIBRARY_BLOCK: usize = 2 << 20;
+
+/// Whether a block of `size` bytes gets a mapping of its own from the runtime, so that freeing it
+/// returns the memory at once.
+#[cfg(all(target_os = "macos", not(any(jrt_asan, miri))))]
+pub(crate) const fn has_own_mapping(size: usize) -> bool {
+    size > LARGEST_LIBRARY_BLOCK
+}
+
+/// Whether a block of `size` bytes gets a mapping of its own from the runtime. glibc maps a large
+/// block itself, or gives the memory back when asked.
+#[cfg(not(all(target_os = "macos", not(any(jrt_asan, miri)))))]
+pub(crate) const fn has_own_mapping(_size: usize) -> bool {
+    false
+}
+
+/// Unmaps a block of `size` bytes that has a mapping of its own.
+///
+/// # Safety
+/// `block` is the start of a mapping of `size` bytes, and nothing uses it afterwards.
+pub(crate) unsafe fn unmap_block(block: *mut c_void, size: usize) {
+    // SAFETY: This call has no preconditions.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page = usize::try_from(page).expect("the system knows its page size");
+    // SAFETY: The caller is done with the mapping, which covers whole pages.
+    let unmapped = unsafe { libc::munmap(block, size.next_multiple_of(page)) };
+    debug_assert_eq!(unmapped, 0, "a whole mapping can be unmapped");
+}
+
+/// Blocks outside the heap that have mappings of their own, with the size of each. Whoever frees one
+/// knows its address only.
+#[cfg(target_os = "macos")]
+pub(crate) mod mapped_blocks {
+    use std::sync::{Mutex, PoisonError};
+
+    /// Each block's address and size, by address.
+    static MAPPED: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+    /// Maps `size` zeroed bytes, or returns null when the system refuses. A `permanent` block is
+    /// never freed, so it is not noted.
+    pub(crate) fn map(size: usize, permanent: bool) -> *mut libc::c_void {
+        let mut mapped = MAPPED.lock().unwrap_or_else(PoisonError::into_inner);
+        if !permanent && mapped.try_reserve(1).is_err() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: A private anonymous mapping at an address the kernel picks overlaps nothing.
+        let block = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if block == libc::MAP_FAILED {
+            return std::ptr::null_mut();
+        }
+        if !permanent {
+            let at = mapped.partition_point(|&(address, _)| address < block.addr());
+            mapped.insert(at, (block.addr(), size));
+        }
+        block
+    }
+
+    /// Unmaps `block` if [`map`] noted it, and says whether it did.
+    ///
+    /// # Safety
+    /// Nothing uses `block` afterwards if [`map`] returned it.
+    pub(crate) unsafe fn unmap(block: *mut libc::c_void) -> bool {
+        // No page of macOS is smaller, so most blocks of the C library need no search.
+        if !block.addr().is_multiple_of(4096) {
+            return false;
+        }
+        let mut mapped = MAPPED.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(at) = mapped.binary_search_by_key(&block.addr(), |&(address, _)| address) else {
+            return false;
+        };
+        // The entry goes first, because a later block can get the same address.
+        let (_, size) = mapped.remove(at);
+        // SAFETY: `map` made this mapping of `size` bytes, and the caller is done with it.
+        unsafe { super::unmap_block(block, size) };
+        true
+    }
+}
+
 /// The version of macOS, such as `27.2`. `uname` has the kernel's.
 #[cfg(target_os = "macos")]
 pub(crate) fn product_version() -> Option<Vec<u8>> {
@@ -160,6 +274,24 @@ pub(crate) fn product_version() -> Option<Vec<u8>> {
     let end = version.iter().position(|&b| b == 0)?;
     version.truncate(end);
     (rc == 0 && end > 0).then_some(version)
+}
+
+/// The largest buffer a socket may have.
+#[cfg(target_os = "macos")]
+pub(crate) fn largest_socket_buffer() -> Option<i32> {
+    let mut largest = 0_i32;
+    let mut len = size_of::<i32>();
+    // SAFETY: The name is a C string, and `largest` has room for the `len` bytes.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.ipc.maxsockbuf".as_ptr(),
+            (&raw mut largest).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && len == size_of::<i32>()).then_some(largest)
 }
 
 /// The user's own folder for temporary files, with a slash at its end. `TMPDIR` does not count.
@@ -243,6 +375,16 @@ mod java {
     pub(super) const ENOTEMPTY: i32 = 39;
     pub(super) const ELOOP: i32 = 40;
     pub(super) const EILSEQ: i32 = 84;
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) const EADDRNOTAVAIL: i32 = 99;
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) const ECONNRESET: i32 = 104;
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) const ETIMEDOUT: i32 = 110;
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) const ECONNREFUSED: i32 = 111;
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) const EHOSTUNREACH: i32 = 113;
 }
 
 // These numbers are the same on every system, so they need no translation.
@@ -264,13 +406,26 @@ const _: () = assert!(
 
 /// macOS's numbers for the three errors that differ, each with Java's (`errno.h`).
 #[cfg(any(target_os = "macos", test))]
-const MACOS_ERRNOS: [(i32, i32); 3] =
-    [(66, java::ENOTEMPTY), (62, java::ELOOP), (92, java::EILSEQ)];
+pub(crate) const MACOS_ERRNOS: [(i32, i32); 8] = [
+    (66, java::ENOTEMPTY),
+    (62, java::ELOOP),
+    (92, java::EILSEQ),
+    (54, java::ECONNRESET),
+    (60, java::ETIMEDOUT),
+    (61, java::ECONNREFUSED),
+    (65, java::EHOSTUNREACH),
+    (49, java::EADDRNOTAVAIL),
+];
 #[cfg(target_os = "macos")]
 const _: () = assert!(
     libc::ENOTEMPTY == MACOS_ERRNOS[0].0
         && libc::ELOOP == MACOS_ERRNOS[1].0
         && libc::EILSEQ == MACOS_ERRNOS[2].0
+        && libc::ECONNRESET == MACOS_ERRNOS[3].0
+        && libc::ETIMEDOUT == MACOS_ERRNOS[4].0
+        && libc::ECONNREFUSED == MACOS_ERRNOS[5].0
+        && libc::EHOSTUNREACH == MACOS_ERRNOS[6].0
+        && libc::EADDRNOTAVAIL == MACOS_ERRNOS[7].0
 );
 
 /// Turns the system's error number into the one Java code knows, and back again.
@@ -599,7 +754,16 @@ mod tests {
     fn a_macos_error_number_becomes_javas_and_back() {
         assert_eq!(
             MACOS_ERRNOS.map(|(_, java)| java),
-            [java::ENOTEMPTY, java::ELOOP, java::EILSEQ]
+            [
+                java::ENOTEMPTY,
+                java::ELOOP,
+                java::EILSEQ,
+                java::ECONNRESET,
+                java::ETIMEDOUT,
+                java::ECONNREFUSED,
+                java::EHOSTUNREACH,
+                java::EADDRNOTAVAIL
+            ]
         );
         for (host, java) in MACOS_ERRNOS {
             assert_eq!(swap_errno(host, &MACOS_ERRNOS), java);
@@ -614,6 +778,22 @@ mod tests {
         let mut translated: Vec<i32> = (0..200).map(|n| swap_errno(n, &MACOS_ERRNOS)).collect();
         translated.sort_unstable();
         assert_eq!(translated, (0..200).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn native_sockets_declares_the_numbers_the_runtime_translates_to() {
+        let source = include_str!("../../../jstdlib/brolga/internal/NativeSockets.java");
+        for (name, number) in [
+            ("EINVAL", java::EINVAL),
+            ("EADDRNOTAVAIL", java::EADDRNOTAVAIL),
+            ("ECONNRESET", java::ECONNRESET),
+            ("ETIMEDOUT", java::ETIMEDOUT),
+            ("ECONNREFUSED", java::ECONNREFUSED),
+            ("EHOSTUNREACH", java::EHOSTUNREACH),
+        ] {
+            let declaration = format!("static final int {name} = {number};");
+            assert!(source.contains(&declaration), "{declaration}");
+        }
     }
 
     #[test]

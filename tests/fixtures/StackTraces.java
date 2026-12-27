@@ -312,3 +312,5 @@ public class StackTraces {
         throw new AppException("uncaught", new IllegalArgumentException("root"));
     }
 }
+
+// Ends with an uncaught exception.

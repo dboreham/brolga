@@ -19,7 +19,9 @@
  */
 package java.lang;
 
-public final class Short extends Number implements Comparable<Short> {
+import java.lang.constant.Constable;
+
+public final class Short extends Number implements Comparable<Short>, Constable {
     public static final short MIN_VALUE = -32768;
     public static final short MAX_VALUE = 32767;
     public static final int SIZE = 16;
@@ -84,7 +86,7 @@ public final class Short extends Number implements Comparable<Short> {
     }
 
     public static String toString(short value) {
-        return new StringBuilder().append(value).toString();
+        return String.valueOf((int) value);
     }
 
     @Override

@@ -143,9 +143,18 @@ final class SocketHandle {
         checkFamily(to);
         int result = NativeSockets.connect(
                 handle(), to.address, port, scope(to), timeout, onVirtualThread());
-        if (result == -NativeSockets.ECONNREFUSED && (timeout > 0 || onVirtualThread())) {
+        boolean waited = timeout > 0 || onVirtualThread();
+        if (result == -NativeSockets.ECONNREFUSED && waited) {
             // The message says more with a time limit or on a virtual thread (probe `Refused`).
             throw new ConnectException(NativeFiles.message(-result) + " (connect failed)");
+        }
+        if (result == -NativeSockets.ECONNRESET && waited) {
+            // macOS resets a connection that a full queue has no room for (`SocketLimitsProbe`).
+            throw new SocketException(NativeFiles.message(-result) + " (connect failed)");
+        }
+        if (result == -NativeSockets.EADDRNOTAVAIL) {
+            // No local port is free, or on macOS the port to connect to is 0 (`SocketLimitsProbe`).
+            throw new BindException(NativeFiles.message(-result));
         }
         if (result == -NativeSockets.ECONNREFUSED || result == -NativeSockets.ETIMEDOUT) {
             throw new ConnectException(NativeFiles.message(-result));
@@ -169,6 +178,11 @@ final class SocketHandle {
 
     int read(byte[] buffer, int offset, int length, int timeout) throws SocketException {
         return NativeSockets.read(handle(), buffer, offset, length, timeout, onVirtualThread());
+    }
+
+    /** Waits until a read would not; 0, or a failure as {@link #read} gives it. */
+    int awaitReadable(int timeout) throws SocketException {
+        return NativeSockets.read(handle(), new byte[0], 0, 0, timeout, onVirtualThread());
     }
 
     void write(byte[] buffer, int offset, int length) throws IOException {
@@ -303,6 +317,15 @@ final class SocketHandle {
         checkOption(supported, name);
         int value = option(number(name));
         return (T) (name.type() == Boolean.class ? (Object) (value != 0) : (Object) value);
+    }
+
+    /** Keeps the operation's exception when closing its handle also fails. */
+    void closeAfterFailure(Throwable failed) {
+        try {
+            close();
+        } catch (Throwable closing) {
+            failed.addSuppressed(closing);
+        }
     }
 
     /** Ends every call that waits on the socket and closes it. A second close does nothing. */

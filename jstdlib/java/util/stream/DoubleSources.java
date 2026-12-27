@@ -133,21 +133,36 @@ final class DoubleSources {
         }
     }
 
+    /**
+     * generate, and the streams that random generators report a size for (fixture
+     * RandomStreamCharacteristics).
+     */
     static final class Generate extends Source {
         private final DoubleSupplier supplier;
+        /** How many values there are; negative for the endless stream of generate. */
+        private final long size;
 
-        Generate(DoubleSupplier supplier) {
+        Generate(DoubleSupplier supplier, long size) {
             this.supplier = supplier;
+            this.size = size;
+            state.noteSize(size);
         }
 
         @Override
         int ownCharacteristics() {
-            return Spliterator.IMMUTABLE;
+            return size < 0 ? Spliterator.IMMUTABLE
+                    : Spliterator.IMMUTABLE | Spliterator.NONNULL | Spliterator.SUBSIZED;
+        }
+
+        @Override
+        long knownSize() {
+            return size;
         }
 
         @Override
         void push(DoubleReceiver r) {
-            while (r.take(supplier.getAsDouble())) {
+            // A negative count never reaches 0.
+            for (long left = size; left != 0 && r.take(supplier.getAsDouble()); left--) {
             }
             r.done();
         }
@@ -155,8 +170,14 @@ final class DoubleSources {
         @Override
         Cursor cursor(DoubleReceiver r) {
             return new ObjSources.Step(r::done) {
+                private long left = size;
+
                 @Override
                 boolean advance() {
+                    if (left == 0) {
+                        return false;
+                    }
+                    left--;
                     return r.take(supplier.getAsDouble());
                 }
             };
@@ -200,8 +221,15 @@ final class DoubleSources {
         Concat c = new Concat(a, b);
         // Read once, here: a later change to an input does not show (probe ConcatParallelMode).
         c.state.parallel = a.isParallel() || b.isParallel();
+        c.state.pastArraySize = Pipe.pastArraySize(a) || Pipe.pastArraySize(b);
         c.state.addHandler(a::close);
         c.state.addHandler(b::close);
+        if (a instanceof DoublePipe pipe) {
+            pipe.bindAsHalf();
+        }
+        if (b instanceof DoublePipe pipe) {
+            pipe.bindAsHalf();
+        }
         return c;
     }
 
@@ -222,6 +250,17 @@ final class DoubleSources {
                 return sa < 0 || sb < 0 ? -1 : sa + sb;
             }
             return -1;
+        }
+
+        // An outer concat asks the halves of an inner one again, as the JVM does.
+        @Override
+        void bindAsHalf() {
+            if (a instanceof DoublePipe pipe) {
+                pipe.bindAsHalf();
+            }
+            if (b instanceof DoublePipe pipe) {
+                pipe.bindAsHalf();
+            }
         }
 
         /** What both inputs report, less DISTINCT and SORTED. */
@@ -293,6 +332,7 @@ final class DoubleSources {
                 @Override
                 public boolean step() {
                     if (!ended) {
+                        drainHalf(second ? b : a);
                         if (current.step()) {
                             return true;
                         }
@@ -308,6 +348,13 @@ final class DoubleSources {
                     return false;
                 }
             };
+        }
+
+        /** A forEachRemaining of the joined stream is one of the half being read. */
+        private void drainHalf(DoubleStream s) {
+            if (s instanceof DoublePipe pipe) {
+                pipe.state.draining = state.draining && !pipe.state.shortCircuit;
+            }
         }
 
         private static Cursor start(DoubleStream s, DoubleStages.Forward forward) {
@@ -372,6 +419,12 @@ final class DoubleSources {
         @Override
         void forEachNull() {
             bind().forEachRemaining((DoubleConsumer) null);
+        }
+
+        /** A supplier is asked for its spliterator here, and the spliterator for its size. */
+        @Override
+        void bindAsHalf() {
+            bind().estimateSize();
         }
 
         /** With no operation on it, the stream hands back the spliterator it was given. */

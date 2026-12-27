@@ -1,5 +1,5 @@
-//! Facts about the whole program that the library asks through `brolga.internal.Threads`
-//! and the compiler answers. Each holds once reachability reaches one of its trigger methods.
+//! Facts about the whole program that library and generated code ask and the compiler answers.
+//! Each holds once reachability reaches one of its trigger methods.
 //! Until then reachability does not follow the arm a branch on the fact takes when it holds, so
 //! a program without the fact links none of that arm's code. `reach::prune` then folds every
 //! branch on a fact to the arm of its answer, and IR verification checks that no query is left.
@@ -45,21 +45,32 @@ pub(crate) enum ProgramFact {
     UncaughtNeedsThread,
     /// The common pool can submit tasks: `CommonPool.execute` is reached.
     CommonPool,
+    /// Some reachable code can create a handle with exact invocation behavior.
+    ExactHandles,
 }
 
 impl ProgramFact {
-    pub(crate) const ALL: [ProgramFact; 3] = [
+    pub(crate) const ALL: [ProgramFact; 4] = [
         ProgramFact::Cooperative,
         ProgramFact::UncaughtNeedsThread,
         ProgramFact::CommonPool,
+        ProgramFact::ExactHandles,
     ];
 
-    /// The `Threads` method that asks this fact.
+    /// The static method that asks this fact.
     fn method(self) -> &'static str {
         match self {
             ProgramFact::Cooperative => "cooperative",
             ProgramFact::UncaughtNeedsThread => "uncaughtNeedsThread",
             ProgramFact::CommonPool => "commonPool",
+            ProgramFact::ExactHandles => brolga_frontend::handles::EXACT_HANDLES_QUERY_METHOD,
+        }
+    }
+
+    fn owner(self) -> &'static str {
+        match self {
+            ProgramFact::ExactHandles => brolga_frontend::handles::EXACT_HANDLES_QUERY_CLASS,
+            _ => THREADS_CLASS,
         }
     }
 
@@ -91,7 +102,15 @@ impl ProgramFact {
                 "(Ljava/lang/Runnable;)V",
             )]
         });
+        static EXACT_HANDLES: LazyLock<[String; 1]> = LazyLock::new(|| {
+            [mangle_method_symbol(
+                "java/lang/invoke/VarHandle",
+                "withInvokeExactBehavior",
+                "()Ljava/lang/invoke/VarHandle;",
+            )]
+        });
         match self {
+            ProgramFact::ExactHandles => &*EXACT_HANDLES,
             ProgramFact::Cooperative => std::slice::from_ref(&*crate::tasks::RUNNER_SYMBOL),
             ProgramFact::UncaughtNeedsThread => &*UNCAUGHT,
             ProgramFact::CommonPool => &*COMMON_POOL,
@@ -133,14 +152,17 @@ impl ProgramFacts {
     }
 }
 
-/// The fact `op` asks, when it calls a `Threads` query.
+/// The fact `op` asks, when it calls a program query.
 pub(crate) fn query_fact(ctx: &Context, op: Ptr<Operation>) -> Option<ProgramFact> {
     let call = Operation::get_op::<JavaInvokeStaticOp>(op, ctx)?;
-    if call.owner(ctx) != THREADS_CLASS || call.descriptor(ctx) != "()Z" {
+    if call.descriptor(ctx) != "()Z" {
         return None;
     }
     let name = call.name(ctx);
-    ProgramFact::ALL.into_iter().find(|f| f.method() == name)
+    let owner = call.owner(ctx);
+    ProgramFact::ALL
+        .into_iter()
+        .find(|f| f.owner() == owner && f.method() == name)
 }
 
 /// The fact the branch ending `block` tests, with the successor it takes when the fact holds.
@@ -163,7 +185,8 @@ pub(crate) fn fact_successor(
             JavaCmpPred::Ne => 0,
             JavaCmpPred::Eq => 1,
             pred => panic!(
-                "Threads.{}() is tested with `{}`",
+                "{}.{}() is tested with `{}`",
+                fact.owner(),
                 fact.method(),
                 pred.as_str()
             ),
@@ -194,7 +217,7 @@ pub(crate) fn assert_query_branches(ctx: &Context, query: Ptr<Operation>) {
             });
         assert!(
             tested,
-            "a Threads query is used other than as the condition of an `if`"
+            "a program query is used other than as the condition of an `if`"
         );
     }
 }
@@ -332,8 +355,9 @@ pub(crate) fn verify_folded(ctx: &Context, func: FuncOp) -> Result<(), String> {
         .find_map(|op| query_fact(ctx, op));
     match asked {
         Some(fact) => Err(format!(
-            "`{}` still asks Threads.{}()",
+            "`{}` still asks {}.{}()",
             func.get_symbol_name(ctx),
+            fact.owner(),
             fact.method()
         )),
         None => Ok(()),
@@ -386,7 +410,7 @@ mod tests {
         let fails = returning(ctx, 2);
         let query = JavaInvokeStaticOp::new(
             ctx,
-            THREADS_CLASS,
+            fact.owner(),
             fact.method(),
             "()Z",
             vec![],
@@ -505,7 +529,7 @@ mod tests {
         let rest = block(ctx, vec![i32_ty]);
         let query = JavaInvokeStaticOp::new(
             ctx,
-            THREADS_CLASS,
+            fact.owner(),
             fact.method(),
             "()Z",
             vec![],
@@ -620,7 +644,7 @@ mod tests {
         let fact = ProgramFact::Cooperative;
         let query = JavaInvokeStaticOp::new(
             ctx,
-            THREADS_CLASS,
+            fact.owner(),
             fact.method(),
             "()Z",
             vec![],
@@ -656,7 +680,7 @@ mod tests {
             let err = verify_after(ctx, module, Pass::ClassInit)
                 .unwrap_err()
                 .to_string();
-            let expected = format!("`f` still asks Threads.{}()", fact.method());
+            let expected = format!("`f` still asks {}.{}()", fact.owner(), fact.method());
             assert!(err.contains(&expected), "{err}");
         }
     }

@@ -6,7 +6,7 @@ How brolga compares with OpenJDK 25 and GraalVM Native Image on ten programs, me
 - **Peak memory:** less than a quarter of OpenJDK's on all ten.
 - **Build time:** 6 to 43 times faster than Native Image. The lead shrinks as programs grow.
 
-These are small programs that run for less than two seconds. [What these numbers leave out](#what-these-numbers-leave-out) says what that means, and [Methodology](#methodology) describes the programs and how we measured.
+These are small programs that run for less than two seconds. A [small HTTP server](#an-http-server) runs for five minutes under rising load. [What these numbers leave out](#what-these-numbers-leave-out) says what that means, and [Methodology](#methodology) describes the programs and how we measured.
 
 ## Run time
 
@@ -86,13 +86,60 @@ Seconds for the ten programs on this page. Both compilers start from class files
 
 brolgac also builds its class library once after it is installed, which took 3.9 seconds.
 
+## An HTTP server
+
+A small shop on the JDK's own HTTP server, measured on 2026-12-26. Every request looks up 60 products, sorts them and answers with JSON. Native Image runs three times here: built by the Community Edition, by Oracle GraalVM, and by Oracle GraalVM with profile-guided optimization (PGO), which the Community Edition doesn't have. OpenJDK runs twice, with its default heap and with at most 100 MB (`-Xmx100m`).
+
+The bars show the most requests a second each one answers.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/performance/http-limit-dark.svg">
+  <img alt="Most requests a second: on one core brolga 35,256, Native Image 27,482, Native Image from Oracle 34,121, with PGO 37,392, OpenJDK 38,047, and with a 100 MB heap 38,512; on four cores 35,525, 120,294, 142,981, 159,502, 165,413 and 155,559." src="docs/performance/http-limit-light.svg">
+</picture>
+
+On one core, brolga answers 28% more than the Community Edition's Native Image, about as many as Oracle's, and 6 to 7% fewer than Native Image with PGO and OpenJDK. With four cores it falls far behind, because threads in a brolga program take turns on one core. A 100 MB heap costs OpenJDK nothing on one core and about 6% on four.
+
+The next chart shows end-to-end latency over five minutes on one core: the time from the moment a request is due until the client has the whole response. The load starts at 5,000 requests a second and rises every minute.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/performance/http-response-one-dark.svg">
+  <img alt="End-to-end latency of the five servers on one core at p50, p90, p99 and p99.9. Up to 20,000 requests a second the p50 of all five is 0.1 ms or lower." src="docs/performance/http-response-one-light.svg">
+</picture>
+
+- Up to 20,000 requests a second, p50 is 0.1 ms or lower for all five.
+- At 35,000 requests a second OpenJDK and Native Image with PGO keep up. brolga is at its limit, with a p50 of 25 ms. For the other two, requests arrive faster than they can be answered, so the wait grows by the second.
+- Up to 20,000 a second, brolga's p99 is 0.6 to 0.8 ms. The others are at 0.1 to 0.6 ms once they are warm.
+- In its first minute, OpenJDK's p99 is 0.17 seconds, while it warms up.
+
+Memory during the same five minutes:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/performance/http-memory-one-dark.svg">
+  <img alt="Memory of the five servers on one core during the same five minutes." src="docs/performance/http-memory-one-light.svg">
+</picture>
+
+brolga needs 20 to 22 MiB throughout. The Native Image servers peak at 69 to 76 MiB in the first minute and settle at 35 to 43, and OpenJDK takes 89 to 97. With a 100 MB heap OpenJDK's lines are nearly the same on one core, so the two charts leave them out.
+
+How much memory OpenJDK needs depends on how much it is given. The last chart shows full load on four cores, with OpenJDK's heap limited to 100 MB and less.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/performance/http-full-load-four-dark.svg">
+  <img alt="Requests a second over peak memory on four cores: brolga 35,525 at 23 MiB, Native Image 116,852 at 71, with Oracle's PGO 159,778 at 84, OpenJDK 159,879 at 215 with its default heap, 152,748 at 123 with 32 MB, 104,129 at 121 with 24 MB, and 142,695 at 104 with 24 MB and the serial collector." src="docs/performance/http-full-load-four-light.svg">
+</picture>
+
+- Down to a 32 MB heap, OpenJDK keeps 96% of its requests a second and uses 43% less memory. At 24 MB its default collector falls behind, and the serial collector does better.
+- Its heap is the smaller part of its memory. With 16 MB of heap the process still peaks at 110 MiB.
+- To get down to Native Image's memory, it has to give up its optimizing compiler too (`C1 only`), and then answers 28% fewer requests than Native Image.
+
+[results.md](tests/benchmarks/http-server/results.md) has every number, the same ramp on four cores, the build options and how to run it.
+
 ## What these numbers leave out
 
 - **Long runs.** OpenJDK keeps optimizing while a program runs, so we expect it to win over minutes and hours.
-- **Parallel work.** Every program here uses one Java thread. Threads in a brolga program take turns on one core.
+- **Parallel work.** Only the HTTP server uses more than one Java thread. Threads in a brolga program take turns on one core.
 - **Large programs.** The largest program we ran has 892 methods of its own, and the largest we built has 998.
-- **Files and networks.** The programs make their own input and print a short result.
-- **Oracle GraalVM.** It has a stronger optimizer than the Community Edition used here, and can optimize from a recorded profile.
+- **Files and networks.** The ten programs make their own input and print a short result. The HTTP server is only reached from the same machine.
+- **Oracle GraalVM.** It has a stronger optimizer than the Community Edition, and can optimize from a recorded profile. Only the HTTP server was measured with it.
 - **What each one supports.** Native Image runs far more of Java, and part of brolgac's faster build comes from doing less.
 
 ## Methodology

@@ -41,7 +41,8 @@ public class StackReserve {
 
     static int level(int n, Object keep) {
         String text = "v" + n + ":" + (n * 0.5) + ":" + (long) n * 1000003L + new Named(n);
-        Object error = new IllegalStateException(text);
+        String longer = n + "," + (n * 0.25) + "," + (n * 0.75f) + "," + n + "," + (n * 1.5) + "," + text;
+        Object error = new IllegalStateException(longer);
         String shared = String.valueOf(n % 16).intern();
         try {
             Broken.x++;

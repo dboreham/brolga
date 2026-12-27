@@ -5,7 +5,7 @@
 
 ## Decision
 
-A class file whose minor version is 65535, which `javac --enable-preview` writes for a class that uses a preview feature, is refused when the program is loaded. The finding is `PreviewClassFile` with the class and its version. A build, `--check` with or without `--main`, and `--throws` all refuse it, whether or not the class is reachable. There is no flag to allow such a file. The library build panics if `javac` wrote one of its own classes as preview.
+A class file whose minor version is 65535, which `javac --enable-preview` writes for a class that uses a preview feature, is refused when the program is loaded. The finding is `PreviewClassFile` with the class and its version. A build, `--check` with or without `--main`, and `--throws` all refuse it, whether or not the class is reachable. For a file on the class path this was changed by [0233](0233-a-class-path-file-stops-a-build-only-when-its-class-is-needed.md): it stops a build only when the program needs the class. There is no flag to allow such a file. The library build panics if `javac` wrote one of its own classes as preview.
 
 ## Evidence
 

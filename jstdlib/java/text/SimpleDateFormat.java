@@ -384,6 +384,8 @@ public class SimpleDateFormat extends DateFormat {
 
     @Override
     public StringBuffer format(Date date, StringBuffer toAppendTo, FieldPosition pos) {
+        // By probe, the position is zeroed first, so a field the text lacks leaves 0-0 (fixture FieldPositions).
+        pos.clear();
         calendar.setTime(date);
         boolean found = false;
         for (Element e : elements) {
@@ -409,18 +411,24 @@ public class SimpleDateFormat extends DateFormat {
         switch (letter) {
             case 'G' -> {
                 requireText(eraFormatItem());
-                out.append(symbols.eras[c.get(Calendar.ERA)]);
+                // A null name writes nothing, here and below (fixture FormatNulls).
+                out.append(Objects.toString(symbols.eras[c.get(Calendar.ERA)], ""));
             }
             case 'y' -> year(c.get(Calendar.YEAR), count, out);
             case 'Y' -> year(c.isWeekDateSupported() ? c.getWeekYear() : c.get(Calendar.YEAR), count, out);
             case 'M', 'L' -> {
                 int month = c.get(Calendar.MONTH);
+                String name = null;
                 if (count >= 4) {
                     symbols.requireValue(fullMonthItem(letter), month + 1);
-                    out.append(symbols.months[month]);
+                    name = symbols.months[month];
                 } else if (count == 3) {
                     requireText(LocaleSupport.DateTimeItem.MONTH_SHORT);
-                    out.append(symbols.shortMonths[month]);
+                    name = symbols.shortMonths[month];
+                }
+                // A null month name leaves the number (fixture FormatNulls).
+                if (name != null) {
+                    out.append(name);
                 } else {
                     number(month + 1, count, out);
                 }
@@ -428,7 +436,7 @@ public class SimpleDateFormat extends DateFormat {
             case 'E' -> {
                 int day = c.get(Calendar.DAY_OF_WEEK);
                 requireText(count >= 4 ? fullDayItem() : LocaleSupport.DateTimeItem.DAY_SHORT);
-                out.append(count >= 4 ? symbols.weekdays[day] : symbols.shortWeekdays[day]);
+                out.append(Objects.toString(count >= 4 ? symbols.weekdays[day] : symbols.shortWeekdays[day], ""));
             }
             case 'u' -> {
                 int day = c.get(Calendar.DAY_OF_WEEK);
@@ -436,7 +444,7 @@ public class SimpleDateFormat extends DateFormat {
             }
             case 'a' -> {
                 requireText(LocaleSupport.DateTimeItem.AM_PM);
-                out.append(symbols.ampms[c.get(Calendar.AM_PM)]);
+                out.append(Objects.toString(symbols.ampms[c.get(Calendar.AM_PM)], ""));
             }
             case 'k' -> {
                 int hour = c.get(Calendar.HOUR_OF_DAY);
@@ -457,7 +465,7 @@ public class SimpleDateFormat extends DateFormat {
                         requireCallerZoneName(name);
                         out.append(name);
                     } else {
-                        appendGmtOffset(c, out, false);
+                        appendGmtOffset(c, out);
                     }
                 } else if (symbols.usesRootZoneNames()) {
                     String name = ZoneTextNames.rootOrNull(c.getTimeZone().getID(),
@@ -465,7 +473,7 @@ public class SimpleDateFormat extends DateFormat {
                     if (name != null) {
                         out.append(name);
                     } else {
-                        appendGmtOffset(c, out, true);
+                        appendGmtOffset(c, out);
                     }
                 } else {
                     out.append(c.getTimeZone().getDisplayName(daylight, count >= 4 ? TimeZone.LONG : TimeZone.SHORT,
@@ -479,13 +487,14 @@ public class SimpleDateFormat extends DateFormat {
                 number(Math.abs(minutes) % 60, 2, out);
             }
             case 'X' -> {
+                // The sign is that of the whole minutes, so under a minute it is "+" (ZoneSignLimits).
                 int offset = c.get(Calendar.ZONE_OFFSET) + c.get(Calendar.DST_OFFSET);
                 if (offset == 0) {
                     out.append('Z');
                     return;
                 }
                 int minutes = offset / 60_000;
-                out.append(offset < 0 ? '-' : '+');
+                out.append(minutes < 0 ? '-' : '+');
                 number(Math.abs(minutes) / 60, 2, out);
                 if (count >= 2) {
                     if (count == 3) {
@@ -527,18 +536,23 @@ public class SimpleDateFormat extends DateFormat {
         }
     }
 
-    private static void appendGmtOffset(Calendar c, StringBuffer out, boolean includeSeconds) {
-        int offset = c.get(Calendar.ZONE_OFFSET) + c.get(Calendar.DST_OFFSET);
-        int seconds = Math.abs(offset / 1000);
-        out.append("GMT");
-        out.append(offset < 0 ? '-' : '+');
-        number(seconds / 3600, 2, out);
-        out.append(':');
-        number(seconds / 60 % 60, 2, out);
-        if (includeSeconds && seconds % 60 != 0) {
-            out.append(':');
-            number(seconds % 60, 2, out);
+    /**
+     * {@code GMT}, a sign, hours and minutes, and seconds when there are any. The sign is that of
+     * the whole seconds, and each part takes two characters, digits or not (ZoneSignLimits).
+     */
+    private static void appendGmtOffset(Calendar c, StringBuffer out) {
+        int millis = c.get(Calendar.ZONE_OFFSET) + c.get(Calendar.DST_OFFSET);
+        int seconds = Math.abs(millis / 1000);
+        out.append("GMT").append(millis / 1000 < 0 ? '-' : '+');
+        twoCharacters(seconds / 3600, out);
+        twoCharacters(seconds / 60 % 60, out.append(':'));
+        if (seconds % 60 != 0) {
+            twoCharacters(seconds % 60, out.append(':'));
         }
+    }
+
+    private static void twoCharacters(int value, StringBuffer out) {
+        out.append((char) ('0' + value / 10)).append((char) ('0' + value % 10));
     }
 
     /** A number with its sign first and its digits padded with zeros to {@code width}. */
@@ -778,7 +792,8 @@ public class SimpleDateFormat extends DateFormat {
                     continue;
                 }
                 String name = names[i];
-                if (name.length() > bestLength && text.regionMatches(true, start, name, 0, name.length())) {
+                if (name != null && name.length() > bestLength
+                        && text.regionMatches(true, start, name, 0, name.length())) {
                     best = i;
                     bestLength = name.length();
                 }
@@ -966,7 +981,7 @@ public class SimpleDateFormat extends DateFormat {
 
     private static String[] row(String[][] rows, String id) {
         for (String[] row : rows) {
-            if (row[0].equals(id)) {
+            if (id.equals(row[0])) {
                 return row;
             }
         }

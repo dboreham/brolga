@@ -645,3 +645,5 @@ class NullMessagesDeep {
     String[][] d(int a) { return null; }
     String[][] str(java.util.Map.Entry<?, ?> e, int[][] a, Object o, String z, char c, long l, double d, float g, short h, byte b, boolean q, Integer i) { return null; }
 }
+
+// Ends with an uncaught exception.

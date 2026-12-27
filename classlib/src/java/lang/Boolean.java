@@ -19,9 +19,10 @@
  */
 package java.lang;
 
+import java.lang.constant.Constable;
 import java.io.Serializable;
 
-public final class Boolean implements Serializable, Comparable<Boolean> {
+public final class Boolean implements Serializable, Comparable<Boolean>, Constable {
     public static final Boolean TRUE = new Boolean(true);
     public static final Boolean FALSE = new Boolean(false);
     public static final Class<Boolean> TYPE = boolean.class;

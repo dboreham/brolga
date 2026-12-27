@@ -27,18 +27,20 @@ pub mod reach;
 pub mod resources;
 pub mod services;
 mod shutdown;
+mod signatures;
 pub mod stack_check;
 pub mod stdlib;
 mod sync_methods;
 mod tasks;
 pub mod throws;
 mod uncalled;
+pub mod unloadable;
 pub mod unthrown;
 mod upcalls;
 pub mod why;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
@@ -46,7 +48,8 @@ use std::{
 };
 
 use brolga_frontend::{
-    FrontendError, IndexedLibrary, LiftedProgram, ProgramMetadata, is_library_class,
+    FrontendError, IndexedLibrary, KnownFacts, LiftedProgram, ProgramMetadata, is_library_class,
+    java_dialect::JavaConstClassOp,
     lift_class_bytes, lift_program_bytes, lift_program_bytes_for_check_with_stdlib,
     lift_program_with_library,
     spliterator_streams::{
@@ -54,7 +57,17 @@ use brolga_frontend::{
     },
 };
 use cranelift_module::FuncId;
-use pliron::{builtin::ops::ModuleOp, context::Context, op::Op, printable::Printable};
+use pliron::{
+    builtin::{
+        op_interfaces::{OneRegionInterface, SingleBlockRegionInterface},
+        ops::{FuncOp, ModuleOp},
+    },
+    context::Context,
+    linked_list::ContainsLinkedList,
+    op::Op,
+    operation::Operation,
+    printable::Printable,
+};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -62,12 +75,12 @@ use thiserror::Error;
 pub use crate::{
     check::{
         BuildOutcome, BuildReport, CHECK_JSON_SCHEMA_VERSION, CheckOutputFormat, CheckReport,
-        CheckScope, CheckSummary, ClassGroup, ClassReport, MethodReport, MissingClassMember,
-        MissingClassReport, MissingMemberKind, RankedGap, check_program_bytes,
+        CheckScope, CheckSections, CheckSummary, ClassGroup, ClassReport, MethodReport,
+        MissingClassMember, MissingClassReport, MissingMemberKind, RankedGap, check_program_bytes,
         check_program_bytes_with_stdlib, check_reachable_program_bytes_with_stdlib,
         check_reachable_program_exceptions_with_stdlib,
         check_reachable_program_performance_with_stdlib,
-        check_reachable_program_with_options_with_stdlib,
+        check_reachable_program_with_options_with_stdlib, check_reachable_program_with_sections,
     },
     codegen::{TargetCpu, codegen_was_verified, watch_codegen_verification},
     lowering::{Assertions, Limits, ProgramSettings},
@@ -117,6 +130,8 @@ pub enum CompilerError {
          compiled brolgac standard library."
     )]
     MissingStandardLibrary,
+    #[error("the generic signatures of the program's classes take more than 2 GB")]
+    SignatureTableTooLarge,
     #[error("code generation error: {0}")]
     Codegen(String),
     #[error(transparent)]
@@ -125,6 +140,8 @@ pub enum CompilerError {
     Io(#[from] std::io::Error),
     #[error("linker failed: {0}")]
     Linker(String),
+    #[error("{0}")]
+    NoCCompiler(String),
     #[error(
         "cannot make a folder for the linker's output under {}: {source}. Set TMPDIR to a \
          folder brolgac can write",
@@ -427,6 +444,7 @@ pub fn compile_program_to_executable_with_resources(
     compile_program_to_executable_retaining(
         None,
         class_binaries,
+        KnownFacts::default(),
         entry_class,
         runtime_lib,
         output_exe,
@@ -447,6 +465,7 @@ pub fn compile_program_to_executable_with_resources(
 pub fn compile_program_to_executable_retaining<'c>(
     library: Option<IndexedLibrary<'c>>,
     class_binaries: &'c [Vec<u8>],
+    known: KnownFacts,
     entry_class: &str,
     runtime_lib: &Path,
     output_exe: &Path,
@@ -458,7 +477,7 @@ pub fn compile_program_to_executable_retaining<'c>(
     let mut ctx = Context::new();
     let mut times = PhaseTimes::default();
     let lifted = times.time(Phase::Lift, || {
-        lift_program_with_library(&mut ctx, library, class_binaries, entry_class)
+        lift_program_with_library(&mut ctx, library, class_binaries, known, entry_class)
     })?;
     let (artifacts, leftovers) = compile_lifted_to_executable(
         &mut ctx,
@@ -564,6 +583,7 @@ pub fn run_program_jit_with_options(
     run_program_jit_with_resources(
         None,
         class_binaries,
+        KnownFacts::default(),
         entry_class,
         opt_config,
         settings,
@@ -577,9 +597,14 @@ pub fn run_program_jit_with_options(
 ///
 /// The program runs in this process, and its start raises the whole process's soft limit for open
 /// files, which stays raised.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate input of one build"
+)]
 pub fn run_program_jit_with_resources<'c>(
     library: Option<IndexedLibrary<'c>>,
     class_binaries: &'c [Vec<u8>],
+    known: KnownFacts,
     entry_class: &str,
     opt_config: OptConfig,
     settings: ProgramSettings,
@@ -587,7 +612,7 @@ pub fn run_program_jit_with_resources<'c>(
     program_args: &[OsString],
 ) -> Result<(i32, CompileArtifacts), CompilerError> {
     let ctx = &mut Context::new();
-    let lifted = lift_program_with_library(ctx, library, class_binaries, entry_class)?;
+    let lifted = lift_program_with_library(ctx, library, class_binaries, known, entry_class)?;
     let contents = Contents {
         wrong_analysis: WrongAnalysis::default(),
         resources,
@@ -624,7 +649,7 @@ fn prune_to_reachable(
     opt::domtree::clear_cache();
     lowering::bind_runtime_natives(&mut lifted.metadata);
     let mut layout = ProgramLayout::build_classes(&lifted.metadata);
-    let mut reach = reach::analyze(ctx, lifted, &layout, record_edges)?;
+    let mut reach = reach::analyze(ctx, lifted, &layout, platform, record_edges)?;
     lifted.finish_lifting(ctx)?;
     let mut findings: Vec<_> = lowering::reached_failures(lifted, Some(&reach.methods))
         .map(|failure| failure.finding.clone())
@@ -678,16 +703,30 @@ fn prune_to_reachable(
         reach.class_init.assume_ready(class);
     }
     class_init::elide_guards(ctx, lifted, &mut reach.class_init, proof_checks);
-    layout.add_array_types(
-        &lifted.metadata,
-        &layout::array_types_in(ctx, lifted.module),
-    );
+    let mut array_types = layout::array_types_in(ctx, lifted.module);
+    let signature_table = signatures::asked(|symbol| reach.methods.contains(symbol)).then(|| {
+        signatures::plan(
+            &lifted.metadata,
+            class_object_classes(ctx, lifted, &reach, &array_types),
+        )
+    });
+    let signature_table = signature_table.transpose()?;
+    if let Some(table) = &signature_table {
+        array_types.extend(table.array_types());
+    }
+    layout.add_array_types(&lifted.metadata, &array_types);
     layout.retarget_uninstantiated(
         &reach.instantiated,
         &reach.methods,
         &reach.dispatched_natives,
     );
     lay_out_emitted_classes(&layout, lifted, &reach);
+    if let Some(table) = signature_table {
+        for name in table.classes.keys() {
+            layout.view(&lifted.metadata).class(name);
+        }
+        layout.signature_table = Some(table);
+    }
     verify_spliterator_streams(layout.view(&lifted.metadata), &lifted.metadata, &reach);
     Ok((layout, reach))
 }
@@ -730,28 +769,60 @@ fn verify_spliterator_streams(layouts: Layouts, metadata: &ProgramMetadata, reac
     }
 }
 
-/// Lays out each class whose tables codegen reads without lowering naming it: every
-/// instantiated or initialized class, the owner of every compiled method, and the classes the
-/// runtime creates. Lowering lays out any other class it names, and codegen emits metadata for
-/// the classes laid out.
-fn lay_out_emitted_classes(layout: &ProgramLayout, lifted: &LiftedProgram, reach: &Reachability) {
-    let layouts = layout.view(&lifted.metadata);
+/// The classes that codegen reads tables of without lowering naming them: every instantiated or
+/// initialized class, the owner of every compiled method, and the classes the runtime creates.
+fn emitted_classes<'a>(
+    lifted: &'a LiftedProgram,
+    reach: &'a Reachability,
+) -> impl Iterator<Item = &'a str> {
     let owners = reach
         .methods
         .iter()
         .filter_map(|symbol| lifted.func_methods.get(symbol))
         .map(|method| method.class.as_str());
     let runtime = layout::RUNTIME_CLASSES.iter().map(|&(class, _)| class);
-    for class in reach
+    reach
         .instantiated
         .iter()
         .chain(&reach.initialized)
         .map(String::as_str)
         .chain(owners)
         .chain(runtime)
-    {
+}
+
+/// Lays out [`emitted_classes`]. Lowering lays out any other class it names, and codegen emits
+/// metadata for the classes laid out.
+fn lay_out_emitted_classes(layout: &ProgramLayout, lifted: &LiftedProgram, reach: &Reachability) {
+    let layouts = layout.view(&lifted.metadata);
+    for class in emitted_classes(lifted, reach) {
         layouts.class(class);
     }
+}
+
+/// The classes and array types that a `Class` object can stand for, short of those reached
+/// through another's supertypes or signature: [`emitted_classes`], class literals, and array
+/// types with their elements.
+fn class_object_classes(
+    ctx: &Context,
+    lifted: &LiftedProgram,
+    reach: &Reachability,
+    array_types: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut classes: BTreeSet<String> = emitted_classes(lifted, reach)
+        .map(str::to_owned)
+        .chain(array_types.iter().cloned())
+        .collect();
+    for op in lifted.module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+        let Some(func) = Operation::get_op::<FuncOp>(op, ctx) else {
+            continue;
+        };
+        for block in func.get_region(ctx).deref(ctx).iter(ctx) {
+            classes.extend(block.deref(ctx).iter(ctx).filter_map(|op| {
+                Operation::get_op::<JavaConstClassOp>(op, ctx).map(|c| c.class_name(ctx))
+            }));
+        }
+    }
+    classes
 }
 
 /// What the binary holds besides the code reachable from the entry point.
@@ -871,6 +942,7 @@ fn prepare<'a>(
                 loop_writes_ignored: wrong_analysis.loop_writes_ignored,
                 loop_bounds_widened: wrong_analysis.loop_bounds_widened,
                 field_writes_unwatched: wrong_analysis.field_writes_unwatched,
+                params_assumed_borrowed: wrong_analysis.params_assumed_borrowed,
             },
         )
     })?;
@@ -906,12 +978,13 @@ pub fn plan_resources(
     let mut lifted = lift_program_bytes_for_check_with_stdlib(
         ctx,
         program_binaries,
+        KnownFacts::default(),
         stdlib_binaries,
         Some(entry_class),
     )?;
     lowering::bind_runtime_natives(&mut lifted.metadata);
     let layout = ProgramLayout::build_classes(&lifted.metadata);
-    let reach = reach::analyze(ctx, &mut lifted, &layout, false)?;
+    let reach = reach::analyze(ctx, &mut lifted, &layout, platform::host(), false)?;
     lifted.finish_lifting(ctx)?;
     reach::prune(ctx, &lifted, &reach);
     Ok(resources::plan(
@@ -984,16 +1057,26 @@ pub(crate) fn exception_findings_report(
 /// program. Returns a structured `UnsupportedProgram` report when the program does not check clean.
 pub fn check_throws_with_stdlib(
     program_binaries: &[Vec<u8>],
+    known: KnownFacts,
     stdlib_binaries: &[Vec<u8>],
     entry_class: &str,
     query: &ThrowsQuery,
+    unloadable: &unloadable::Unloadable,
 ) -> Result<(ThrowsQueryReport, Option<ThrowsStats>), CompilerError> {
-    let check_report =
-        check_reachable_program_bytes_with_stdlib(program_binaries, stdlib_binaries, entry_class)?;
+    let check_report = check_reachable_program_with_options_with_stdlib(
+        program_binaries,
+        known,
+        stdlib_binaries,
+        entry_class,
+        false,
+        None,
+        None,
+    )?;
     let unsupported = check_report.finding_count();
     if check_report.refuses_build() {
+        let why = unloadable.behind(&check_report);
         return Ok((
-            ThrowsQueryReport::unsupported_program(entry_class, unsupported),
+            ThrowsQueryReport::unsupported_program(entry_class, unsupported, why),
             None,
         ));
     }
@@ -1131,7 +1214,8 @@ pub(crate) fn run_lifted_jit_with(
     )?;
     let mut opt_stats = prepared.opt_stats;
     if opt_config.opt_java {
-        opt_stats.class_switches = opt::class_switch::run_class_switch(ctx, lowered.module)?;
+        (opt_stats.class_switches, opt_stats.selects) =
+            opt::run_jrt_passes(ctx, lowered.module, opt_config.verify_ir)?;
     }
     let jrt_ir = ir_text(ctx, lowered.module, opt_config.keep_ir_text, &mut times);
     let artifacts = CompileArtifacts {
@@ -1279,8 +1363,8 @@ fn compile_lifted_to_object<'c>(
     })?;
     let mut opt_stats = prepared.opt_stats;
     if opt_config.opt_java {
-        opt_stats.class_switches = times.time(Phase::Optimize, || {
-            opt::class_switch::run_class_switch(ctx, lowered.module)
+        (opt_stats.class_switches, opt_stats.selects) = times.time(Phase::Optimize, || {
+            opt::run_jrt_passes(ctx, lowered.module, opt_config.verify_ir)
         })?;
     }
     let jrt_ir = ir_text(ctx, lowered.module, opt_config.keep_ir_text, &mut times);
@@ -1391,6 +1475,8 @@ pub struct WrongAnalysis<'a> {
     pub loop_bounds_widened: &'a [&'a str],
     /// Functions whose field writes the constant field facts overlook.
     pub field_writes_unwatched: &'a [&'a str],
+    /// Functions whose parameters frame allocation takes as never kept.
+    pub params_assumed_borrowed: &'a [&'a str],
     /// Lazy classes whose initialization guards the compiler erases everywhere, as a wrong
     /// readiness fact would.
     pub ready_classes: &'a [&'a str],
@@ -2093,13 +2179,7 @@ fn link(
             address_sanitizer: std::env::var("JRT_LINK_ASAN").ok().as_deref() == Some("1"),
         }))
         .output()
-        .map_err(|e| {
-            CompilerError::Linker(format!(
-                "cannot run the C compiler `{}`: {e}. brolgac links with it; {}",
-                platform.linker(),
-                platform.missing_linker()
-            ))
-        })?;
+        .map_err(|e| platform.linker_not_started(&e))?;
 
     let printed = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {

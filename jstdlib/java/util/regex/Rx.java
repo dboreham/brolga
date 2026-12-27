@@ -1,7 +1,5 @@
 package java.util.regex;
 
-import java.util.List;
-
 /** A parsed regular expression: the tree RegexParser builds and RegexCompiler turns into code. */
 sealed interface Rx {
     int GREEDY = 0;
@@ -20,10 +18,10 @@ sealed interface Rx {
     record Literal(int cp) implements Rx {
     }
 
-    record Sequence(List<Rx> items) implements Rx {
+    record Sequence(Rx[] items) implements Rx {
     }
 
-    record Choice(List<Rx> options) implements Rx {
+    record Choice(Rx[] options) implements Rx {
     }
 
     record Capture(int group, Rx body) implements Rx {
@@ -110,7 +108,7 @@ sealed interface Rx {
         };
     }
 
-    private static boolean allFixedLength(List<Rx> items) {
+    private static boolean allFixedLength(Rx[] items) {
         for (Rx item : items) {
             if (!fixedLength(item)) {
                 return false;
@@ -119,7 +117,7 @@ sealed interface Rx {
         return true;
     }
 
-    private static boolean allChoiceFree(List<Rx> items) {
+    private static boolean allChoiceFree(Rx[] items) {
         for (Rx item : items) {
             if (!choiceFree(item)) {
                 return false;
@@ -128,7 +126,7 @@ sealed interface Rx {
         return true;
     }
 
-    private static boolean anyCapture(List<Rx> items) {
+    private static boolean anyCapture(Rx[] items) {
         for (Rx item : items) {
             if (hasCapture(item)) {
                 return true;
@@ -214,48 +212,49 @@ sealed interface Rx {
      * run of literals counts as one char, even a supplementary one.
      */
     static int startMinLength(Rx rx) {
-        return countMin(rx).length();
+        int count = countMin(rx);
+        return count < 0 ? ~count : count;
     }
 
-    record MinCount(int length, boolean stopped) {
-    }
-
-    private static MinCount countMin(Rx rx) {
+    /** The count for `rx`, or its complement where counting stopped. */
+    private static int countMin(Rx rx) {
+        // The commonest nodes come first: the cases are tested in order.
         return switch (rx) {
+            case Literal l -> 1;
+            case One o -> 1;
             case Sequence s -> {
                 int length = 0;
-                List<Rx> items = s.items();
-                for (int i = 0; i < items.size(); i++) {
-                    Rx item = items.get(i);
+                Rx[] items = s.items();
+                for (int i = 0; i < items.length; i++) {
+                    Rx item = items[i];
                     boolean inRun = item instanceof Literal
-                            && (i > 0 && items.get(i - 1) instanceof Literal
-                                    || i + 1 < items.size() && items.get(i + 1) instanceof Literal);
-                    MinCount count = inRun ? new MinCount(minLength(item), false) : countMin(item);
-                    length = saturatingAdd(length, count.length());
-                    if (count.stopped()) {
-                        yield new MinCount(length, true);
+                            && (i > 0 && items[i - 1] instanceof Literal
+                                    || i + 1 < items.length && items[i + 1] instanceof Literal);
+                    int count = inRun ? minLength(item) : countMin(item);
+                    length = saturatingAdd(length, count < 0 ? ~count : count);
+                    if (count < 0) {
+                        yield ~length;
                     }
                 }
-                yield new MinCount(length, false);
+                yield length;
             }
             case Capture c -> countMin(c.body());
             case Choice c -> {
                 int least = Integer.MAX_VALUE;
                 for (Rx option : c.options()) {
-                    least = Math.min(least, countMin(option).length());
+                    least = Math.min(least, startMinLength(option));
                 }
-                yield new MinCount(least, false);
+                yield least;
             }
-            case Atomic a -> new MinCount(countMin(a.body()).length(), false);
-            case Literal l -> new MinCount(1, false);
+            case Atomic a -> startMinLength(a.body());
             case Repeat r -> {
                 boolean optional = r.min() == 0 && r.max() == 1;
                 if (r.loopsGroup() && !optional && r.mode() != POSSESSIVE && !fixedLength(r.body())) {
-                    yield new MinCount(0, true);
+                    yield ~0;
                 }
-                yield new MinCount(saturatingMultiply(countMin(r.body()).length(), r.min()), false);
+                yield saturatingMultiply(startMinLength(r.body()), r.min());
             }
-            default -> new MinCount(minLength(rx), false);
+            default -> minLength(rx);
         };
     }
 

@@ -1,0 +1,8 @@
+direct: send: IOException: https is not supported yet
+direct: sendAsync: IOException: https is not supported yet
+capitals: send: IOException: https is not supported yet
+capitals: sendAsync: IOException: https is not supported yet
+redirected: send: IOException: https is not supported yet
+redirected: sendAsync: IOException: https is not supported yet
+behind a proxy: send: IOException: https is not supported yet
+behind a proxy: sendAsync: IOException: https is not supported yet

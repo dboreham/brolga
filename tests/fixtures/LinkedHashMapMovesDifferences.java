@@ -3,8 +3,7 @@ import java.util.*;
 /**
  * Where calls that move an entry part from OpenJDK 25 on purpose. An entry that equals() takes out
  * of the map during the call is not linked back into the order, so the size, a walk either way and
- * the lookups agree. What equals() adds during putFirst goes to the end, as at any other time. A
- * get() whose hashCode() grows the table searches the grown one.
+ * the lookups agree. A get() whose hashCode() grows the table searches the grown one.
  */
 public class LinkedHashMapMovesDifferences {
     static Runnable during;

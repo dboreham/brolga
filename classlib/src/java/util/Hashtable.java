@@ -60,6 +60,9 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
 
     transient int modCount;
 
+    // Set while hashCode() runs, so that a table reached again through a value counts as 0.
+    private transient boolean hashing;
+
     private static final Enumeration<?> EMPTY_ENUMERATION = new Enumeration<Object>() {
         @Override
         public boolean hasMoreElements() {
@@ -93,7 +96,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
     // Stands for "whatever the value" in a search.
     static final Object ANY = new Object();
 
-    // The walks find() makes of a bucket before it gives up. One addition by equals() needs two.
+    // The walks a search makes before it gives up. One change by equals() needs two.
     private static final int MAX_WALKS = 16;
 
     Entry<K, V> newEntry(K key, V value, int hash) {
@@ -111,16 +114,6 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         }
 
         @Override
-        @SuppressWarnings("unchecked")
-        public Object clone() {
-            Entry<K, V> entry = (Entry<K, V>) super.clone();
-            if (next != null) {
-                entry.next = (Entry<K, V>) next.clone();
-            }
-            return entry;
-        }
-
-        @Override
         public V setValue(V object) {
             if (object == null) {
                 throw new NullPointerException();
@@ -130,16 +123,12 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
             return result;
         }
 
-        // brolgac: the key and value are asked even about themselves.
+        // brolgac: the key and value are asked even about themselves. A removed entry may have no
+        // value, which equals only no value (fixture HashtableRemovedEntry).
         @Override
         public boolean equals(Object object) {
-            if (this == object) {
-                return true;
-            }
-            if (object instanceof Map.Entry<?, ?> other) {
-                return key.equals(other.getKey()) && value.equals(other.getValue());
-            }
-            return false;
+            return object instanceof Map.Entry<?, ?> other && key.equals(other.getKey())
+                    && (value == null ? other.getValue() == null : value.equals(other.getValue()));
         }
 
         // The hash code is the one stored with the key (probe: HashtableCalls).
@@ -150,7 +139,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
 
         @Override
         public String toString() {
-            return key + "=" + value;
+            return key.toString() + "=" + value.toString();
         }
     }
 
@@ -223,7 +212,6 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
                 if (canRemove) {
                     canRemove = false;
                     synchronized (Hashtable.this) {
-                        removingByIterator(lastEntry);
                         boolean removed = false;
                         Entry<K, V> entry = elementData[lastPosition];
                         if (entry == lastEntry) {
@@ -311,17 +299,29 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         try {
             Hashtable<K, V> hashtable = (Hashtable<K, V>) super.clone();
             hashtable.elementData = new Entry[elementData.length];
+            hashtable.hashing = false;
+            hashtable.cachedValues = null;
             Entry<K, V> entry;
             for (int i = elementData.length; --i >= 0;) {
                 entry = elementData[i];
                 if (entry != null) {
-                    hashtable.elementData[i] = (Entry<K, V>) entry.clone();
+                    hashtable.elementData[i] = copyChain(entry);
                 }
             }
             return hashtable;
         } catch (CloneNotSupportedException e) {
             return null;
         }
+    }
+
+    // A loop, so that a long chain needs no stack.
+    @SuppressWarnings("unchecked")
+    private Entry<K, V> copyChain(Entry<K, V> head) {
+        Entry<K, V> copy = (Entry<K, V>) head.clone();
+        for (Entry<K, V> last = copy; last.next != null; last = last.next) {
+            last.next = (Entry<K, V>) last.next.clone();
+        }
+        return copy;
     }
 
     private void computeMaxSize() {
@@ -332,17 +332,11 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         if (value == null) {
             throw new NullPointerException();
         }
-
-        for (int i = elementData.length; --i >= 0;) {
-            Entry<K, V> entry = elementData[i];
-            while (entry != null) {
-                if (entry.value.equals(value)) {
-                    return true;
-                }
-                entry = entry.next;
-            }
+        Boolean found = holds(value, true);
+        if (found == null) {
+            throw new ConcurrentModificationException();
         }
-        return false;
+        return found;
     }
 
     @Override
@@ -365,7 +359,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         if (elementCount == 0) {
             return (Enumeration<V>) EMPTY_ENUMERATION;
         }
-        return new HashEnumIterator<>(entry -> entry.value, true);
+        return new HashEnumIterator<>(entry -> entry.getValue(), true);
     }
 
     // brolgac: the views lock the table in every method but iterator, stream and spliterator, as
@@ -380,7 +374,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
 
             @Override
             public void clear() {
-                Hashtable.this.clear();
+                viewClear();
             }
 
             @Override
@@ -389,7 +383,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
                 if (entry == null) {
                     return false;
                 }
-                unlink(entry);
+                drop(entry);
                 return true;
             }
 
@@ -400,7 +394,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
 
             @Override
             public Iterator<Map.Entry<K, V>> iterator() {
-                return new HashIterator<>(entry -> entry);
+                return viewIterator(entry -> entry);
             }
        }, this);
     }
@@ -442,18 +436,43 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         return find(key, key.hashCode(), false, ANY);
     }
 
-    // The entry of the key, and of the value unless that is ANY, or null. A miss walks again when
-    // equals() gave the bucket a new head or the table was replaced: a key may have joined unseen.
+    // The entry of the key, and of the value unless that is ANY, or null (HashtableEqualsChanges).
     final Entry<K, V> find(Object key, int hash, boolean identity, Object value) {
         for (int walk = 0; walk < MAX_WALKS; walk++) {
             Entry<K, V>[] table = elementData;
             Entry<K, V> head = table[indexOf(hash, table)];
+            int seen = modCount;
             Entry<K, V> entry = walk(head, key, hash, identity, value);
-            if (entry != null || table == elementData && table[indexOf(hash, table)] == head) {
+            if (settled(entry, table, head, hash, seen)) {
                 return entry;
             }
         }
         throw new ConcurrentModificationException();
+    }
+
+    // Whether a walk's answer stands. A miss walks again when the bucket got a new head or the
+    // table was replaced: a key may have joined unseen.
+    private boolean settled(Entry<K, V> found, Entry<K, V>[] table, Entry<K, V> head, int hash, int seen) {
+        if (found != null) {
+            return stands(found, seen);
+        }
+        return table == elementData && table[indexOf(hash, table)] == head;
+    }
+
+    // A Hashtable answers with a found entry also when its comparison took it out, and a value
+    // written to it is gone, as on the JVM (MapPutDuringEqualsTables).
+    boolean stands(Entry<K, V> found, int seen) {
+        return true;
+    }
+
+    // Whether the entry is still in the table, found without calling into the program.
+    boolean isLinked(Entry<K, V> wanted) {
+        for (Entry<K, V> entry = elementData[indexOf(wanted.hashcode, elementData)]; entry != null; entry = entry.next) {
+            if (entry == wanted) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int indexOf(int hash, Entry<?, ?>[] table) {
@@ -462,10 +481,12 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
 
     // The stored key and value are the ones asked. With identity, the key itself is not asked.
     Entry<K, V> walk(Entry<K, V> entry, Object key, int hash, boolean identity, Object value) {
-        for (; entry != null; entry = entry.next) {
+        // Growth turns the chains around, so a walk that went on could come by without end.
+        Entry<K, V>[] table = elementData;
+        for (; entry != null && table == elementData; entry = entry.next) {
             if (entry.hashcode == hash && (identity && entry.key == key || entry.key.equals(key))) {
                 V held = entry.value;
-                // A value that differs does not end the walk. An entry removed meanwhile has none.
+                // A value that differs does not end the walk. remove() leaves no value in what it takes out.
                 if (value == ANY || held != null && held.equals(value)) {
                     return entry;
                 }
@@ -479,82 +500,157 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         return find(key, hash, false, ANY);
     }
 
+    // The hash code of a key that a call may write, asked after the call has checked for nulls.
+    int writeHash(Object key) {
+        int hash = key.hashCode();
+        refuseComputed(key, hash);
+        return hash;
+    }
+
+    // Refuses a write of a key whose value is being computed.
+    void refuseComputed(Object key, int hash) {
+    }
+
+    // Taken before a search that may end in adding the key, and given to overtaken() directly
+    // before the key is linked: whether the search is to be made again (PropertiesWriteOverlap).
+    long mark() {
+        return 0;
+    }
+
+    boolean overtaken(int hash, long mark) {
+        return false;
+    }
+
+    // Growth asks a Hashtable's key for its hash code again (HashtableCalls).
+    int hashAfterGrowth(K key, int hash) {
+        return key.hashCode();
+    }
+
+    // Around the function that computes the value of an absent key.
+    void guard(Object key, int hash) {
+    }
+
+    void release(int hash) {
+    }
+
+    private Entry<K, V> findForWrite(Object key) {
+        return find(key, writeHash(key), false, ANY);
+    }
+
     // The entry that entrySet() is asked about, or is asked to remove.
     Entry<K, V> findMapping(Object object, boolean removing) {
         if (!(object instanceof Map.Entry<?, ?> other)) {
             return null;
         }
         Object key = other.getKey();
-        return find(key, key.hashCode(), false, other.getValue());
+        int hash = removing ? writeHash(key) : key.hashCode();
+        return find(key, hash, false, other.getValue());
     }
 
-    // Called before an iterator removes an entry.
-    void removingByIterator(Entry<K, V> entry) {
-    }
-
-    /**
-     * Finds the entry for {@code key} without the lock. When another task changes the table while
-     * a key's {@code equals} has switched away, the walk starts again, so the answer is one the table
-     * held at some point.
-     */
+    // find() without the lock. A search that other tasks keep unsettling is finished under the lock.
     Entry<K, V> readEntry(Object key) {
-        if (!Threads.cooperative()) {
-            return getEntry(key);
-        }
         int hash = key.hashCode();
-        while (true) {
-            int seen = modCount;
+        for (int walk = 0; walk < MAX_WALKS; walk++) {
             Entry<K, V>[] table = elementData;
-            Entry<K, V> entry = walk(table[indexOf(hash, table)], key, hash, false, ANY);
-            if (seen == modCount && table == elementData) {
+            Entry<K, V> head = table[indexOf(hash, table)];
+            int seen = modCount;
+            Entry<K, V> entry = walk(head, key, hash, false, ANY);
+            if (settled(entry, table, head, hash, seen)) {
                 return entry;
             }
         }
+        synchronized (this) {
+            return find(key, hash, false, ANY);
+        }
     }
 
-    /**
-     * Whether some entry holds {@code value}, read without the lock as {@link #readEntry} reads. It
-     * asks the argument's {@code equals}, as the JVM's Properties does.
-     */
+    // Whether some entry holds the value, read without the lock as readEntry() reads. It asks the
+    // argument's equals, as the JVM's Properties does.
     boolean readContains(Object value) {
         Objects.requireNonNull(value);
-        while (true) {
-            int seen = modCount;
-            boolean found = holds(value);
-            if (!Threads.cooperative() || seen == modCount) {
-                return found;
+        Boolean found = holds(value, false);
+        if (found == null) {
+            synchronized (this) {
+                found = holds(value, false);
             }
         }
+        if (found == null) {
+            throw new ConcurrentModificationException();
+        }
+        return found;
     }
 
-    private boolean holds(Object value) {
-        for (int i = elementData.length; --i >= 0;) {
-            for (Entry<K, V> entry = elementData[i]; entry != null; entry = entry.next) {
-                // An entry that holds the argument itself is found without asking equals.
-                if (entry.value == value || value.equals(entry.value)) {
-                    return true;
+    // Asks the held values, or else the argument. An entry removed before its turn is not asked. A
+    // miss walks again when the table was replaced, and null says that no walk settled.
+    private Boolean holds(Object value, boolean askHeld) {
+        for (int walk = 0; walk < MAX_WALKS; walk++) {
+            Entry<K, V>[] table = elementData;
+            int seen = modCount;
+            slots:
+            for (int i = table.length; --i >= 0;) {
+                for (Entry<K, V> entry = table[i]; entry != null; entry = entry.next) {
+                    if (seen != modCount && !isLinked(entry)) {
+                        continue;
+                    }
+                    V held = entry.value;
+                    // An entry that holds the argument itself is found without asking it.
+                    if (askHeld ? held.equals(value) : held == value || value.equals(held)) {
+                        return true;
+                    }
+                    if (table != elementData) {
+                        break slots;
+                    }
                 }
             }
+            if (table == elementData) {
+                return false;
+            }
         }
-        return false;
+        return null;
     }
 
+    // The entries held at the start, slots upward, without those removed before their turn. No key
+    // is hashed, and a table met again inside counts as 0 (HashtableCallbackChanges).
     @Override
     public synchronized int hashCode() {
+        if (elementCount == 0 || hashing) {
+            return 0;
+        }
+        hashing = true;
+        try {
+            return sumHashes(held(true));
+        } finally {
+            hashing = false;
+        }
+    }
+
+    final int sumHashes(List<Entry<K, V>> entries) {
+        int seen = modCount;
         int result = 0;
-        Iterator<Map.Entry<K, V>> it = entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<K, V> entry = it.next();
-            Object key = entry.getKey();
-            if (key == this) {
-                continue;
+        for (Entry<K, V> entry : entries) {
+            // Nothing is searched for while the table stays as it was.
+            if (seen == modCount || isLinked(entry)) {
+                result += entry.hashCode();
             }
-            if (entry.getValue() == this) {
-                continue;
-            }
-            result += entry.hashCode();
         }
         return result;
+    }
+
+    // The entries held now, in the order of the iterators, or in that of forEach.
+    final List<Entry<K, V>> held(boolean upward) {
+        while (true) {
+            int seen = modCount;
+            Entry<K, V>[] table = elementData;
+            List<Entry<K, V>> entries = new ArrayList<>(elementCount);
+            for (int i = 0; i < table.length; i++) {
+                for (Entry<K, V> entry = table[upward ? i : table.length - 1 - i]; entry != null; entry = entry.next) {
+                    entries.add(entry);
+                }
+            }
+            if (!Threads.cooperative() || seen == modCount) {
+                return entries;
+            }
+        }
     }
 
     @Override
@@ -590,12 +686,12 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
 
             @Override
             public void clear() {
-                Hashtable.this.clear();
+                viewClear();
             }
 
             @Override
             public boolean remove(Object key) {
-                return Hashtable.this.remove(key) != null;
+                return viewRemove(key) != null;
             }
 
             @SuppressWarnings("unchecked")
@@ -604,9 +700,14 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
                 if (this.size() == 0) {
                     return (Iterator<K>) EMPTY_ITERATOR;
                 }
-                return new HashEnumIterator<>(entry -> entry.key);
+                return viewIterator(entry -> entry.key);
             }
         }, this);
+    }
+
+    // The iterator of the three views.
+    <E> Iterator<E> viewIterator(MapEntry.Type<E, K, V> type) {
+        return new HashEnumIterator<>(type);
     }
 
     class HashEnumIterator<E> extends HashIterator<E> implements Enumeration<E> {
@@ -696,33 +797,43 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
     public synchronized V put(K key, V value) {
         if (key != null && value != null) {
             int hash = key.hashCode();
-            Entry<K, V> entry = find(key, hash, false, ANY);
-            if (entry == null) {
-                add(key, value, hash);
-                return null;
+            for (int search = 0; search < MAX_WALKS; search++) {
+                long mark = mark();
+                refuseComputed(key, hash);
+                Entry<K, V> entry = find(key, hash, false, ANY);
+                if (entry != null) {
+                    V result = entry.value;
+                    entry.value = value;
+                    return result;
+                }
+                if (add(key, value, hash, mark)) {
+                    return null;
+                }
             }
-            V result = entry.value;
-            entry.value = value;
-            return result;
+            throw new ConcurrentModificationException();
         }
         throw new NullPointerException();
     }
 
-    // Adds a key just missed. Growth asks for its hash code again and keeps that (HashtableCalls).
-    private void add(K key, V value, int hash) {
+    // Adds a key just missed, or answers false if the search is to be made again. A key that
+    // rehash() or hashAfterGrowth() added is written, not added twice (HashtableRehashPuts).
+    private boolean add(K key, V value, int hash, long mark) {
         if (elementCount >= threshold) {
             modCount++;
-            rehash();
             int seen = modCount;
-            hash = key.hashCode();
+            rehash();
+            hash = hashAfterGrowth(key, hash);
             if (seen != modCount) {
-                // hashCode() changed the table, and may have added the key.
                 Entry<K, V> entry = find(key, hash, false, ANY);
                 if (entry != null) {
                     entry.value = value;
-                    return;
+                    return true;
                 }
             }
+        }
+        // No call into the program from here until the entry is linked.
+        if (overtaken(hash, mark)) {
+            return false;
         }
         modCount++;
         elementCount++;
@@ -736,10 +847,38 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         Entry<K, V> entry = newEntry(key, value, hash);
         entry.next = elementData[index];
         elementData[index] = entry;
+        return true;
+    }
+
+    // Adds what a function computed for an absent key.
+    private void addComputed(K key, V value, int hash) {
+        for (int search = 0; search < MAX_WALKS; search++) {
+            long mark = mark();
+            if (search > 0) {
+                refuseComputed(key, hash);
+                Entry<K, V> entry = find(key, hash, false, ANY);
+                if (entry != null) {
+                    entry.value = value;
+                    return;
+                }
+            }
+            if (add(key, value, hash, mark)) {
+                return;
+            }
+        }
+        throw new ConcurrentModificationException();
+    }
+
+    // Takes out an entry a remove method named. The compute methods and merge leave the value in the
+    // entry they take out (fixture HashtableRemovedEntry).
+    void drop(Entry<K, V> entry) {
+        if (unlink(entry)) {
+            forget(entry);
+        }
     }
 
     // Takes an entry out of the table, unless equals() or a function already has.
-    private void unlink(Entry<K, V> removed) {
+    private boolean unlink(Entry<K, V> removed) {
         int index = indexOf(removed.hashcode, elementData);
         Entry<K, V> previous = null;
         for (Entry<K, V> entry = elementData[index]; entry != null; previous = entry, entry = entry.next) {
@@ -751,10 +890,24 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
                     previous.next = entry.next;
                 }
                 elementCount--;
-                entry.value = null;
-                return;
+                return true;
             }
         }
+        return false;
+    }
+
+    // What an entry holds after drop().
+    void forget(Entry<K, V> entry) {
+        entry.value = null;
+    }
+
+    // How the views take mappings out. A Hashtable's call its methods and a Properties' do not.
+    void viewClear() {
+        clear();
+    }
+
+    V viewRemove(Object key) {
+        return remove(key);
     }
 
     @Override
@@ -810,22 +963,28 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
     public synchronized V putIfAbsent(K key, V value) {
         Objects.requireNonNull(value);
         int hash = key.hashCode();
-        Entry<K, V> entry = findToAdd(key, hash);
-        if (entry != null) {
-            return entry.value;
+        for (int search = 0; search < MAX_WALKS; search++) {
+            long mark = mark();
+            refuseComputed(key, hash);
+            Entry<K, V> entry = findToAdd(key, hash);
+            if (entry != null) {
+                return entry.value;
+            }
+            if (add(key, value, hash, mark)) {
+                return null;
+            }
         }
-        add(key, value, hash);
-        return null;
+        throw new ConcurrentModificationException();
     }
 
     @Override
     public synchronized boolean remove(Object key, Object value) {
         Objects.requireNonNull(value);
-        Entry<K, V> entry = find(key, key.hashCode(), false, value);
+        Entry<K, V> entry = find(key, writeHash(key), false, value);
         if (entry == null) {
             return false;
         }
-        unlink(entry);
+        drop(entry);
         return true;
     }
 
@@ -833,12 +992,23 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
     public synchronized boolean replace(K key, V oldValue, V newValue) {
         Objects.requireNonNull(oldValue);
         Objects.requireNonNull(newValue);
-        Entry<K, V> entry = getEntry(key);
-        if (entry != null && valueMatches(entry.value, oldValue)) {
-            entry.value = newValue;
-            return true;
+        int hash = writeHash(key);
+        for (int walk = 0; walk < MAX_WALKS; walk++) {
+            Entry<K, V> entry = find(key, hash, false, ANY);
+            if (entry == null) {
+                return false;
+            }
+            int seen = modCount;
+            boolean matches = valueMatches(entry.value, oldValue);
+            // The value's equals may have taken the entry out.
+            if (stands(entry, seen)) {
+                if (matches) {
+                    entry.value = newValue;
+                }
+                return matches;
+            }
         }
-        return false;
+        throw new ConcurrentModificationException();
     }
 
     boolean valueMatches(V held, Object value) {
@@ -848,7 +1018,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
     @Override
     public synchronized V replace(K key, V value) {
         Objects.requireNonNull(value);
-        Entry<K, V> entry = getEntry(key);
+        Entry<K, V> entry = findForWrite(key);
         if (entry == null) {
             return null;
         }
@@ -863,32 +1033,45 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
     public synchronized V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
         Objects.requireNonNull(mappingFunction);
         int hash = key.hashCode();
-        Entry<K, V> entry = findToAdd(key, hash);
-        if (entry != null) {
-            return entry.value;
+        for (int search = 0; search < MAX_WALKS; search++) {
+            long mark = mark();
+            refuseComputed(key, hash);
+            Entry<K, V> entry = findToAdd(key, hash);
+            if (entry != null) {
+                return entry.value;
+            }
+            if (overtaken(hash, mark)) {
+                continue;
+            }
+            int seen = modCount;
+            V value;
+            guard(key, hash);
+            try {
+                value = mappingFunction.apply(key);
+            } finally {
+                release(hash);
+            }
+            if (mayStore(null, seen) && value != null) {
+                addComputed(key, value, hash);
+            }
+            return value;
         }
-        int seen = modCount;
-        V value = mappingFunction.apply(key);
-        checkModification(seen);
-        if (value != null) {
-            add(key, value, hash);
-        }
-        return value;
+        throw new ConcurrentModificationException();
     }
 
     @Override
     public synchronized V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
         Objects.requireNonNull(remappingFunction);
-        Entry<K, V> entry = getEntry(key);
+        Entry<K, V> entry = findForWrite(key);
         if (entry == null) {
             return null;
         }
         int seen = modCount;
         V value = remappingFunction.apply(key, entry.value);
-        checkModification(seen);
+        boolean kept = mayStore(entry, seen);
         if (value == null) {
-            unlink(entry);
-        } else {
+            removeComputed(entry, key);
+        } else if (kept) {
             entry.value = value;
         }
         return value;
@@ -898,18 +1081,40 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
     public synchronized V compute(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
         Objects.requireNonNull(remappingFunction);
         int hash = key.hashCode();
-        Entry<K, V> entry = find(key, hash, true, ANY);
+        Entry<K, V> entry = null;
+        boolean settled = false;
+        for (int search = 0; !settled && search < MAX_WALKS; search++) {
+            long mark = mark();
+            refuseComputed(key, hash);
+            entry = find(key, hash, true, ANY);
+            settled = entry != null || !overtaken(hash, mark);
+        }
+        if (!settled) {
+            throw new ConcurrentModificationException();
+        }
         int seen = modCount;
-        V value = remappingFunction.apply(key, entry == null ? null : entry.value);
-        checkModification(seen);
+        V value;
+        if (entry == null) {
+            guard(key, hash);
+            try {
+                value = remappingFunction.apply(key, null);
+            } finally {
+                release(hash);
+            }
+        } else {
+            value = remappingFunction.apply(key, entry.value);
+        }
+        boolean kept = mayStore(entry, seen);
         if (value == null) {
             if (entry != null) {
-                unlink(entry);
+                removeComputed(entry, key);
             }
-        } else if (entry != null) {
-            entry.value = value;
-        } else {
-            add(key, value, hash);
+        } else if (kept) {
+            if (entry != null) {
+                entry.value = value;
+            } else {
+                addComputed(key, value, hash);
+            }
         }
         return value;
     }
@@ -919,25 +1124,27 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
     public synchronized V merge(K key, V value, BiFunction<? super V, ? super V, ? extends V> remappingFunction) {
         Objects.requireNonNull(remappingFunction);
         int hash = key.hashCode();
-        Entry<K, V> entry = find(key, hash, false, ANY);
-        V newValue;
-        if (entry == null) {
-            newValue = value;
-        } else {
-            int seen = modCount;
-            newValue = remappingFunction.apply(entry.value, value);
-            checkModification(seen);
-        }
-        if (newValue == null) {
-            if (entry != null) {
-                unlink(entry);
+        for (int search = 0; search < MAX_WALKS; search++) {
+            long mark = mark();
+            refuseComputed(key, hash);
+            Entry<K, V> entry = find(key, hash, false, ANY);
+            if (entry == null) {
+                if (value == null || add(key, value, hash, mark)) {
+                    return value;
+                }
+                continue;
             }
-        } else if (entry != null) {
-            entry.value = newValue;
-        } else {
-            add(key, newValue, hash);
+            int seen = modCount;
+            V newValue = remappingFunction.apply(entry.value, value);
+            boolean kept = mayStore(entry, seen);
+            if (newValue == null) {
+                removeComputed(entry, key);
+            } else if (kept) {
+                entry.value = newValue;
+            }
+            return newValue;
         }
-        return newValue;
+        throw new ConcurrentModificationException();
     }
 
     // brolgac: forEach and replaceAll visit the slots upward, the reverse of the iterator, as the
@@ -967,6 +1174,18 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         }
     }
 
+    // Whether the result of a compute method or merge is still to be stored, asked after its
+    // function. The entry is the one the function was given the value of, or null.
+    boolean mayStore(Entry<K, V> entry, int seen) {
+        checkModification(seen);
+        return true;
+    }
+
+    // The function of a compute method or merge returned null for this entry's key.
+    void removeComputed(Entry<K, V> entry, K key) {
+        unlink(entry);
+    }
+
     private void checkModification(int seen) {
         if (modCount != seen) {
             throw new ConcurrentModificationException();
@@ -975,12 +1194,12 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
 
     @Override
     public synchronized V remove(Object key) {
-        Entry<K, V> entry = getEntry(key);
+        Entry<K, V> entry = findForWrite(key);
         if (entry == null) {
             return null;
         }
         V result = entry.value;
-        unlink(entry);
+        drop(entry);
         return result;
     }
 
@@ -1023,28 +1242,34 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>,
         return buffer.toString();
     }
 
+    private transient Collection<V> cachedValues;
+
     @Override
     public Collection<V> values() {
-        return new SynchronizedCollections.OfCollection<>(new AbstractCollection<V>() {
-            @Override
-            public boolean contains(Object object) {
-                return Hashtable.this.contains(object);
-            }
+        // One object for every call, as a JVM probe shows.
+        if (cachedValues == null) {
+            cachedValues = new SynchronizedCollections.OfCollection<>(new AbstractCollection<V>() {
+                @Override
+                public boolean contains(Object object) {
+                    return Hashtable.this.contains(object);
+                }
 
-            @Override
-            public int size() {
-                return elementCount;
-            }
+                @Override
+                public int size() {
+                    return elementCount;
+                }
 
-            @Override
-            public void clear() {
-                Hashtable.this.clear();
-            }
+                @Override
+                public void clear() {
+                    viewClear();
+                }
 
-            @Override
-            public Iterator<V> iterator() {
-                return new HashIterator<>(entry -> entry.value);
-            }
-        }, this);
+                @Override
+                public Iterator<V> iterator() {
+                    return viewIterator(entry -> entry.getValue());
+                }
+            }, this);
+        }
+        return cachedValues;
     }
 }

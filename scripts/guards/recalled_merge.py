@@ -59,6 +59,16 @@ def branch_commits(base, tip):
     return git('rev-list', '--reverse', f'{base}..{tip}').stdout.decode().splitlines()
 
 
+def only_verdicts(fork, commits, tip):
+    """Whether the branch changes the verdicts alone, as a whole and in every commit.
+
+    A merge is compared with the parent it brings in, so that what comes from `main` doesn't count.
+    """
+    steps = [(git('rev-list', '--parents', '-n', '1', commit).stdout.decode().split()[-1], commit)
+             for commit in commits]
+    return all(paths(before, after) <= {VERDICTS} for before, after in [(fork, tip), *steps])
+
+
 def java_changed(base, tip):
     return any(name.endswith('.java') for name in paths(base, tip))
 
@@ -70,6 +80,9 @@ def check(branch, base, after_merge=False):
         raise ValueError('main scanner or verdicts have local edits')
     tip = git('rev-parse', '--verify', f'{branch}^{{commit}}').stdout.decode().strip()
     baseline = git('rev-parse', '--verify', f'{base}^{{commit}}').stdout.decode().strip()
+    if git('rev-list', '--max-parents=0', f'{baseline}..{tip}').stdout:
+        print('recalled merge: branch has a commit without a parent', file=sys.stderr)
+        return 1
     fork = baseline if after_merge else git('merge-base', baseline, tip).stdout.decode().strip()
     commits = branch_commits(fork, tip)
     if after_merge:
@@ -104,9 +117,21 @@ def check(branch, base, after_merge=False):
           f'workflow_changed={str(workflow_changed).lower()} '
           f'verdicts_changed={str(verdicts_changed).lower()} '
           f'weights_changed={str(weights_changed).lower()}', flush=True)
-    if (verdicts_changed or weights_changed) and not after_merge:
-        print('recalled merge: branch changes protected comparison data', file=sys.stderr)
+    if weights_changed and not after_merge:
+        print('recalled merge: branch changes the weights of the comparison', file=sys.stderr)
         return 1
+    if verdicts_changed and not after_merge:
+        # The owner's approval is what lets a verdict in: CODEOWNERS names the file, and GitHub asks for it.
+        if not only_verdicts(fork, commits, tip):
+            print('recalled merge: verdicts need a pull request that changes nothing else', file=sys.stderr)
+            return 1
+        try:
+            recalled_code.verdict_index(rev=tip)
+        except (AttributeError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f'recalled merge: a verdict is not valid ({type(exc).__name__})', file=sys.stderr)
+            return 1
+        print("recalled merge: only verdicts change, and they need the owner's approval")
+        return 0
     if not library:
         return 0
     result = subprocess.run([sys.executable, str(ROOT / 'scripts/guards/recalled_code.py'),
@@ -161,14 +186,89 @@ def selftest():
             assert '--history' in seen[-1]
             assert '--min-score' not in seen[-1]
             assert '--verdicts' not in seen[-1]
+        entry = ('[[verdict]]\nfile = "jstdlib/Thing.java"\nmethod = "Thing.a()"\nsha256 = "' + 'a' * 64 +
+                 '"\nverdict = "common"\njudge = "J"\nreason = "R"\n')
+
+        def answer(branch):
+            setup('checkout', '-q', 'main')
+            with mock.patch.dict(globals(), ROOT=root), mock.patch.dict(recalled_code.__dict__, ROOT=root), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+                code = check(branch, 'main')
+            setup('checkout', '-q', branch)
+            return code, said.getvalue()
+
+        def commit_files(message, **files):
+            for name, text in files.items():
+                path = root / {'verdicts': VERDICTS, 'weights': WEIGHTS, 'library': 'jstdlib/Thing.java',
+                               'notes': 'notes.md', 'owners': 'CODEOWNERS'}[name]
+                path.unlink() if text is None else path.write_text(text)
+            setup('add', '-A')
+            setup('commit', '-qm', message)
+
         setup('checkout', '-q', 'topic')
-        (root / VERDICTS).write_text('[[verdict]]\n')
-        setup('add', VERDICTS)
-        setup('commit', '-qm', 'self verdict')
+        commit_files('verdict for its own library change', verdicts=entry)
+        nothing_else = 'verdicts need a pull request that changes nothing else'
+        assert answer('topic')[0] == 1 and nothing_else in answer('topic')[1]
+        setup('checkout', '-qb', 'verdicts', base)
+        commit_files('one verdict', verdicts=entry)
+        assert answer('verdicts') == (0, '')
+        commit_files('another verdict', verdicts=entry + entry.replace('a' * 64, 'b' * 64))
+        assert answer('verdicts') == (0, '')
+        for number, (files, expected) in enumerate((
+                ({'verdicts': entry, 'notes': 'n'}, nothing_else),
+                ({'verdicts': entry, 'owners': '* @someone'}, nothing_else),
+                ({'verdicts': entry, 'library': 'class Thing { int a() { return 1; } }'}, nothing_else),
+                ({'verdicts': entry, 'weights': '{}'}, 'weights'),
+                ({'weights': '{}'}, 'weights'),
+                ({'verdicts': None}, 'CalledProcessError'),
+                ({'verdicts': entry + entry}, 'ValueError'),
+                ({'verdicts': entry.replace('"common"', '"fine"')}, 'ValueError'),
+                ({'verdicts': entry.replace('judge = "J"\n', '')}, 'KeyError'),
+                ({'verdicts': entry.replace('"J"', '7')}, 'AttributeError'),
+                ({'verdicts': 'verdict = 7\n'}, 'TypeError'),
+                ({'verdicts': '[[verdict'}, 'TOMLDecodeError'))):
+            setup('checkout', '-qb', f'verdicts{number}', base)
+            commit_files('change', **files)
+            code, said = answer(f'verdicts{number}')
+            assert code == 1 and expected in said, (files, code, said)
+        # A change that a later commit takes back still stands in the branch's history.
+        setup('checkout', '-qb', 'taken-back', base)
+        commit_files('library', library='class Thing { int a() { return 1; } }')
+        commit_files('verdict', verdicts=entry, library='class Thing {}')
+        assert paths_for_test(root, base, 'taken-back') == {VERDICTS}
+        assert answer('taken-back')[0] == 1
+        # GitHub's button that updates a branch merges `main` into it. Another branch isn't `main`.
         setup('checkout', '-q', 'main')
-        with mock.patch.dict(globals(), ROOT=root):
-            with contextlib.redirect_stdout(io.StringIO()):
-                assert check('topic', 'main') == 1
+        commit_files('main goes on', notes='from main')
+        setup('checkout', '-q', 'verdicts')
+        setup('merge', '-q', '--no-edit', 'main')
+        assert answer('verdicts') == (0, '')
+        setup('merge', '-q', '--no-commit', '--no-ff', 'verdicts0', '-X', 'ours')
+        setup('commit', '-qm', 'another branch')
+        assert answer('verdicts')[0] == 1
+        # A merge of `main` can carry a change of its own.
+        setup('checkout', '-qb', 'evil', base)
+        commit_files('one verdict', verdicts=entry)
+        setup('merge', '-q', '--no-commit', '--no-ff', 'main')
+        commit_files('merge with more', notes='changed')
+        assert answer('evil')[0] == 1
+        # A merge of an older `main` can take back what `main` has since gained.
+        setup('checkout', '-qb', 'backwards', 'main')
+        commit_files('one verdict', verdicts=entry)
+        old = setup('commit-tree', f'{base}^{{tree}}', '-p', 'HEAD', '-p', base, '-m', 'older main')
+        setup('reset', '-q', '--hard', old)
+        commit_files('verdict again', verdicts=entry)
+        assert answer('backwards')[0] == 1
+        # A commit without a parent has nothing to be compared with, so its files would go unseen.
+        setup('checkout', '-q', '--orphan', 'rootless')
+        commit_files('no parent', library='class Thing { int a() { return 1; } }')
+        for parents in (('rootless', 'main'), ('main', 'rootless'), ('main', 'rootless', 'taken-back~1')):
+            order = [word for parent in parents for word in ('-p', parent)]
+            joined = setup('commit-tree', 'verdicts0^{tree}', *order, '-m', 'joined')
+            setup('checkout', '-q', '-B', 'joined', joined)
+            assert 'without a parent' in answer('joined')[1]
+        setup('checkout', '-q', 'main')
+        setup('reset', '-q', '--hard', base)
         setup('checkout', '-qb', 'moved', base)
         setup('mv', 'jstdlib/Thing.java', 'jstdlib/Other.java')
         setup('commit', '-qm', 'move')

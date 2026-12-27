@@ -2,7 +2,7 @@
 """Generates the runtime's Unicode character tables from the Unicode Character Database.
 
   scripts/unicode_tables.py            write crates/brolga-rt/src/unicode_tables.rs and
-                                       jstdlib/brolga/internal/NormalizationData.java
+                                       jstdlib/brolga/internal/{NormalizationData,IdnData}.java
   scripts/unicode_tables.py --check    confirm the committed files match what this script writes
 
 The UCD files are read from the data cache, where scripts/data_fetch.py puts them and where their
@@ -11,11 +11,16 @@ The version is the one OpenJDK 25 implements: a probe on the real JVM finds U+1C
 16.0) defined and no 17.0 code point defined. The UCD is under the Unicode License v3
 (https://www.unicode.org/license.txt), which permits redistribution of derived data.
 
+IdnData.java holds the tables of RFC 3454 that Nameprep (RFC 3491) reads. They are of Unicode 3.2,
+whose data is in Python's `stringprep` module and `unicodedata.ucd_3_2_0`, not in the data cache.
+
 Each code point maps to a record of the properties `java.lang.Character` reports. Records
 are deduplicated and found through a two-stage index on the code point's high bits.
 """
 
+import stringprep
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -25,6 +30,7 @@ import upstream  # noqa: E402
 
 OUTPUT = tables.ROOT / "crates" / "brolga-rt" / "src" / "unicode_tables.rs"
 NORMALIZATION_OUTPUT = tables.ROOT / "jstdlib" / "brolga" / "internal" / "NormalizationData.java"
+IDN_OUTPUT = tables.ROOT / "jstdlib" / "brolga" / "internal" / "IdnData.java"
 WHAT = ("scripts/unicode_tables.py", "Unicode tables")
 INPUTS = tuple(upstream.UCD.values())
 MAX_CODE_POINT = 0x10FFFF
@@ -336,6 +342,125 @@ def build_normalization():
     return "\n".join(out).encode("utf-8")
 
 
+def map_b2(char):
+    """RFC 3454 table B.2: case folding that stays folded under Normalization Form KC.
+
+    `stringprep.map_table_b2` lowercases with the running Python's Unicode version, which maps
+    letters that Unicode 3.2 has no lowercase for, so only pairs that 3.2 assigns are used."""
+    old = unicodedata.ucd_3_2_0
+
+    def fold(c):
+        special = stringprep.b3_exceptions.get(ord(c))
+        if special is not None:
+            return special
+        lower = c.lower()
+        return lower if all(old.category(x) != "Cn" for x in c + lower) else c
+
+    folded = fold(char)
+    first = old.normalize("NFKC", folded)
+    second = old.normalize("NFKC", "".join(map(fold, first)))
+    return second if first != second else folded
+
+
+def build_nameprep_mapping():
+    """By code point, what Nameprep's mapping and Form KC make of it (table B.1, table B.2 and
+    NFKC of Unicode 3.2), where that is not canonically equivalent to the code point. Form C of a
+    later version, which the program applies to the result, does the rest: it gives the same for
+    every string of characters that 3.2 assigns (Unicode Normalization Stability Policy)."""
+    old = unicodedata.ucd_3_2_0
+    mapping = {}
+    for c in range(MAX_CODE_POINT + 1):
+        char = chr(c)
+        if stringprep.in_table_b1(char):
+            mapping[c] = []
+        elif not 0xD800 <= c < 0xE000 and old.category(char) != "Cn":
+            mapped = old.normalize("NFKC", map_b2(char))
+            if unicodedata.normalize("NFC", mapped) != unicodedata.normalize("NFC", char):
+                mapping[c] = [ord(x) for x in mapped]
+    return mapping
+
+
+def mapping_runs(mapping):
+    """Splits `mapping` into runs of code points `step` apart that all move by one distance, as
+    [first, last, target of first] for steps 1 and 2, and the entries that are not one for one."""
+    runs = {1: [], 2: []}
+    others = []
+    run = None  # [first, last, target, step]
+    for c, to in sorted(mapping.items()):
+        if len(to) != 1:
+            others.append((c, to))
+        elif (run and to[0] - c == run[2] - run[0] and c - run[1] in (1, 2)
+              and run[3] in (None, c - run[1])):
+            run[3] = c - run[1]
+            run[1] = c
+        else:
+            if run:
+                runs[run[3] or 1].append(run[:3])
+            run = [c, c, to[0], None]
+    runs[run[3] or 1].append(run[:3])
+    return sorted(runs[1]), sorted(runs[2]), others
+
+
+def boundaries(predicates):
+    """The code points where membership in any of the tables changes, starting outside.
+
+    Surrogates are never looked up (they are rejected first), so each takes the membership of the
+    code point before it, which keeps a surrogate value out of the string that holds the list."""
+    result = []
+    inside = False
+    for c in range(MAX_CODE_POINT + 1):
+        if 0xD800 <= c < 0xE000:
+            continue
+        now = any(p(chr(c)) for p in predicates)
+        if now != inside:
+            result.append(c)
+            inside = now
+    return result
+
+
+def build_idn():
+    """IdnData.java: the tables of RFC 3454 as Nameprep (RFC 3491) uses them."""
+    runs, pairs, others = mapping_runs(build_nameprep_mapping())
+    prohibited = [getattr(stringprep, f"in_table_{t}")
+                  for t in ("c12", "c22", "c3", "c4", "c6", "c7", "c8", "c9")]
+    out = [
+        "// Generated by scripts/unicode_tables.py from the Unicode 3.2 data of Python's `stringprep`",
+        "// and `unicodedata` modules. Do not edit. The Unicode License v3 covers the data:",
+        "// https://www.unicode.org/license.txt",
+        "",
+        "package brolga.internal;",
+        "",
+        "/** The tables of RFC 3454 that {@link Nameprep} reads. */",
+        "final class IdnData {",
+        "    private IdnData() {",
+        "    }",
+        "",
+        "    /** Mapping and Form KC, as runs of first, last and what the first becomes. */",
+        java_string("RUNS", [x for run in runs for x in run]),
+        "",
+        "    /** The same for runs of every other code point. */",
+        java_string("ALTERNATE_RUNS", [x for run in pairs for x in run]),
+        "",
+        "    /** The mappings to none or to several: the code point, their number and them. */",
+        java_string("EXPANSIONS", [x for c, to in others for x in (c, len(to), *to)]),
+        "",
+        "    /** Where each set starts and stops, in turn. Prohibited: tables C.1.2 to C.9 but C.5. */",
+        java_string("PROHIBITED", boundaries(prohibited)),
+        "",
+        "    /** Table A.1. */",
+        java_string("UNASSIGNED", boundaries([stringprep.in_table_a1])),
+        "",
+        "    /** Table D.1. */",
+        java_string("RIGHT_TO_LEFT", boundaries([stringprep.in_table_d1])),
+        "",
+        "    /** Table D.2. */",
+        java_string("LEFT_TO_RIGHT", boundaries([stringprep.in_table_d2])),
+        "}",
+        "",
+    ]
+    return "\n".join(out).encode("utf-8")
+
+
 def rust_names(name, pairs):
     lines = [f"pub static {name}: [(&str, u16); {len(pairs)}] = ["]
     lines += [f'    ("{n}", {i}),' for n, i in pairs]
@@ -427,7 +552,8 @@ def generate():
         rust_names("BLOCK_NAMES", block_names),
         "",
     ]
-    return {OUTPUT: "\n".join(out).encode("utf-8"), NORMALIZATION_OUTPUT: build_normalization()}
+    return {OUTPUT: "\n".join(out).encode("utf-8"), NORMALIZATION_OUTPUT: build_normalization(),
+            IDN_OUTPUT: build_idn()}
 
 
 def check():

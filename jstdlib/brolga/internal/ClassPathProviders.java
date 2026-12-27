@@ -1,5 +1,6 @@
 package brolga.internal;
 
+import com.sun.net.httpserver.spi.HttpServerProvider;
 import java.nio.file.spi.FileTypeDetector;
 import java.time.chrono.Chronology;
 import java.util.List;
@@ -33,5 +34,10 @@ public final class ClassPathProviders {
     /** A new instance of each file type detector, in class path order. */
     public static List<FileTypeDetector> fileTypeDetectors() {
         return List.of();
+    }
+
+    /** The class path's server provider, the one {@code named} if that is not null, or null. */
+    public static HttpServerProvider httpServerProvider(String named) {
+        return null;
     }
 }

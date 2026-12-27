@@ -82,7 +82,7 @@ import java.time.temporal.ValueRange;
  */
 public final class MinguoDate
         extends ChronoDateImpl<MinguoDate>
-        implements Serializable {
+        implements ChronoLocalDate, Serializable {
 
     /**
      * The underlying date.
