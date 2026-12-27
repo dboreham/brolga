@@ -8,9 +8,9 @@ DefaultLocale                    the default locale is en_US here and en on the 
 DirectoryStream412               the fixture reads /proc itself
 ?FileAttributes548               a file time has units of 100 ns, Windows keeps no permission bits, and none is changed through a link or an empty name; without leave to make a symbolic link it stops there
 FileDifferences548               Windows keeps a file time in units of 100 ns
-?FileMoveChecks                  without leave to make a symbolic link it stops there; with it, not yet run
+?FileMoveChecks                  the fixture needs a second file system at /dev/shm, which a Windows runner lacks; from a folder of WSL 2 it stops at making a symbolic link
 FileStore412                     the fixture reads /proc itself
-?FileStreamDevices               the fixture opens /dev/zero and its like itself; from a folder of WSL 2 they are files whose position moves
+?FileStreamDevices               the fixture opens /dev/zero and its like itself, which a Windows runner lacks; from a folder of WSL 2 they are files whose position moves
 FileTimeRandom412                a file time before 1970 reads back as it was set, where the Linux JVM gives 1970
 FileTimesSet548                  Windows keeps a file time in units of 100 ns, and one before 1970 as it was set
 ?FilesCopyStream                 a read-only file shows r--r--r--, since Windows keeps one read-only flag; without leave to make a symbolic link it stops there
@@ -37,3 +37,4 @@ SecureDirectorySwap466           the fixture reads /proc itself
 SystemProperties                 prints a fact of the host
 TimeLocalizedBy                  the default locale is en_US here and en on the Linux JVM
 ?UriConversions                  /x names the drive X:, which is a folder on a machine that has one
+?UrlOperations                   a folder's URL ends in /, and /tmp is a folder only on a machine that has one on the current drive
